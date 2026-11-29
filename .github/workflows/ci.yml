@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # 单测只覆盖纯逻辑：不 import frida / PIL，不连微信、不发网络请求。
+      # 所以这里故意不装 requirements.txt，验证「没有原生依赖也能跑测试」。
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Syntax check (Python)
+        run: |
+          python3 -m compileall -q bot.py botlib gui
+
+      - name: Syntax check (Shell)
+        run: |
+          for f in wxbot.sh wxbot-gui.sh patch_wechat.sh resign_bot.sh adapt.sh; do
+            bash -n "$f" || exit 1
+          done
+
+  guard:
+    # 防止有人误把个人数据或大件提交进来。
+    # 这些路径一旦进了公开历史就很难彻底删除，所以在 CI 里直接拦。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No personal data committed
+        run: |
+          bad=$(git ls-files | grep -Ei \
+            '(^|/)(names\.json|profile\.json|events\.jsonl|night\.json|sticker_book\.json|group_prompts\.json|MEMORY\.md|bot_config\.json|NOTES\.md)$' \
+            || true)
+          if [ -n "$bad" ]; then
+            echo "::error::个人数据文件被提交了："
+            echo "$bad"
+            exit 1
+          fi
+          bad=$(git ls-files | grep -E \
+            '^(transcript|image_store|sticker_cache|img_tmp|cdn_dump|state|\.container_backup)/' \
+            || true)
+          if [ -n "$bad" ]; then
+            echo "::error::运行数据目录被提交了："
+            echo "$bad"
+            exit 1
+          fi
+          echo "OK: 没有个人数据文件"
+      - name: No large binaries committed
+        run: |
+          bad=$(git ls-files | grep -E \
+            '(^|/)(version_bin/|vendor/models/|vendor/python/|vendor/FridaGadget\.dylib$|onebot_release/onebot/onebot$|r3_cache\.json$)|\.dmg$|wxbot-share-.*\.zip$' \
+            || true)
+          if [ -n "$bad" ]; then
+            echo "::error::大件被提交了（应走 Release 或下载脚本）："
+            echo "$bad"
+            exit 1
+          fi
+          echo "OK: 没有大件二进制"

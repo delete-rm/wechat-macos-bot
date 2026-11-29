@@ -1,0 +1,17 @@
+{
+  "sendFuncAddr": "0x57f892c",
+  "buf2RespAddr": "0x44f7f4c",
+  "autoBufferWriteFunc": "0x44f9368",
+  "uploadImageAddr": "0x59839b8",
+  "cdnGetServiceAddr": "0x57bb528",
+  "cdnManagerGetterAddr": "0x592fb68",
+  "cndOnCompleteAddr": "0x448f5a0",
+  "uploadGetCallbackWrapperAddr": "0x59313d0",
+  "uploadGetCallbackWrapperFuncAddr": "0x448ee6c",
+  "uploadOnCompleteFuncAddr": "0x448ffe0",
+  "startDownloadMedia": "0x5984668",
+  "uploadOnCompleteAddr": "0x5931a90",
+  "downloadImagAddr": "0x5aa1ef8",
+  "downloadFileAddr": "0x5a41284",
+  "downloadVideoAddr": "0x5a5bdf4"
+}

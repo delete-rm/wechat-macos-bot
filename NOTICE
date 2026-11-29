@@ -1,0 +1,68 @@
+This project is distributed under the GNU General Public License v3.0.
+See LICENSE for the full text.
+
+It contains code derived from third-party projects. The following notices are
+required when redistributing this work.
+
+--------------------------------------------------------------------------------
+
+1. weixin-macos (onebot / Frida hook layer)
+
+   Files: wechat_chatter/onebot/*.go, wechat_chatter/onebot/script.js,
+          wechat_chatter/frida/*.js, wechat_chatter/idapro/*
+   Source: https://github.com/yincongcyincong/weixin-macos
+
+   Copyright (C) 2026 yincongcyincong
+   Licensed under the GNU General Public License v3.0.
+
+   The Go sources under wechat_chatter/onebot/ were verified byte-for-byte
+   identical to the upstream project at the time of writing. Because the
+   upstream license is GPL-3.0, this project as a whole is distributed under
+   GPL-3.0. If you redistribute a modified version, you must also make the
+   complete corresponding source available under the same license.
+
+--------------------------------------------------------------------------------
+
+2. insert_dylib
+
+   Files: vendor/insert_dylib/
+   Upstream: https://github.com/tyilo/insert_dylib
+   Licensed under the MIT license. The original LICENSE is retained in that
+   directory where present.
+
+--------------------------------------------------------------------------------
+
+3. Frida / Frida Gadget
+
+   Files: vendor/FridaGadget.dylib (not committed to this repository)
+   Upstream: https://frida.re
+   Frida is licensed under the wxWindows Library Licence, which permits
+   redistribution in binary form with the license text. Obtain the gadget from
+   the official release page rather than copying it from this repository.
+
+--------------------------------------------------------------------------------
+
+4. SenseVoice / sherpa-onnx (optional speech recognition)
+
+   Files: vendor/models/sherpa-onnx-sense-voice-* (not committed),
+          vendor/python/sherpa_onnx (not committed)
+   Model:  https://github.com/modelscope/FunASR  (Apache-2.0)
+   Runtime: https://github.com/k2-fsa/sherpa-onnx (Apache-2.0)
+   Neither is included in this repository; both are downloaded by the user.
+
+--------------------------------------------------------------------------------
+
+5. WeChat
+
+   WeChat is proprietary software of Tencent. This repository does not
+   distribute WeChat itself. The deployment helper can copy a locally installed
+   copy of WeChat and inject a Frida gadget into that copy for personal use.
+   Distributing WeChat binaries is not permitted by its license; do not commit
+   or publish them.
+
+--------------------------------------------------------------------------------
+
+6. Trademarks
+
+   "WeChat" and "微信" are trademarks of Tencent. This project is not
+   affiliated with, endorsed by, or sponsored by Tencent.

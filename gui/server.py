@@ -1,0 +1,867 @@
+"""本地管理界面：stdlib HTTP 服务 + 单页前端。
+
+只监听 127.0.0.1。写操作校验 Host/Origin，避免浏览器里的其他页面跨站改配置。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+
+from botlib import config as config_mod  # noqa: E402
+from botlib import transcript as transcript_mod  # noqa: E402
+from botlib import prompts as prompts_mod  # noqa: E402
+from botlib import profile as profile_mod  # noqa: E402
+from botlib import names as names_mod  # noqa: E402
+from botlib import contacts as contacts_mod  # noqa: E402
+from botlib import media as media_mod  # noqa: E402
+from botlib.memory import MemoryStore  # noqa: E402
+from gui import deploy, probe, schema  # noqa: E402
+
+CONFIG_PATH = os.path.join(ROOT, "bot_config.json")
+INDEX_PATH = os.path.join(HERE, "index.html")
+# bot.py 自己写 ROOT/bot.log（谁启动它都一样）。面板读这个文件才不会因为
+# 「用 nohup 起的」还是「用界面起的」而显示不同的内容。
+LOG_PATH = os.path.join(ROOT, "bot.log")
+# 界面启动 bot 时把 stdout 收到这里，避免和 bot.log 里的同一批日志重复。
+STDOUT_PATH = "/tmp/bot.out"
+MAX_LOG_BYTES = 200_000
+# 对话台账超过这个大小就不再往下读，避免界面卡住。
+MAX_TRANSCRIPT_BYTES = 400_000
+
+_write_lock = threading.Lock()
+
+
+def state_dir():
+    # 环境变量优先：验界面时把台账指到临时目录，别把测试数据写进正式 state_dir。
+    override = os.environ.get("WXBOT_STATE_DIR")
+    if override:
+        return override
+    raw = read_config()
+    path = raw.get("state_dir") or ROOT
+    return path if os.path.isabs(path) else os.path.join(ROOT, path)
+
+
+# ---------------------------------------------------------------- 配置
+
+
+def read_config():
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def write_config(raw):
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(raw, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    os.replace(tmp, CONFIG_PATH)
+
+
+def mask(value):
+    text = str(value or "")
+    if not text:
+        return ""
+    if len(text) <= 8:
+        return "\u2022" * len(text)
+    return text[:4] + "\u2026" + text[-4:]
+
+
+def config_view():
+    raw = read_config()
+    normalized = config_mod.normalize(raw, base_dir=ROOT)
+    values = {}
+    for field in schema.all_fields():
+        key = field["key"]
+        value = normalized.get(key)
+        if key in schema.SECRET_KEYS:
+            values[key] = mask(value)
+            values[key + "__set"] = bool(value)
+        else:
+            values[key] = value
+    return {
+        "values": values,
+        "schema": schema.GROUPS,
+        "config_path": CONFIG_PATH,
+        "root": ROOT,
+    }
+
+
+def apply_config(patch):
+    if not isinstance(patch, dict):
+        raise ValueError("配置必须是对象")
+    unknown = set(patch) - schema.keys()
+    if unknown:
+        raise ValueError("未知配置项：" + ", ".join(sorted(unknown)))
+
+    with _write_lock:
+        raw = read_config()
+        for key, value in patch.items():
+            if key in schema.SECRET_KEYS and str(value or "").startswith("\u2022"):
+                continue  # 前端显示的是掩码，没改动就别写回
+            raw[key] = value
+        normalized = config_mod.normalize(raw, base_dir=ROOT)
+        merged = dict(raw)
+        for field in schema.all_fields():
+            merged[field["key"]] = normalized[field["key"]]
+        write_config(merged)
+    return config_view()
+
+
+# ---------------------------------------------------------------- 进程控制
+
+
+def _pid(field, pattern):
+    try:
+        result = subprocess.run(
+            ["/usr/bin/pgrep", field, pattern],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    out = (result.stdout or "").strip()
+    return out.splitlines()[0].strip() if out else None
+
+
+def bot_pid():
+    return _pid("-f", os.path.join(ROOT, "bot.py")) or _pid("-f", "bot.py")
+
+
+def start_bot():
+    existing = bot_pid()
+    if existing:
+        return {"ok": True, "pid": existing, "message": "bot 已在运行"}
+    with open(STDOUT_PATH, "ab") as log_handle:
+        process = subprocess.Popen(
+            [sys.executable, "bot.py"],
+            cwd=ROOT,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    time.sleep(1.5)
+    if process.poll() is not None:
+        return {
+            "ok": False,
+            "message": "bot 启动后立即退出，查看日志",
+            "code": process.returncode,
+        }
+    return {"ok": True, "pid": process.pid, "message": "已启动"}
+
+
+def stop_bot():
+    pid = bot_pid()
+    if not pid:
+        return {"ok": True, "message": "bot 未运行"}
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+    except (ProcessLookupError, ValueError):
+        return {"ok": True, "message": "bot 已退出"}
+    for _ in range(20):
+        time.sleep(0.1)
+        if not bot_pid():
+            return {"ok": True, "message": "已停止"}
+    return {"ok": False, "message": "停止超时，进程仍在"}
+
+
+def restart_bot():
+    stop_bot()
+    time.sleep(0.5)
+    return start_bot()
+
+
+def restart_stack():
+    """一键按正确顺序重启 微信 / OneBot / bot。
+
+    这里最容易踩的坑：原版微信和补丁版用的是同一个可执行名 `WeChat`，
+    `pkill -x WeChat` 会一起杀掉，之后必须显式启动补丁版；否则 Gadget 不注入、
+    事件永远进不来，而界面上只看到"微信在运行"。
+    """
+    script = os.path.join(ROOT, "wxbot.sh")
+    if not os.path.exists(script):
+        return {"ok": False, "message": "找不到 wxbot.sh"}
+    try:
+        result = subprocess.run(
+            ["/bin/bash", script, "restart"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.SubprocessError as error:
+        return {"ok": False, "message": f"{type(error).__name__}: {error}"}
+    output = ((result.stdout or "") + (result.stderr or "")).strip()
+    return {
+        "ok": result.returncode == 0,
+        "message": output[-2000:] or ("退出码 %s" % result.returncode),
+    }
+
+
+def read_log(lines=200):
+    try:
+        size = os.path.getsize(LOG_PATH)
+        with open(LOG_PATH, "rb") as handle:
+            if size > MAX_LOG_BYTES:
+                handle.seek(size - MAX_LOG_BYTES)
+            text = handle.read().decode("utf-8", "ignore")
+    except FileNotFoundError:
+        return {"text": "", "lines": 0, "path": LOG_PATH}
+    rows = text.splitlines()[-max(1, lines):]
+    return {"text": "\n".join(rows), "lines": len(rows), "path": LOG_PATH}
+
+
+# ---------------------------------------------------------------- 记忆
+
+
+def memory_path():
+    raw = read_config()
+    state = raw.get("state_dir") or ROOT
+    if not os.path.isabs(state):
+        state = os.path.join(ROOT, state)
+    return os.path.join(state, "MEMORY.md")
+
+
+def read_memory():
+    path = memory_path()
+    store = MemoryStore(path)
+    digest, entries = store.parse()
+    return {
+        "path": path,
+        "digest": digest,
+        "entries": entries[:30],
+        "count": len(entries),
+        "text": store.read(),
+    }
+
+
+# ---------------------------------------------------------------- 了解这个人
+
+
+def profile_book():
+    raw = read_config()
+    # 和台账、记忆面板用同一个 state_dir()，否则用 WXBOT_STATE_DIR
+    # 起隔离界面时，这一块会读正式目录，看着像"没学到东西"。
+    state = state_dir()
+    return profile_mod.ProfileBook(
+        state,
+        min_samples=int(raw.get("profile_min_samples") or 15),
+        enabled=bool(raw.get("profile_learning", True)),
+    )
+
+
+def name_book():
+    return names_mod.NameBook(state_dir())
+
+
+def read_names():
+    """谁是谁：微信 4.x 的入站事件只有 wxid，名字靠引用消息里学。
+
+    这里把「已知的名字」和「对话里出现过、但还没有名字的 wxid」一起列出来，
+    否则面板只会显示已经学到的那几个，剩下的人要人肉去翻开记录找。
+    """
+    book = name_book()
+    known = {item["wxid"]: item for item in book.stats()}
+    unknown, seen = [], set()
+    for key, value in profile_book().stats().items():
+        uid = key[5:] if key.startswith("user:") else ""
+        if not uid or uid in known or uid in seen:
+            continue
+        seen.add(uid)
+        unknown.append({"wxid": uid, "name": "", "src": "", "ts": value.get("updated") or 0})
+    rows = sorted(known.values(), key=lambda i: i.get("ts") or 0, reverse=True) + unknown
+    return {
+        "path": book.path,
+        "count": len(known),
+        "missing": len(unknown),
+        "items": rows,
+    }
+
+
+def save_name(payload):
+    action = str(payload.get("action") or "save")
+    wxid = str(payload.get("wxid") or "").strip()
+    if action == "forget":
+        if not wxid:
+            raise ValueError("缺少 wxid")
+        name_book().forget(wxid)
+        return read_names()
+    if not wxid:
+        raise ValueError("缺少 wxid")
+    if not name_book().set_manual(wxid, str(payload.get("name") or "")):
+        raise ValueError("名字为空或没写进去")
+    return read_names()
+
+
+def sync_names_from_contacts(payload):
+    """从微信本地通讯录导入名字（含群昵称）。
+
+    界面上的按钮会走到这里：让脚本导出一次 contact.db，再把结果写进
+    names.json。微信没登录 / 脚本还没抓到 DB key 时给出明确原因，别假装成功。
+    """
+    raw = read_config()
+    cfg = config_mod.normalize(raw, base_dir=ROOT)
+    dirs = []
+    for root in media_mod.wx_roots(cfg):
+        path = os.path.join(str(root).rstrip("/"), "db_storage")
+        if os.path.isdir(path) and path not in dirs:
+            dirs.append(path)
+    if not dirs:
+        raise ValueError("没有配置微信数据目录（wechat_files_dir），无法读通讯录")
+    timeout = float(payload.get("timeout") or 25)
+    data, source = contacts_mod.request_export(dirs, timeout=max(3.0, min(60.0, timeout)))
+    if not data:
+        raise ValueError(source)
+    book = name_book()
+    added, total, _ = contacts_mod.import_into(book, data)
+    names_mod.sync_to_hooks(book)
+    result = read_names()
+    result["imported"] = added
+    result["found"] = total
+    result["source"] = source
+    return result
+
+
+def profile_key(raw):
+    """GUI 传进来的 key 统一成"人"的 key。
+
+    新版按人存（user:<wxid>）；界面上的会话列表还是群/私聊两种，
+    所以 group:xxx@chatroom 这种旧写法要能落到群里某个具体的人，
+    找不到就原样返回，由调用方判断。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text.startswith("user:"):
+        return text
+    return prompts_mod.normalize_key(text)
+
+
+def read_profile():
+    book = profile_book()
+    names_book = name_book()
+    data = book.stats()
+    raw = read_config()
+    min_samples = int(raw.get("profile_min_samples") or 15)
+    chats = {item["key"]: item for item in _chat_index()}
+    rows = []
+    for key, value in data.items():
+        # 键是 user:<wxid>，会话索引里也是同一个 key；群里的人显示 wxid，
+        # 名字从 profile.json 里学到的那份拿（写入时记了 name）。
+        meta = chats.get(key) or {}
+        statements, feedback, mute = [], [], []
+        try:
+            with open(book.profile_path, encoding="utf-8") as handle:
+                entry = (json.load(handle) or {}).get(key) or {}
+            statements = [
+                {"text": s.get("text", ""), "key": s.get("key", ""), "conf": s.get("conf", 0)}
+                for s in entry.get("statements") or []
+            ]
+            feedback = entry.get("feedback") or []
+            mute = entry.get("mute") or []
+        except (OSError, ValueError):
+            pass
+        rows.append(
+            {
+                "key": key,
+                "name": (names_book.resolve(key[5:]) if key.startswith("user:") else "")
+                        or value.get("name") or meta.get("name") or key,
+                "statements": statements,
+                "feedback": feedback,
+                "mute": mute,
+                "note": value.get("note") or "",
+                "updated": value.get("updated"),
+            }
+        )
+    # 有内容的排前面，空样本（只有 note）垫底，免得面板一打开全是"还不够了解"。
+    rows.sort(key=lambda item: (bool(item["statements"]), item.get("updated") or 0), reverse=True)
+    return {
+        "path": book.profile_path,
+        "events_path": book.events_path,
+        "min_samples": min_samples,
+        "enabled": bool(raw.get("profile_learning", True)),
+        "count": sum(1 for item in rows if item["statements"]),
+        "chats": _chat_index(),
+        "people": _people_index(),
+        "items": rows,
+    }
+
+
+def profile_feedback(payload):
+    book = profile_book()
+    key = profile_key(str(payload.get("key") or ""))
+    text = str(payload.get("text") or "").strip()
+    if not key or not text:
+        raise ValueError("要说明是哪条会话、补充什么")
+    book.feedback(key, text, mute=str(payload.get("mute") or ""))
+    book.refresh(key)
+    return read_profile()
+
+
+def forget_profile(payload):
+    """删掉某条会话的了解，不动原始事件。"""
+    key = profile_key(str(payload.get("key") or ""))
+    if not key:
+        raise ValueError("缺少会话 key")
+    book = profile_book()
+    try:
+        with open(book.profile_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = {}
+    if key in data:
+        data.pop(key, None)
+        book._save(data)
+    return read_profile()
+
+
+def clear_memory():
+    path = memory_path()
+    with _write_lock:
+        MemoryStore(path).clear()
+    return read_memory()
+
+
+# ---------------------------------------------------------------- 表情包词典
+
+
+def sticker_book_path():
+    raw = read_config()
+    state = raw.get("state_dir") or ROOT
+    if not os.path.isabs(state):
+        state = os.path.join(ROOT, state)
+    return os.path.join(state, "sticker_book.json")
+
+
+def read_stickers():
+    from botlib.stickers import StickerBook
+
+    path = sticker_book_path()
+    book = StickerBook(path)
+    rows = book.entries()
+    # 最新的在前更好看；book.entries 按写入顺序，这里反向。
+    rows.reverse()
+    return {"path": path, "count": book.count(), "entries": rows}
+
+
+# ---------------------------------------------------------------- 分群组提示词
+
+
+def prompts_path():
+    return os.path.join(state_dir(), "group_prompts.json")
+
+
+def _chat_index():
+    """会话清单，带上群名，给提示词面板做下拉。
+
+    把台账里出现过的会话直接搬过来，省得用户手抄 19 位的群 id。
+    """
+    book = name_book()
+    items = []
+    for item in transcript_mod.index(state_dir()):
+        # 私聊的 key 是 user:<wxid>：台账里记的名字可能是几天前写的 wxid，
+        # 现在学到了名字就换成名字，界面和提示词面板才一致。
+        name = item.get("name") or item["key"]
+        key = item["key"]
+        if key.startswith("user:"):
+            name = book.resolve(key[5:], name)
+        items.append(
+            {
+                "key": key,
+                "name": name,
+                "chat_type": item.get("chat_type") or "private",
+                "last_ts": item.get("last_ts") or 0,
+            }
+        )
+    return items
+
+
+def _people_index():
+    """人名清单，给"补充一条了解"做下拉。
+
+    了解是按人存的（user:<wxid>），和会话不是一回事：一个群里两个人
+    就有两份了解。名单从 events.jsonl 里扫出来，带上学到的最新昵称。
+    """
+    people, seen = [], set()
+    book = profile_book()
+    names_book = name_book()
+    names = {}
+    for key, value in book.stats().items():
+        if value.get("name"):
+            names[key] = value["name"]
+    try:
+        with open(book.events_path, encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                key = row.get("p") or ""
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                names.setdefault(key, row.get("s") or key)
+                people.append({"key": key, "name": names[key], "last_ts": row.get("t") or 0})
+    except OSError:
+        pass
+    # 只有了解、没有原始记录时（被 purge 过）也要能选到。
+    for key, name in names.items():
+        if key not in seen:
+            people.append({"key": key, "name": name, "last_ts": 0})
+    # 名字以 names.json 为准（可能刚在「谁是谁」里手动补过）。
+    for person in people:
+        key = person["key"]
+        if key.startswith("user:"):
+            person["name"] = names_book.resolve(key[5:], person["name"] or key)
+    people.sort(key=lambda item: item["last_ts"], reverse=True)
+    return people
+
+
+def read_prompts():
+    book = prompts_mod.PromptBook(prompts_path())
+    entries = book.items()
+    raw = read_config()
+    default_persona = config_mod.normalize(raw, base_dir=ROOT).get("persona") or ""
+    return {
+        "path": prompts_path(),
+        "count": len(entries),
+        "entries": entries,
+        "chats": _chat_index(),
+        "default_persona": default_persona,
+    }
+
+
+def save_prompt(payload):
+    key = str(payload.get("key") or "").strip()
+    if not key:
+        raise ValueError("先选一个群或私聊")
+    book = prompts_mod.PromptBook(prompts_path())
+    saved = book.save(
+        key,
+        persona=str(payload.get("persona") or ""),
+        extra=str(payload.get("extra") or ""),
+    )
+    result = read_prompts()
+    result["saved"] = saved
+    result["saved_key"] = prompts_mod.normalize_key(key)
+    return result
+
+
+def delete_prompt(payload):
+    key = str(payload.get("key") or "").strip()
+    if not key:
+        raise ValueError("先选一个群或私聊")
+    book = prompts_mod.PromptBook(prompts_path())
+    removed = book.delete(key)
+    result = read_prompts()
+    result["removed"] = removed
+    return result
+
+
+# ---------------------------------------------------------------- 试发
+
+
+def test_send(target, text, is_group, at_self):
+    raw = read_config()
+    cfg = config_mod.normalize(raw, base_dir=ROOT)
+    from botlib.transport import OneBotTransport
+
+    # 界面上等 40 秒会被当成卡死；试发只用来确认链路，超时收窄。
+    transport = OneBotTransport(
+        cfg["onebot"], cfg["token"], timeout_seconds=min(12, cfg["send_timeout_seconds"])
+    )
+    at_list = [cfg["bot_wxid"]] if (is_group and at_self and cfg["bot_wxid"]) else []
+    outcome = transport.send(
+        target,
+        text,
+        at_list=at_list,
+        confirm_seconds=min(8.0, cfg["echo_confirm_seconds"]),
+    )
+    return outcome.as_dict()
+
+
+def probe_model():
+    raw = read_config()
+    cfg = config_mod.normalize(raw, base_dir=ROOT)
+    from botlib import llm
+
+    started = time.time()
+    reply = llm.complete(
+        cfg=cfg,
+        messages=[
+            {"role": "system", "content": "只回复两个字：收到"},
+            {"role": "user", "content": "连通测试"},
+        ],
+        timeout=20,
+    )
+    return {"ok": True, "ms": int((time.time() - started) * 1000), "reply": reply[:120]}
+
+
+# ---------------------------------------------------------------- HTTP
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "wxbot-gui/1.0"
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            self._send_file(INDEX_PATH, "text/html; charset=utf-8")
+        elif path == "/api/state":
+            self._json(
+                {
+                    "config": config_view(),
+                    "probe": probe.collect(read_config()),
+                    "memory": read_memory(),
+                    "profile": read_profile(),
+                    "names": read_names(),
+                    "stickers": read_stickers(),
+                    "prompts": read_prompts(),
+                }
+            )
+        elif path == "/api/log":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                lines = int((query.get("lines") or ["200"])[0])
+            except ValueError:
+                lines = 200
+            self._json(read_log(max(20, min(2000, lines))))
+        elif path == "/api/deploy":
+            self._json(deploy.patch_status())
+        elif path == "/api/chats":
+            # 带上实际读取的目录：界面直接显示出来，省得"这数据是哪来的"靠猜。
+            # 验界面请用 WXBOT_STATE_DIR 指到临时目录，别往正式目录写测试数据。
+            self._json(
+                {
+                    "ok": True,
+                    "state_dir": state_dir(),
+                    "override": bool(os.environ.get("WXBOT_STATE_DIR")),
+                    # 走 _chat_index 而不是裸的 index()：它会把 user:<wxid>
+                    # 换成学到的名字，否则这里永远显示 wxid。
+                    "items": _chat_index(),
+                }
+            )
+        elif path == "/api/chat":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            key = str((query.get("key") or [""])[0])
+            try:
+                limit = int((query.get("limit") or ["200"])[0])
+            except ValueError:
+                limit = 200
+            if not key:
+                self._json({"ok": False, "error": "缺少 key"}, 400)
+            else:
+                self._json(
+                    {
+                        "ok": True,
+                        "key": key,
+                        "items": transcript_mod.read(
+                            state_dir(), key, max(20, min(1000, limit))
+                        ),
+                    }
+                )
+        else:
+            self._json({"ok": False, "error": "not found"}, 404)
+
+    def do_POST(self):
+        if not self._trusted():
+            self._json({"ok": False, "error": "forbidden origin"}, 403)
+            return
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            payload = self._read_json()
+        except ValueError as error:
+            self._json({"ok": False, "error": str(error)}, 400)
+            return
+
+        try:
+            if path == "/api/config":
+                self._json({"ok": True, "config": apply_config(payload)})
+            elif path == "/api/control":
+                action = str(payload.get("action") or "")
+                handler = {
+                    "start": start_bot,
+                    "stop": stop_bot,
+                    "restart": restart_bot,
+                    "restart-stack": restart_stack,
+                }.get(action)
+                if handler is None:
+                    self._json({"ok": False, "error": "未知操作 " + action}, 400)
+                else:
+                    self._json(handler())
+            elif path == "/api/memory":
+                action = str(payload.get("action") or "read")
+                self._json(clear_memory() if action == "clear" else read_memory())
+            elif path == "/api/profile":
+                action = str(payload.get("action") or "read")
+                if action == "feedback":
+                    self._json({"ok": True, "profile": profile_feedback(payload)})
+                elif action == "forget":
+                    self._json({"ok": True, "profile": forget_profile(payload)})
+                else:
+                    self._json(read_profile())
+            elif path == "/api/names":
+                if str(payload.get("action") or "") == "contacts":
+                    self._json({"ok": True, "names": sync_names_from_contacts(payload)})
+                else:
+                    self._json({"ok": True, "names": save_name(payload)})
+            elif path == "/api/deploy":
+                action = str(payload.get("action") or "")
+                if action == "patch":
+                    self._json(deploy.make_patched_app(
+                        source=str(payload.get("source") or ""),
+                        name=str(payload.get("name") or "WeChat-Bot"),
+                        bundle_id=str(payload.get("bundle_id") or ""),
+                    ))
+                elif action == "bundle":
+                    self._json(deploy.build_bundle(
+                        str(payload.get("target") or ""),
+                        include_installer=bool(payload.get("installer", True)),
+                    ))
+                elif action == "all":
+                    self._json(deploy.deploy_all())
+                else:
+                    self._json(deploy.patch_status())
+            elif path == "/api/stickers":
+                action = str(payload.get("action") or "read")
+                if action == "clear":
+                    with _write_lock:
+                        try:
+                            os.unlink(sticker_book_path())
+                        except FileNotFoundError:
+                            pass
+                    self._json(read_stickers())
+                else:
+                    self._json(read_stickers())
+            elif path == "/api/prompts":
+                action = str(payload.get("action") or "read")
+                if action == "save":
+                    self._json({"ok": True, "prompts": save_prompt(payload)})
+                elif action == "delete":
+                    self._json({"ok": True, "prompts": delete_prompt(payload)})
+                else:
+                    self._json({"ok": True, "prompts": read_prompts()})
+            elif path == "/api/test-send":
+                target = str(payload.get("target") or "").strip()
+                text = str(payload.get("text") or "").strip()
+                if not target or not text:
+                    self._json({"ok": False, "error": "目标和内容都不能为空"}, 400)
+                else:
+                    self._json(
+                        test_send(
+                            target,
+                            text,
+                            bool(payload.get("is_group")),
+                            bool(payload.get("at_self")),
+                        )
+                    )
+            elif path == "/api/test-model":
+                self._json(probe_model())
+            else:
+                self._json({"ok": False, "error": "not found"}, 404)
+        except ValueError as error:
+            self._json({"ok": False, "error": str(error)}, 400)
+        except Exception as error:  # 界面要看到真实原因，而不是空白
+            self._json({"ok": False, "error": f"{type(error).__name__}: {error}"}, 500)
+
+    def _trusted(self):
+        host = str(self.headers.get("Host") or "")
+        if not re.match(r"^(127\.0\.0\.1|localhost)(:\d+)?$", host):
+            return False
+        origin = self.headers.get("Origin")
+        if origin and not re.match(
+            r"^http://(127\.0\.0\.1|localhost)(:\d+)?$", str(origin)
+        ):
+            return False
+        return True
+
+    def _read_json(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("Content-Length 无效")
+        if length <= 0:
+            return {}
+        if length > 1_000_000:
+            raise ValueError("请求太大")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("请求不是合法 JSON")
+        return data if isinstance(data, dict) else {}
+
+    def _send_file(self, path, content_type):
+        try:
+            with open(path, "rb") as handle:
+                body = handle.read()
+        except FileNotFoundError:
+            self._json({"ok": False, "error": "index.html 缺失"}, 500)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self._security_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, payload, status=200):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self._security_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _security_headers(self):
+        """本地页面只允许加载自己的资源，且不允许被别的页面嵌套。"""
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        )
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    host = os.environ.get("WXBOT_GUI_HOST", "127.0.0.1")
+    port = int(os.environ.get("WXBOT_GUI_PORT", "36061"))
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    print(f"管理界面 http://{host}:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

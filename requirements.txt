@@ -1,0 +1,15 @@
+# 运行必需
+frida>=16.0
+Pillow>=10.0
+
+# 语音转文字（可选）。不装时 voice_understanding 自动降级为「听不了」。
+# 注意：本项目默认从 vendor/python 加载 sherpa-onnx，而不是从 pip。
+# 若要改用 pip 安装，取消下面两行注释并去掉 vendor/python。
+# numpy>=1.24
+# sherpa-onnx>=1.10
+
+# 视频取帧（可选，外部程序，不是 Python 包）
+#   brew install ffmpeg
+
+# 图片精确文字识别（可选）使用 macOS 自带 Vision 框架，需要：
+#   xcode-select --install

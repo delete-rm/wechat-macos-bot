@@ -1,0 +1,1599 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微信机器人 · 管理</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --ink: #17191c;
+    --muted: #6b7280;
+    --line: #e3e6ea;
+    --accent: #0f7b5f;
+    --accent-ink: #ffffff;
+    --warn: #b45309;
+    --bad: #b42318;
+    --ok: #067647;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a;
+      --panel: #1c1f24;
+      --ink: #e8eaed;
+      --muted: #9aa3ae;
+      --line: #2c3138;
+      --accent: #3ddc97;
+      --accent-ink: #08201a;
+      --warn: #f0b429;
+      --bad: #ff7b6b;
+      --ok: #52d19a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 14px/1.55 -apple-system, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+  }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 14px 20px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: .2px; }
+  h1 span { color: var(--muted); font-weight: 400; margin-left: 8px; font-size: 12px; }
+  .pills { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--panel);
+    font-size: 12px; color: var(--muted); white-space: nowrap;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+  .pill.on .dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
+  .pill.off .dot { background: var(--bad); }
+  .pill.on { color: var(--ink); }
+  .pill.warn .dot { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent); }
+  .pill.warn { color: var(--warn); }
+  /* 窄屏：状态条横向滚动一行，别让它把页面顶部吃掉三行高。 */
+  @media (max-width: 720px) {
+    header { padding: 10px 14px; gap: 10px; }
+    .pills { flex: 1 1 100%; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+    .pills::-webkit-scrollbar { display: none; }
+    .pill { flex: none; }
+    main { padding: 12px; }
+  }
+
+  main { padding: 20px; max-width: 1180px; margin: 0 auto; display: grid; gap: 16px; }
+  @media (min-width: 1000px) { main { grid-template-columns: 1fr 380px; align-items: start; } .left, .right { display: grid; gap: 16px; } }
+  .right { display: grid; gap: 16px; }
+
+  section {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); overflow: hidden;
+  }
+  section > h2 {
+    margin: 0; padding: 12px 16px; font-size: 13px; font-weight: 620;
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .hint { padding: 10px 16px 0; color: var(--muted); font-size: 12px; }
+  .body { padding: 14px 16px 16px; display: grid; gap: 14px; }
+
+  .field { display: grid; gap: 5px; }
+  .field > label { font-size: 12.5px; font-weight: 600; }
+  .field .help { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+  input[type=text], input[type=password], input[type=number], textarea, select {
+    width: 100%; padding: 7px 10px;
+    border: 1px solid var(--line); border-radius: 7px;
+    background: color-mix(in srgb, var(--bg) 55%, var(--panel));
+    color: var(--ink); font: inherit; font-size: 13px;
+  }
+  textarea { resize: vertical; min-height: 64px; font-family: inherit; }
+  input:focus, textarea:focus, select:focus {
+    outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    outline-offset: 1px; border-color: var(--accent);
+  }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  .switch { display: flex; align-items: center; gap: 10px; }
+  .switch input { appearance: none; width: 38px; height: 22px; border-radius: 999px;
+    background: var(--line); position: relative; cursor: pointer; flex: none; transition: background .15s; }
+  .switch input::after { content: ""; position: absolute; inset: 2px auto 2px 2px;
+    width: 18px; border-radius: 50%; background: var(--panel); transition: transform .15s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::after { transform: translateX(16px); }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 8px; border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+    font-size: 12px;
+  }
+  .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0; line-height: 1; }
+  .chip button:hover { color: var(--bad); }
+  .chip-add { display: flex; gap: 6px; }
+  .chip-add input { flex: 1; }
+
+  button {
+    font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 7px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer;
+    transition: background .12s, border-color .12s;
+  }
+  button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 8%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button.primary:hover:not(:disabled) { filter: brightness(1.06); }
+  button.danger { color: var(--bad); }
+  button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 10%, var(--panel)); border-color: var(--bad); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .spacer { flex: 1; }
+
+  .status-line {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12px; color: var(--muted);
+  }
+  .status-line.ok { color: var(--ok); }
+  .status-line.bad { color: var(--bad); }
+  .status-line.warn { color: var(--warn); }
+
+  pre {
+    margin: 0; padding: 12px 14px; overflow: auto; max-height: 300px;
+    font: 11.5px/1.6 "SF Mono", ui-monospace, Menlo, monospace;
+    background: color-mix(in srgb, var(--bg) 70%, var(--panel)); color: var(--ink);
+  }
+  pre.log { white-space: pre-wrap; word-break: break-word; }
+
+  .mem-item { border-left: 2px solid color-mix(in srgb, var(--accent) 40%, var(--line)); padding: 2px 0 2px 10px; }
+  .mem-item .when { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .mem-item .what { font-size: 12.5px; }
+  .empty { color: var(--muted); font-size: 12.5px; padding: 4px 0; }
+
+  /* 会话：左边会话清单，右边对话流。微信客户端看不到 bot 说的话，
+     这里是唯一的可视化入口，所以做成两栏而不是一列。 */
+  .chats { display: grid; grid-template-columns: 190px 1fr; gap: 0; min-height: 300px; }
+  .chat-list { border-right: 1px solid var(--line); overflow-y: auto; max-height: 420px; }
+  .chat-row {
+    padding: 8px 12px; cursor: pointer; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  }
+  .chat-row:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .chat-row.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .chat-row .cn { font-size: 12.5px; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-row .cm { font-size: 11px; color: var(--muted); display: flex; gap: 6px; }
+  .chat-row .cm span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-row .fake {
+    font-size: 10px; padding: 0 4px; border-radius: 3px; margin-left: 4px;
+    color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent);
+  }
+  .chat-stream { overflow-y: auto; max-height: 420px; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; }
+  .bubble { max-width: 78%; border-radius: 9px; padding: 6px 10px; font-size: 12.5px; word-break: break-word; }
+  .bubble .who { font-size: 10.5px; color: var(--muted); margin-bottom: 2px; font-variant-numeric: tabular-nums; }
+  .bubble.in { align-self: flex-start; background: color-mix(in srgb, var(--line) 55%, var(--panel)); }
+  .bubble.out { align-self: flex-end; background: color-mix(in srgb, var(--accent) 18%, var(--panel)); }
+  .bubble.out.bad { background: color-mix(in srgb, var(--bad) 16%, var(--panel)); }
+  .bubble.note {
+    align-self: center; background: transparent; color: var(--muted);
+    font-size: 11px; border: 1px dashed var(--line); padding: 3px 8px; max-width: 92%;
+  }
+  .bubble .tag {
+    font-size: 10px; padding: 0 5px; border-radius: 4px; margin-left: 5px;
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  .bubble.out.bad .tag { background: color-mix(in srgb, var(--bad) 30%, transparent); }
+  .bubble.fake { border-style: dashed; opacity: .8; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 14px);
+    padding: 9px 16px; border-radius: 8px; font-size: 13px;
+    background: var(--ink); color: var(--bg);
+    opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s;
+    max-width: min(620px, calc(100vw - 40px)); z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.bad { background: var(--bad); color: #fff; }
+  .dirty { color: var(--warn); font-size: 12px; }
+  .mono { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <h1>微信机器人 <span>管理</span></h1>
+  <div class="pills" id="pills"></div>
+  <div class="actions">
+    <span id="dirty" class="dirty" hidden>有未保存修改</span>
+    <button id="btn-reload">刷新</button>
+  </div>
+</header>
+
+<main>
+  <div class="left" id="forms"></div>
+
+  <div class="right">
+    <section>
+      <h2>会话<span id="chat-count" class="status-line"></span></h2>
+      <div class="status-line mono" id="chat-dir"></div>
+      <div class="chats">
+        <div class="chat-list" id="chat-list"><div class="empty">（还没有对话）</div></div>
+        <div class="chat-stream" id="chat-stream">
+          <div class="empty" id="chat-hint">左侧选一个会话查看对话。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>撤回拦截<span id="recall-count" class="status-line"></span></h2>
+      <div class="body" id="recall"></div>
+    </section>
+
+    <section>
+      <h2>图片仓库<span id="img-count" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" id="img-dir"></div>
+        <div style="color:var(--muted);font-size:11px">
+          同一张图重发时微信会「秒传」，不再落新文件。这里按消息 XML 的 md5 存副本，
+          秒传的消息直接复用，不再回「图片没加载出来」。
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>待补发<span id="outbox-count" class="status-line"></span></h2>
+      <div class="body" id="outbox"></div>
+    </section>
+
+    <section>
+      <h2>本地部署<span id="deploy-state" class="status-line"></span></h2>
+      <div class="body">
+        <div style="color:var(--muted);font-size:11px;margin-bottom:8px">
+          给这台机器准备补丁版微信（复制原版并注入 Gadget，原版不动），
+          或打包一份不含密钥和聊天记录的分享包给别人。
+        </div>
+        <div class="actions">
+          <button id="btn-deploy-check">检查环境</button>
+          <button id="btn-deploy-patch" class="primary">生成补丁版微信</button>
+          <span class="status-line" id="deploy-msg"></span>
+        </div>
+        <div id="deploy-list"></div>
+        <div class="actions" style="margin-top:10px">
+          <label class="switch"><input id="bundle-installer" type="checkbox" checked> 带上微信安装包（+507MB）</label>
+          <div class="spacer"></div>
+          <button id="btn-deploy-bundle">打包分享</button>
+          <span class="status-line" id="bundle-msg"></span>
+        </div>
+        <div class="status-line" id="bundle-path" style="word-break:break-all"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>运行控制<span id="bot-state" class="status-line">—</span></h2>
+      <div class="body">
+        <div class="actions">
+          <button id="btn-start" class="primary">启动</button>
+          <button id="btn-restart">重启</button>
+          <button id="btn-stop" class="danger">停止</button>
+        </div>
+        <div class="actions">
+          <button id="btn-restart-stack">整条链路重启</button>
+          <span class="status-line">微信 → Gadget → OneBot → bot，依次拉起</span>
+        </div>
+        <div class="status-line" id="wechat-hint"></div>
+        <div class="status-line" id="control-msg"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>连通测试</h2>
+      <div class="body">
+        <div class="actions">
+          <button id="btn-test-model">测试模型</button>
+          <span id="model-msg" class="status-line"></span>
+        </div>
+        <div class="field">
+          <label for="test-target">发送目标</label>
+          <input id="test-target" type="text" placeholder="群 id（xxx@chatroom）或 wxid">
+          <div class="help">用当前已保存的配置发送。改完配置先保存再测。</div>
+        </div>
+        <div class="field">
+          <label for="test-text">消息内容</label>
+          <input id="test-text" type="text" value="测试" maxlength="200">
+        </div>
+        <div class="actions">
+          <label class="switch"><input id="test-at" type="checkbox"> 顺带 @ 自己</label>
+          <div class="spacer"></div>
+          <button id="btn-test-send">发送</button>
+        </div>
+        <div class="status-line" id="send-msg"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>记忆<span id="mem-count" class="status-line"></span></h2>
+      <div class="body" id="memory"></div>
+    </section>
+
+    <section>
+      <h2>你了解的人<span id="profile-count" class="status-line"></span></h2>
+      <div class="body" id="profile"></div>
+    </section>
+
+    <section>
+      <h2>谁是谁<span id="names-count" class="status-line"></span></h2>
+      <div class="body" id="names"></div>
+    </section>
+
+    <section>
+      <h2>晚安定时<span id="night-count" class="status-line"></span></h2>
+      <div class="body" id="night"></div>
+    </section>
+
+    <section>
+      <h2>分群组提示词<span id="prompt-count" class="status-line"></span></h2>
+      <div class="body" id="prompts"></div>
+    </section>
+
+    <section>
+      <h2>表情包词典<span id="stk-count" class="status-line"></span></h2>
+      <div class="body" id="stickers"></div>
+    </section>
+
+    <section>
+      <h2>日志<span id="log-path" class="status-line"></span></h2>
+      <pre class="log" id="log">（加载中）</pre>
+    </section>
+  </div>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = null;
+
+// 发送结果的真实含义。这几个状态在聊天里看起来都是"bot 说了一句话"，
+// 但可送达性完全不同，不解释清楚就只能靠猜。
+const STATE_LABELS = {
+  ok: "已发送",
+  confirmed: "已确认",
+  accepted: "已交给微信",
+  "accepted-timeout": "已交给微信",
+  "outbox-delivered": "补发成功",
+  unconfirmed: "送达未知",
+  "not-ready": "当时没发出",
+  failed: "发送失败",
+  "bad-request": "参数被拒",
+  unauthorized: "鉴权失败",
+  "network-error": "网络不通",
+};
+
+const STATE_HINTS = {
+  ok: "onebot 确认任务已提交。R3 直发不写微信本地库，所以 bot 自己的客户端看不到。",
+  confirmed: "事件流里看到了这条消息本身，等价于真人发完后看到的「已发送」。",
+  accepted: "微信报了 send timeout，但任务已经交给微信；对方能看到，本机看不到回执。",
+  "accepted-timeout": "主动断开等待，任务已提交；不是失败。",
+  "outbox-delivered": "当时因为缺 seed 没发出去，通道恢复后由补发队列补发成功。",
+  unconfirmed: "接口超时且没等到回声。可能已送达，所以不会重发，避免刷屏。",
+  "not-ready": "缺 newsendmsg seed（微信重启后必失效），消息没进队列。这类回复会进补发队列。",
+  failed: "onebot 明确返回失败。",
+  "bad-request": "请求体不合法，例如 message 传了字符串而不是数组。",
+  unauthorized: "onebot 令牌不对。",
+  "network-error": "连不上 onebot。",
+};
+let dirty = false;
+let formEls = new Map();
+
+function toast(message, bad = false) {
+  const el = $("toast");
+  el.textContent = message;
+  el.className = "toast show" + (bad ? " bad" : "");
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.className = "toast"; }, bad ? 5200 : 2600);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  let data = null;
+  try { data = await response.json(); } catch { data = { ok: false, error: `HTTP ${response.status}` }; }
+  if (!response.ok && data && data.ok !== false) data.ok = false;
+  return data;
+}
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (value !== null && value !== undefined) node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined) continue;
+    node.append(child.nodeType ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function markDirty() {
+  dirty = true;
+  $("dirty").hidden = false;
+}
+
+function renderForm(config) {
+  const forms = $("forms");
+  forms.replaceChildren();
+  formEls.clear();
+  const values = config.values;
+
+  for (const group of config.schema) {
+    const body = el("div", { class: "body" });
+    for (const field of group.fields) {
+      body.append(renderField(field, values[field.key], values));
+    }
+    body.append(el("div", { class: "actions" },
+      el("button", { class: "primary", onclick: save }, "保存"),
+      el("span", { class: "status-line", hidden: "" })
+    ));
+    forms.append(el("section", {},
+      el("h2", {}, group.title),
+      group.hint ? el("div", { class: "hint", text: group.hint }) : null,
+      body
+    ));
+  }
+  const footer = el("div", { class: "actions" },
+    el("button", { class: "primary", onclick: save }, "保存全部"),
+    el("span", { class: "status-line", id: "save-msg" }),
+    el("div", { class: "spacer" }),
+    el("span", { class: "mono", style: "color:var(--muted);font-size:11.5px", text: config.config_path })
+  );
+  forms.append(el("section", {}, el("div", { class: "body" }, footer)));
+}
+
+function renderField(field, value, values) {
+  const wrap = el("div", { class: "field" });
+  const id = "f-" + field.key;
+  wrap.append(el("label", { for: id, text: field.label }));
+
+  let control;
+  if (field.type === "boolean") {
+    control = el("input", { id, type: "checkbox" });
+    control.checked = Boolean(value);
+    control.addEventListener("change", () => { formEls.set(field.key, () => control.checked); markDirty(); });
+    const toggle = el("label", { class: "switch" }, control, el("span", { text: value ? "已开启" : "已关闭" }));
+    control.addEventListener("change", () => { toggle.lastChild.textContent = control.checked ? "已开启" : "已关闭"; });
+    wrap.append(toggle);
+  } else if (field.type === "textarea") {
+    control = el("textarea", { id, rows: field.rows || 5 });
+    control.value = value ?? "";
+    control.addEventListener("input", () => { formEls.set(field.key, () => control.value); markDirty(); });
+    wrap.append(control);
+  } else if (field.type === "array") {
+    wrap.append(chipEditor(field, Array.isArray(value) ? value : []));
+  } else {
+    control = el("input", {
+      id,
+      type: field.type === "number" ? "number" : field.type === "password" ? "password" : "text",
+      min: field.min,
+      max: field.max,
+      step: field.step,
+    });
+    control.value = value ?? "";
+    if (field.type === "number") {
+      control.addEventListener("input", () => {
+        const raw = control.value.trim();
+        formEls.set(field.key, () => (raw === "" ? null : Number(raw)));
+        markDirty();
+      });
+    } else {
+      control.addEventListener("input", () => { formEls.set(field.key, () => control.value); markDirty(); });
+    }
+    if (field.type === "password" && values[field.key + "__set"]) {
+      control.placeholder = "已设置，留空不修改";
+    }
+    wrap.append(control);
+  }
+  if (field.help) wrap.append(el("div", { class: "help", text: field.help }));
+  return wrap;
+}
+
+function chipEditor(field, initial) {
+  let items = initial.slice();
+  const box = el("div", { class: "chips" });
+  const input = el("input", { type: "text", placeholder: "输入后回车添加" });
+  const holder = el("div", { class: "grow", style: "flex:1" }, input);
+  const add = () => {
+    const text = input.value.trim();
+    if (!text) return;
+    if (!items.includes(text)) items.push(text);
+    input.value = "";
+    draw();
+    formEls.set(field.key, () => items.slice());
+    markDirty();
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); add(); }
+    if (event.key === "Backspace" && !input.value && items.length) {
+      items.pop(); draw(); markDirty();
+    }
+  });
+
+  function draw() {
+    box.replaceChildren(
+      ...items.map((item) => el("span", { class: "chip" },
+        el("span", { text: item }),
+        el("button", {
+          type: "button",
+          "aria-label": "删除 " + item,
+          onclick: () => { items = items.filter((x) => x !== item); draw(); markDirty(); },
+        }, "×")
+      )),
+      el("div", { class: "chip-add", style: "flex:1;min-width:180px" }, input,
+        el("button", { type: "button", onclick: add }, "添加"))
+    );
+  }
+  draw();
+  formEls.set(field.key, () => items.slice());
+  return box;
+}
+
+async function save() {
+  const patch = {};
+  for (const [key, getter] of formEls) {
+    const value = getter();
+    if (key === "api_key" || key === "token") {
+      if (!value) continue;  // 留空 = 不修改
+    }
+    patch[key] = value;
+  }
+  const message = $("save-msg");
+  if (message) message.textContent = "保存中…";
+  const result = await api("/api/config", { method: "POST", body: JSON.stringify(patch) });
+  if (result.ok) {
+    dirty = false;
+    $("dirty").hidden = true;
+    toast("已保存。改窗口/记忆参数需要重启 bot 生效。");
+    if (message) message.textContent = "已保存";
+    await refresh({ keepForms: false });
+  } else {
+    toast(result.error || "保存失败", true);
+    if (message) message.textContent = "保存失败";
+  }
+}
+
+function renderPills(components) {
+  const pills = $("pills");
+  pills.replaceChildren();
+  for (const [key, item] of Object.entries(components)) {
+    // 可选组件默认不占位，但"明确异常"（degraded）必须露出来：
+    // 发送通道没就绪就是 red flag，藏起来等于骗人。
+    if (item.optional && !item.running && !item.degraded) continue;
+    const cls = "pill " + (item.running ? (item.degraded ? "warn" : "on") : "off");
+    pills.append(el("span", { class: cls, title: item.detail },
+      el("span", { class: "dot" }),
+      el("span", { text: item.label })
+    ));
+  }
+}
+
+function renderStatus(probeResult) {
+  const bot = probeResult.components.bot;
+  const wechat = probeResult.components.wechat;
+  const line = $("bot-state");
+  line.className = "status-line" + (bot.running ? " ok" : "");
+  line.textContent = bot.running ? bot.detail : "未运行";
+  $("btn-start").disabled = bot.running;
+  $("btn-stop").disabled = !bot.running;
+  $("btn-restart").disabled = !bot.running;
+  // 微信开着但不是补丁版时，整条链路是死的：界面上必须直说，
+  // 否则用户只会看到"机器人不回消息"。
+  const hint = $("wechat-hint");
+  if (wechat && wechat.degraded) {
+    hint.className = "status-line bad";
+    hint.textContent = `⚠ ${wechat.detail} —— 点「整条链路重启」换补丁版；补丁版首次启动要扫码登录一次`;
+  } else if (wechat) {
+    hint.className = "status-line ok";
+    hint.textContent = wechat.detail;
+  }
+  // bot 活着但收不到任何事件：这不是"bot 坏了"，而是上游链路（Gadget/OneBot）断了。
+  if (bot.silent && bot.inbound) {
+    hint.className = "status-line bad";
+    hint.textContent = `⚠ 事件流已静默 ${Math.round(bot.inbound.silent_seconds / 60)} 分钟：Gadget 可能没注入，微信消息进不来`;
+  }
+  renderRecall(bot);
+  renderImageStore(bot.image_store);
+  renderOutbox(bot.outbox, probeResult.components.send);
+}
+
+function renderOutbox(outbox, send) {
+  const box = $("outbox");
+  const label = $("outbox-count");
+  if (!box) return;
+  box.replaceChildren();
+  const count = (outbox && outbox.count) || 0;
+  label.className = "status-line" + (count ? " warn" : "");
+  label.textContent = count ? `${count} 条待补发` : "空";
+  if (!count) {
+    box.append(el("div", {
+      style: "color:var(--muted);font-size:11px",
+      text: send && send.degraded
+        ? "发送通道未就绪，但当前没有待补发的回复。"
+        : "没有卡住的回复。not-ready（缺 seed）的回复会先存这里，通道恢复后自动补发。",
+    }));
+    return;
+  }
+  for (const item of outbox.items || []) {
+    box.append(el("div", { class: "mem-item" },
+      el("div", { class: "when", text: `${item.target} · ${item.age_seconds}s 前` }),
+      el("div", { class: "what", text: item.text })));
+  }
+  box.append(el("div", {
+    style: "color:var(--muted);font-size:11px",
+    text: "在微信里手动发一条文本即可恢复 seed；最长等 10 分钟。",
+  }));
+}
+
+function renderImageStore(store) {
+  const label = $("img-count");
+  const dir = $("img-dir");
+  if (!store) {
+    label.textContent = "需要重启 bot";
+    dir.textContent = "";
+    return;
+  }
+  const mb = (store.bytes || 0) / 1048576;
+  label.className = "status-line" + (store.count ? " ok" : "");
+  label.textContent = store.count ? `${store.count} 张 · ${mb.toFixed(1)} MB` : "空";
+  dir.textContent = store.dir || "";
+}
+
+function renderRecall(bot) {
+  const box = $("recall");
+  const label = $("recall-count");
+  box.replaceChildren();
+  if (!bot.recall) {
+    label.textContent = "需要新版 bot";
+    box.append(el("div", {
+      class: "empty",
+      text: "重启 bot 后，这里会显示撤回事件数量，以及最近一次被拦下的回复。",
+    }));
+    return;
+  }
+  const stats = bot.recall;
+  const last = stats.last;
+  label.className = "status-line" + (stats.matched ? " ok" : "");
+  label.textContent = stats.seen ? `${stats.matched}/${stats.seen} 命中` : "暂无事件";
+  const row = el("div", { class: "actions" });
+  row.append(el("span", {
+    style: "color:var(--muted);font-size:12px",
+    text: "看到撤回后先对齐原消息 id；对上了就从待发队列摘掉，或标记生成中的回复不发。",
+  }));
+  box.append(row);
+  if (last) {
+    box.append(el("div", { class: "mem-item" },
+      el("div", { class: "when", text: `${new Date(last.ts * 1000).toLocaleTimeString()} · ${last.confidence}` }),
+      el("div", { class: "what", text: `${last.revoker} 撤回：${last.text}` })));
+  } else if (stats.seen) {
+    box.append(el("div", { class: "empty", text: "有撤回事件，但没对上原文（可能是历史消息或非本机收到的）。" }));
+  }
+  box.append(el("div", {
+    style: "color:var(--muted);font-size:11px",
+    text: `已看到 ${stats.seen} 次撤回 · 命中 ${stats.matched} 次 · 拦下 ${stats.blocked || 0} 条回复`,
+  }));
+}
+
+// 了解面板：展示从这个会话里学到的东西，外加人工补充和清空。
+// 数据每 8 秒刷新一次，输入框按草稿保护，和提示词面板同一种做法。
+let profileDraft = { key: "", text: "", dirty: false };
+
+function renderProfile(profile) {
+  const box = $("profile");
+  const old = box.querySelector("select");
+  if (profileDraft.dirty && old) {
+    $("profile-count").textContent = profile.count ? `${profile.count} 个人` : "还没有";
+    return;
+  }
+  box.replaceChildren();
+  $("profile-count").textContent = profile.enabled
+    ? (profile.count ? `${profile.count} 个人` : "还没有")
+    : "已关闭";
+
+  if (!profile.enabled) {
+    box.append(el("div", {
+      class: "empty",
+      text: "了解功能已关闭。打开后才会从对话里积累。",
+    }));
+    return;
+  }
+  if (!profile.items.length) {
+    box.append(el("div", {
+      class: "empty",
+      text: `还没有积累。同一个人攒够 ${profile.min_samples} 条消息后开始。`,
+    }));
+    return;
+  }
+
+  for (const item of profile.items.slice(0, 6)) {
+    const card = el("div", { class: "mem-item" },
+      el("div", { class: "when", text: item.name || item.key }));
+    if (item.note) {
+      card.append(el("div", { style: "color:var(--muted);font-size:11px", text: item.note }));
+    }
+    for (const s of item.statements) {
+      const isFixed = s.key === "feedback";
+      card.append(el("div", {
+        class: "what",
+        style: isFixed ? "color:var(--accent)" : "",
+        text: (isFixed ? "★ " : "· ") + s.text,
+      }));
+    }
+    const actions = el("div", { class: "actions" });
+    actions.append(el("button", {
+      onclick: () => {
+        profileDraft = { key: item.key, text: "", dirty: false };
+        $("profile-key").value = item.key; $("profile-text").focus();
+      },
+    }, "补充一条"));
+    actions.append(el("button", {
+      class: "danger",
+      onclick: async () => {
+        if (!confirm(`清空对「${item.name}」的了解？原始消息不会被删。`)) return;
+        const result = await api("/api/profile", {
+          method: "POST", body: JSON.stringify({ action: "forget", key: item.key }),
+        });
+        if (result.profile) { renderProfile(result.profile); toast("已清空"); }
+        else toast(result.error || "清空失败", true);
+      },
+    }, "清空"));
+    card.append(actions);
+    box.append(card);
+  }
+
+  const form = el("div", { class: "field" });
+  form.append(el("label", { text: "补充你了解的事（优先级最高，重算不会覆盖）" }));
+  const select = el("select", { id: "profile-key" });
+  // 了解按人存，下拉也按人：同一个群里两个人是两条，不能混成一条。
+  for (const person of profile.people || []) {
+    select.append(el("option", { value: person.key, text: person.name || person.key }));
+  }
+  if (profileDraft.key) select.value = profileDraft.key;
+  const input = el("input", {
+    id: "profile-text", type: "text", maxlength: "120",
+    placeholder: "例如：他最近在准备换工作，别主动劝",
+  });
+  input.value = profileDraft.text || "";
+  input.addEventListener("input", () => {
+    profileDraft = { key: select.value, text: input.value, dirty: true };
+  });
+  const save = el("button", {
+    onclick: async () => {
+      const key = select.value;
+      const text = input.value.trim();
+      if (!key || !text) { toast("先选会话并写一句", true); return; }
+      const result = await api("/api/profile", {
+        method: "POST", body: JSON.stringify({ action: "feedback", key, text }),
+      });
+      if (result.profile) {
+        profileDraft = { key: "", text: "", dirty: false };
+        renderProfile(result.profile);
+        toast("已记下");
+      } else toast(result.error || "保存失败", true);
+    },
+  }, "记住");
+  form.append(select, input, save);
+  box.append(form);
+  box.append(el("div", {
+    style: "color:var(--muted);font-size:11px;word-break:break-all",
+    text: profile.path,
+  }));
+}
+
+// 谁是谁：微信 4.x 的入站事件只有 wxid，没有昵称。
+// 名字从引用消息里学（微信自己写了被引用者的 wxid + 显示名），学不到的可以在这补。
+function renderNames(names) {
+  const box = $("names");
+  const label = $("names-count");
+  if (!box) return;
+  // 每 8 秒刷新一次，正在输入的名字不能被抹掉。有草稿就跳过重绘。
+  const typing = document.activeElement === $("name-input") || document.activeElement === $("name-wxid");
+  if (typing && $("name-input") && $("name-input").value.trim()) return;
+  box.replaceChildren();
+  const items = (names && names.items) || [];
+  const named = items.filter((i) => i.name).length;
+  label.className = "status-line" + (names && names.missing ? " bad" : "");
+  label.textContent = items.length
+    ? `${named}/${items.length} 个有名字` + (names.missing ? ` · ${names.missing} 个还只有 wxid` : "")
+    : "";
+
+  if (!items.length) {
+    box.append(el("div", {
+      class: "empty",
+      text: "还没有见过任何人。收到第一条消息后，这里会列出对方的 wxid。",
+    }));
+    return;
+  }
+
+  box.append(el("div", {
+    style: "color:var(--muted);font-size:11px;margin-bottom:6px",
+    text: "名字有两个来源：① 微信本地通讯录（含群昵称，点下面的「从通讯录同步」一次拉全）；② 引用回复里微信自己写的 wxid + 显示名。见不到名字的，也可以在这里手工补。",
+  }));
+
+  const syncRow = el("div", { class: "actions", style: "margin-bottom:8px" });
+  const syncBtn = el("button", {
+    onclick: async () => {
+      syncBtn.disabled = true;
+      const before = syncBtn.textContent;
+      syncBtn.textContent = "读取通讯录…";
+      try {
+        const result = await api("/api/names", {
+          method: "POST", body: JSON.stringify({ action: "contacts" }),
+        });
+        if (result.names) {
+          renderNames(result.names);
+          toast(`通讯录共 ${result.names.found || 0} 人，新导入 ${result.names.imported || 0} 个名字`);
+        } else {
+          toast(result.error || "同步失败", true);
+        }
+      } finally {
+        syncBtn.disabled = false;
+        syncBtn.textContent = before;
+      }
+    },
+  }, "从通讯录同步");
+  syncRow.append(syncBtn, el("span", {
+    style: "color:var(--muted);font-size:11px;margin-left:8px",
+    text: "需要补丁版微信已登录",
+  }));
+  box.append(syncRow);
+
+  for (const item of items.slice(0, 8)) {
+    const card = el("div", { class: "mem-item" },
+      el("div", { class: "when", text: item.name || "（还没名字）" }));
+    card.append(el("div", {
+      style: "color:var(--muted);font-size:11px;word-break:break-all",
+      text: item.wxid + (item.src === "manual" ? " · 手工" : item.src === "quote" ? " · 引用学到" : ""),
+    }));
+    const actions = el("div", { class: "actions" });
+    actions.append(el("button", {
+      onclick: () => {
+        $("name-wxid").value = item.wxid;
+        $("name-input").value = item.name || "";
+        $("name-input").focus();
+      },
+    }, item.name ? "改名字" : "补名字"));
+    if (item.name) {
+      actions.append(el("button", {
+        class: "danger",
+        onclick: async () => {
+          if (!confirm(`忘掉「${item.name}」这个名字？之后会重新显示 wxid。`)) return;
+          const result = await api("/api/names", {
+            method: "POST", body: JSON.stringify({ action: "forget", wxid: item.wxid }),
+          });
+          if (result.names) { renderNames(result.names); toast("已忘掉"); }
+          else toast(result.error || "删除失败", true);
+        },
+      }, "忘掉"));
+    }
+    card.append(actions);
+    box.append(card);
+  }
+
+  const form = el("div", { class: "field" });
+  form.append(el("label", { text: "给某个人起个名字（覆盖自动学到的）" }));
+  const wxidInput = el("input", {
+    id: "name-wxid", type: "text", placeholder: "wxid_xxx（从上面复制）",
+  });
+  const nameInput = el("input", {
+    id: "name-input", type: "text", maxlength: "24", placeholder: "例如：Neo",
+  });
+  const save = el("button", {
+    onclick: async () => {
+      const wxid = wxidInput.value.trim();
+      const name = nameInput.value.trim();
+      if (!wxid || !name) { toast("wxid 和名字都要填", true); return; }
+      const result = await api("/api/names", {
+        method: "POST", body: JSON.stringify({ action: "save", wxid, name }),
+      });
+      if (result.names) { renderNames(result.names); toast("已保存"); }
+      else toast(result.error || "保存失败", true);
+    },
+  }, "保存");
+  form.append(wxidInput, nameInput, save);
+  box.append(form);
+  box.append(el("div", {
+    style: "color:var(--muted);font-size:11px;word-break:break-all",
+    text: names.path,
+  }));
+}
+
+// 晚安定时：到点发一条，一天一次。这个面板只读——发送由 bot 自己的循环做，
+// 界面上要能看出"今天发了没""为什么没发"，否则静默漏发根本查不到。
+function renderNight(night, botRunning) {
+  const box = $("night");
+  const label = $("night-count");
+  if (!box) return;
+  box.replaceChildren();
+  label.className = "status-line";
+  if (!botRunning) {
+    // bot 没跑时读到的是"没有状态"，不是"没配置"，两者不能混着显示。
+    label.textContent = "bot 未运行";
+    box.append(el("div", {
+      class: "empty",
+      text: "bot 没在跑，晚安定时不会触发。启动后这里会显示今天发没发。",
+    }));
+    return;
+  }
+  if (!night || !night.enabled) {
+    label.textContent = "未开启";
+    box.append(el("div", {
+      class: "empty",
+      text: "还没配目标。在「会话与记忆」里填「晚安发给谁」，例如 12345678901@chatroom。",
+    }));
+    if (night && (night.invalid || []).length) {
+      box.append(el("div", {
+        class: "status-line bad",
+        text: "认不出的写法：" + night.invalid.join("、"),
+      }));
+    }
+    return;
+  }
+  const sent = night.targets.filter((t) => t.sent_today).length;
+  label.textContent = `${night.time} · 今天 ${sent}/${night.targets.length}`;
+  label.className = "status-line" + (sent === night.targets.length ? " ok" : "");
+
+  if (night.due) {
+    box.append(el("div", {
+      class: "status-line ok",
+      text: `已到点（过 ${night.minutes_past} 分钟，容差 ${night.grace_minutes} 分钟）`,
+    }));
+  } else {
+    box.append(el("div", {
+      style: "color:var(--muted);font-size:11px",
+      text: `等到 ${night.time} 才发；过点超过 ${night.grace_minutes} 分钟就不再补发。`,
+    }));
+  }
+  for (const item of night.targets) {
+    const card = el("div", { class: "mem-item" },
+      el("div", { class: "when", text: `${item.chat_type === "group" ? "群" : "私聊"} · ${item.target}` }));
+    card.append(el("div", {
+      class: item.sent_today ? "status-line ok" : "status-line",
+      text: item.sent_today ? "今天已发" : (item.last_date ? `上次 ${item.last_date}` : "还没发过"),
+    }));
+    if ((item.recent || []).length) {
+      card.append(el("div", { class: "what", text: "上次说：" + item.recent[0] }));
+    }
+    box.append(card);
+  }
+  if ((night.invalid || []).length) {
+    box.append(el("div", {
+      class: "status-line bad",
+      text: "认不出的写法：" + night.invalid.join("、"),
+    }));
+  }
+  if (night.last_skip) {
+    box.append(el("div", {
+      class: "status-line warn",
+      text: "最近一次没发成：" + night.last_skip,
+    }));
+  }
+}
+
+function renderMemory(memory) {
+  $("mem-count").textContent = memory.count ? `${memory.count} 条` : "空";
+  const box = $("memory");
+  box.replaceChildren();
+  if (memory.digest) {
+    box.append(el("div", { class: "mem-item" },
+      el("div", { class: "when", text: "长期摘要" }),
+      el("div", { class: "what", text: memory.digest })));
+  }
+  if (!memory.entries.length && !memory.digest) {
+    box.append(el("div", { class: "empty", text: "还没有记忆。一段对话静默归档后会出现在这里。" }));
+  }
+  for (const entry of memory.entries.slice(0, 8)) {
+    box.append(el("div", { class: "mem-item" },
+      el("div", { class: "when", text: entry.stamp }),
+      el("div", { class: "what", text: entry.body })));
+  }
+  const tail = el("div", { class: "actions" });
+  if (memory.count || memory.digest) {
+    tail.append(el("button", {
+      class: "danger",
+      onclick: async () => {
+        if (!confirm("清空全部记忆？这个操作不能撤销。")) return;
+        const result = await api("/api/memory", { method: "POST", body: JSON.stringify({ action: "clear" }) });
+        if (result.count || result.text !== undefined) {
+          renderMemory(result);
+          toast("记忆已清空");
+        } else {
+          toast(result.error || "清空失败", true);
+        }
+      },
+    }, "清空记忆"));
+  }
+  tail.append(el("span", { class: "spacer" }));
+  tail.append(el("span", {
+    style: "color:var(--muted);font-size:11px;word-break:break-all",
+    text: memory.path,
+  }));
+  box.append(tail);
+}
+
+// 草稿：面板每 8 秒会被 refresh() 重画一次，正在打字的 textarea 不能跟着重建。
+// 这里把内容留在 JS 里，重画时按草稿恢复，输入到一半的字不会丢。
+let promptDraft = { key: "", persona: "", extra: "", dirty: false };
+
+function renderPrompts(prompts, options2 = {}) {
+  const force = options2.force === true;
+  const label = $("prompt-count");
+  const box = $("prompts");
+  if (!prompts) {
+    label.textContent = "需要新版 bot";
+    box.replaceChildren();
+    box.append(el("div", { class: "empty", text: "重启 bot 后这里会出现分群组提示词。" }));
+    return;
+  }
+  label.textContent = prompts.count ? `${prompts.count} 个已配置` : "还没配置";
+  const entries = prompts.entries || {};
+  const chats = prompts.chats || [];
+
+  // 会话下拉：台账里出现过的直接选，省得手抄 19 位群 id。
+  // 已经配过但台账里没有的（比如刚拉进群还没说话）也要列出来，否则改不了。
+  const list = [];
+  const seen = new Set();
+  for (const chat of chats) {
+    if (seen.has(chat.key)) continue;
+    seen.add(chat.key);
+    list.push({ key: chat.key, label: (chat.chat_type === "group" ? "群 · " : "") + (chat.name || chat.key) });
+  }
+  for (const key of Object.keys(entries)) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push({ key, label: key + "（台账里还没有）" });
+  }
+
+  // 面板已经在屏幕上：只更新计数和下拉选项，绝不动 textarea。
+  // 否则用户正在输入的句子会被定时刷新直接抹掉。
+  const liveSelect = $("prompt-key");
+  if (!force && liveSelect && box.dataset.built === "1") {
+    const keep = liveSelect.value;
+    const wanted = list.map((item) => item.key).join("\u0000");
+    if (liveSelect.dataset.options !== wanted) {
+      liveSelect.replaceChildren();
+      liveSelect.append(el("option", { value: "" }, list.length ? "选择群或私聊…" : "（还没有会话）"));
+      for (const item of list) {
+        liveSelect.append(el("option", { value: item.key }, item.label));
+      }
+      liveSelect.dataset.options = wanted;
+    }
+    if (keep && liveSelect.value !== keep) liveSelect.value = keep;
+    if (promptDraft.key) liveSelect.value = promptDraft.key;
+    return;
+  }
+
+  box.replaceChildren();
+  box.dataset.built = "1";
+  const select = el("select", { id: "prompt-key" });
+  select.append(el("option", { value: "" }, list.length ? "选择群或私聊…" : "（还没有会话）"));
+  for (const item of list) {
+    select.append(el("option", { value: item.key }, item.label));
+  }
+  select.dataset.options = list.map((item) => item.key).join("\u0000");
+
+  const personaInput = el("textarea", {
+    id: "prompt-persona",
+    rows: 4,
+    placeholder: "留空 = 用全局人设。填了就整段替换，不是追加。",
+  });
+  const extraInput = el("textarea", {
+    id: "prompt-extra",
+    rows: 4,
+    placeholder: "追加在人设后面的要求，通常写这个群的规矩。例如：这个群是工作群，不要开玩笑，不要用网络热词。",
+  });
+
+  const status = el("span", { class: "status-line", id: "prompt-msg" });
+  const current = () => (select.value || "").trim();
+
+  function load(key) {
+    const entry = entries[key] || {};
+    personaInput.value = entry.persona || "";
+    extraInput.value = entry.extra || "";
+    promptDraft = { key, persona: personaInput.value, extra: extraInput.value, dirty: false };
+    status.className = "status-line";
+    status.textContent = entry.persona || entry.extra ? "已保存，可修改后再次保存" : "";
+  }
+
+  function touch() {
+    promptDraft = {
+      key: current(),
+      persona: personaInput.value,
+      extra: extraInput.value,
+      dirty: true,
+    };
+    status.className = "status-line warn";
+    status.textContent = "有未保存修改";
+  }
+  personaInput.addEventListener("input", touch);
+  extraInput.addEventListener("input", touch);
+
+  select.addEventListener("change", () => {
+    if (promptDraft.dirty && promptDraft.key && promptDraft.key !== current()) {
+      if (!confirm("这个会话还有没保存的修改，切换会丢掉。继续？")) {
+        select.value = promptDraft.key;
+        return;
+      }
+    }
+    load(current());
+  });
+  // 默认停在第一个已配置的会话上，打开面板就能看到内容。
+  const startKey = promptDraft.key || Object.keys(entries)[0];
+  if (startKey) {
+    select.value = startKey;
+    if (promptDraft.dirty && promptDraft.key === startKey) {
+      // 重画时把用户刚打的内容还回去，而不是显示磁盘上的旧版本。
+      personaInput.value = promptDraft.persona;
+      extraInput.value = promptDraft.extra;
+      status.className = "status-line warn";
+      status.textContent = "有未保存修改";
+    } else {
+      load(startKey);
+    }
+  }
+
+  async function submit(action) {
+    const key = current();
+    if (!key) { toast("先选一个群或私聊", true); select.focus(); return; }
+    // 两个字段都空 = 这条配置会被删掉。手滑点到保存就丢配置，先问一句。
+    if (action === "save" && !personaInput.value.trim() && !extraInput.value.trim()) {
+      const had = Boolean((entries[key] || {}).persona || (entries[key] || {}).extra);
+      const message = had
+        ? "两个字段都空，保存等于删除这条配置。确定？"
+        : "两个字段都空，保存后这个会话不会有任何单独配置。确定？";
+      if (!confirm(message)) return;
+    }
+    status.className = "status-line";
+    status.textContent = "保存中…";
+    const result = await api("/api/prompts", {
+      method: "POST",
+      body: JSON.stringify({
+        action,
+        key,
+        persona: personaInput.value,
+        extra: extraInput.value,
+      }),
+    });
+    if (!result || !result.ok) {
+      status.className = "status-line bad";
+      status.textContent = (result && result.error) || "保存失败";
+      toast((result && result.error) || "保存失败", true);
+      return;
+    }
+    promptDraft = { key: "", persona: "", extra: "", dirty: false };
+    renderPrompts(result.prompts, { force: true });
+    toast(action === "delete" ? "已删除，这个会话恢复用全局人设" : "已保存，下一个请求就生效");
+  }
+
+  const actions = el("div", { class: "actions" },
+    el("button", { class: "primary", onclick: () => submit("save") }, "保存"),
+    el("button", { class: "danger", onclick: () => {
+      if (!current()) { toast("先选一个群或私聊", true); return; }
+      if (!confirm("删除这个会话的提示词？之后它恢复用全局人设。")) return;
+      submit("delete");
+    } }, "删除"),
+    el("span", { class: "spacer" }),
+    status
+  );
+
+  box.append(
+    el("div", { class: "field" }, el("label", { for: "prompt-key", text: "会话" }), select),
+    el("div", { class: "field" },
+      el("label", { for: "prompt-persona", text: "这个群的人设" }),
+      personaInput,
+      el("div", { class: "help", text: "整段替换全局人设。留空就用全局。" }),
+    ),
+    el("div", { class: "field" },
+      el("label", { for: "prompt-extra", text: "追加规则" }),
+      extraInput,
+      el("div", { class: "help", text: "拼在人设后面，适合写这个群的禁忌和说话方式。" }),
+    ),
+    actions,
+    el("div", {
+      style: "color:var(--muted);font-size:11px;word-break:break-all",
+      text: prompts.path || "",
+    })
+  );
+}
+
+function renderStickers(stickers) {
+  const label = $("stk-count");
+  const box = $("stickers");
+  box.replaceChildren();
+  if (!stickers) {
+    label.textContent = "需要新版 bot";
+    box.append(el("div", { class: "empty", text: "重启 bot 后，这里会显示它见过的表情包。" }));
+    return;
+  }
+  label.textContent = stickers.count ? `${stickers.count} 张` : "还没学到";
+  if (!stickers.entries.length) {
+    box.append(el("div", {
+      class: "empty",
+      text: "群里有人发表情包后，机器人会让模型看一次并记下含义；同一张之后只发文字描述。",
+    }));
+  }
+  for (const item of stickers.entries.slice(0, 6)) {
+    box.append(el("div", { class: "mem-item" },
+      el("div", { class: "when", text: (item.name || item.key || "").slice(0, 40) }),
+      el("div", { class: "what", text: item.description || "" })));
+  }
+  const tail = el("div", { class: "actions" });
+  if (stickers.count) {
+    tail.append(el("button", {
+      class: "danger",
+      onclick: async () => {
+        if (!confirm("清空表情包词典？之后每张表情都会重新看图。")) return;
+        const result = await api("/api/stickers", { method: "POST", body: JSON.stringify({ action: "clear" }) });
+        renderStickers(result);
+        toast("表情包词典已清空");
+      },
+    }, "清空词典"));
+  }
+  tail.append(el("span", { class: "spacer" }));
+  tail.append(el("span", {
+    style: "color:var(--muted);font-size:11px;word-break:break-all",
+    text: stickers.path || "",
+  }));
+  box.append(tail);
+}
+
+async function refresh({ keepForms = true } = {}) {
+  const data = await api("/api/state");
+  if (!data || !data.config) { toast("读取状态失败", true); return; }
+  state = data;
+  renderPills(data.probe.components);
+  renderStatus(data.probe);
+  const botComp = data.probe.components.bot || {};
+  const nightState = (botComp.health || {}).night || null;
+  renderNight(nightState, Boolean(botComp.running));
+  if (!keepForms || !formEls.size) {
+    renderForm(data.config);
+    dirty = false;
+    $("dirty").hidden = true;
+  }
+  renderMemory(data.memory);
+  if (data.profile) renderProfile(data.profile);
+  if (data.names) renderNames(data.names);
+  renderPrompts(data.prompts);
+  renderStickers(data.stickers);
+  await loadChats();
+  await loadLog();
+}
+
+let activeChatKey = "";
+
+function hhmmss(ts) {
+  if (!ts) return "";
+  const d = new Date(Number(ts) * 1000);
+  if (isNaN(d.getTime())) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+function renderChatList(items, stateDir, override) {
+  const box = $("chat-list");
+  $("chat-count").textContent = items.length ? items.length + " 个会话" : "";
+  // 数据目录直接写出来：一旦发现"我没聊过这个"，一眼能看出读的是哪个目录。
+  $("chat-dir").textContent = stateDir
+    ? "台账目录：" + stateDir + (override ? "（环境变量覆盖）" : "")
+    : "";
+  if (!items.length) {
+    box.innerHTML = '<div class="empty">（还没有对话）<br>bot 收到第一条消息后这里会出现。</div>';
+    return;
+  }
+  box.textContent = "";
+  for (const item of items) {
+    const row = el("div", {
+      class: "chat-row" + (item.key === activeChatKey ? " active" : ""),
+      "data-key": item.key,
+    });
+    const title = el("div", { class: "cn" }, (item.chat_type === "group" ? "群 · " : "") + (item.name || item.key));
+    // 手写数据不能冒充真实对话：有手工写入的就明确标出来。
+    if (item.synthetic > 0) {
+      title.append(" ");
+      title.appendChild(el("span", { class: "fake" }, item.synthetic === item.count ? "测试数据" : "含测试数据"));
+    }
+    row.appendChild(title);
+    const meta = el("div", { class: "cm" });
+    meta.appendChild(el("span", {}, hhmmss(item.last_ts).slice(0, 5)));
+    meta.appendChild(el("span", {}, String(item.last_text || "")));
+    row.appendChild(meta);
+    row.addEventListener("click", () => openChat(item.key));
+    box.appendChild(row);
+  }
+}
+
+async function openChat(key) {
+  activeChatKey = key;
+  const data = await api("/api/chat?key=" + encodeURIComponent(key) + "&limit=400");
+  const stream = $("chat-stream");
+  stream.textContent = "";
+  if (!data || !data.ok || !data.items.length) {
+    stream.innerHTML = '<div class="empty">这个会话还没有记录。</div>';
+    return;
+  }
+  for (const msg of data.items) {
+    if (msg.role === "skip") {
+      // 被门禁拦下的消息也显示：不然"为什么没回"完全没法查。
+      stream.appendChild(
+        el("div", { class: "bubble note" }, hhmmss(msg.ts) + " 未回复：" + (msg.text || ""))
+      );
+      continue;
+    }
+    const mine = msg.role === "bot";
+    const bad = mine && msg.ok === false;
+    const fake = msg.synthetic === true;
+    const bubble = el(
+      "div",
+      { class: "bubble " + (mine ? "out" : "in") + (bad ? " bad" : "") + (fake ? " fake" : "") }
+    );
+    const who = el("div", { class: "who" }, hhmmss(msg.ts) + " · " + (mine ? "bot" : (msg.sender || "")));
+    if (fake) who.appendChild(el("span", { class: "tag" }, "测试数据"));
+    if (mine && msg.state) {
+      who.appendChild(el("span", {
+        class: "tag",
+        title: STATE_HINTS[msg.state] || "",
+      }, STATE_LABELS[msg.state] || msg.state));
+    }
+    bubble.appendChild(who);
+    bubble.appendChild(el("div", {}, String(msg.text || "")));
+    stream.appendChild(bubble);
+  }
+  stream.scrollTop = stream.scrollHeight;
+  // 只更新选中态，不再请求一次会话清单（否则会和 loadChats 互相调用）。
+  document.querySelectorAll(".chat-row").forEach((row) => {
+    row.classList.toggle("active", row.getAttribute("data-key") === key);
+  });
+}
+
+let activeChatStamp = 0;
+
+async function loadChats() {
+  const data = await api("/api/chats");
+  if (!data || !data.ok) return;
+  const items = data.items || [];
+  renderChatList(items, data.state_dir, data.override);
+  if (!items.length) return;
+  // 没选过就跟随最活跃的会话；选过就只在它真有新消息时刷新对话流。
+  if (!activeChatKey) {
+    activeChatStamp = items[0].last_ts;
+    openChat(items[0].key);
+    return;
+  }
+  const mine = items.find((item) => item.key === activeChatKey);
+  if (mine && mine.last_ts !== activeChatStamp) {
+    activeChatStamp = mine.last_ts;
+    openChat(mine.key);
+  }
+}
+
+async function loadLog() {
+  const data = await api("/api/log?lines=120");
+  const box = $("log");
+  // 用户往上翻看历史时别把他拉回底部。
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.textContent = data.text || "（还没有日志）";
+  if (atBottom) box.scrollTop = box.scrollHeight;
+  $("log-path").textContent = data.path || "";
+}
+
+// 本地部署：环境检查 + 打补丁 + 打包分享。
+// 打补丁要复制 1.4G 再重签，几十秒到几分钟；按钮在这期间必须禁用并说明在做什么，
+// 否则用户会重复点、起出多个 ditto/codesign。
+const DEPLOY_LABELS = {
+  macos: "macOS", python: "Python", wechat: "微信本体", patched: "补丁版",
+  gadget: "Frida Gadget", insert_dylib: "注入工具", onebot: "OneBot",
+  codesign: "代码签名", frida: "frida 绑定", pillow: "Pillow",
+  numpy: "numpy", asr: "语音模型", ffmpeg: "ffmpeg",
+};
+
+function renderDeploy(status) {
+  const box = $("deploy-list");
+  const label = $("deploy-state");
+  if (!box) return;
+  box.replaceChildren();
+  const components = (status && status.components) || {};
+  const rows = Object.entries(components);
+  const bad = rows.filter(([, item]) => !item.ok && !item.optional);
+  label.className = "status-line" + (bad.length ? " bad" : " ok");
+  label.textContent = bad.length
+    ? `缺 ${bad.length} 项必需条件`
+    : (status && status.patched ? "环境就绪 · 补丁版已生成" : "环境就绪 · 还没生成补丁版");
+
+  for (const [key, item] of rows) {
+    const mark = item.ok ? "✓" : (item.optional ? "–" : "✗");
+    const color = item.ok ? "var(--ok)" : (item.optional ? "var(--muted)" : "var(--bad)");
+    box.append(el("div", { class: "status-line", style: "margin:3px 0" },
+      el("span", { style: `color:${color};width:14px`, text: mark }),
+      el("span", { style: "min-width:112px", text: DEPLOY_LABELS[key] || key }),
+      el("span", { style: "color:var(--muted);font-size:11px;word-break:break-all",
+                   text: item.detail || "" })
+    ));
+  }
+}
+
+async function loadDeploy() {
+  const status = await api("/api/deploy");
+  if (status && status.components) renderDeploy(status);
+  return status;
+}
+
+$("btn-deploy-check").onclick = async () => {
+  const msg = $("deploy-msg");
+  msg.className = "status-line";
+  msg.textContent = "检查中…";
+  const status = await loadDeploy();
+  const bad = (status.missing || []).length;
+  msg.className = "status-line" + (bad ? " bad" : " ok");
+  msg.textContent = bad ? `缺 ${bad} 项，见下方红叉` : "环境满足，可以生成补丁版";
+};
+
+$("btn-deploy-patch").onclick = async () => {
+  const msg = $("deploy-msg");
+  const button = $("btn-deploy-patch");
+  if (!confirm("会从 /Applications/WeChat.app 复制一份到 ~/Applications/WeChat-Bot.app，"
+    + "注入 Frida Gadget 并重签（约 1.4G，需要几十秒到几分钟）。原版微信不会被修改。继续？")) return;
+  button.disabled = true;
+  const before = button.textContent;
+  button.textContent = "生成中…（不要关窗口）";
+  msg.className = "status-line";
+  msg.textContent = "正在复制并重签，这一步最慢…";
+  try {
+    const result = await api("/api/deploy", {
+      method: "POST", body: JSON.stringify({ action: "patch" }),
+    });
+    if (result.ok) {
+      msg.className = "status-line ok";
+      msg.textContent = `${result.seconds}s · ${result.path} · bundle ${result.bundle_id}`
+        + (result.patched ? " · Gadget ✓" : " · Gadget 缺失") ;
+      toast("补丁版已生成");
+    } else {
+      msg.className = "status-line bad";
+      msg.textContent = (result.message || result.error || "失败").slice(-400);
+      toast("生成失败", true);
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = before;
+    await loadDeploy();
+  }
+};
+
+$("btn-deploy-bundle").onclick = async () => {
+  const msg = $("bundle-msg");
+  const pathBox = $("bundle-path");
+  const button = $("btn-deploy-bundle");
+  button.disabled = true;
+  msg.className = "status-line";
+  msg.textContent = "打包中…";
+  try {
+    const withInstaller = $("bundle-installer").checked;
+    const result = await api("/api/deploy", {
+      method: "POST", body: JSON.stringify({ action: "bundle", installer: withInstaller }),
+    });
+    if (result.ok) {
+      msg.className = "status-line ok";
+      msg.textContent = `${result.files} 个文件 · ${(result.size / 1048576).toFixed(1)}MB`;
+      pathBox.textContent = result.path;
+      if (result.missing && result.missing.length) {
+        msg.className = "status-line bad";
+        msg.textContent += ` · 缺 ${result.missing.length} 个关键文件：${result.missing.join("、")}`;
+        toast("分享包不完整", true);
+      } else {
+        toast("分享包已生成");
+      }
+    } else {
+      msg.className = "status-line bad";
+      msg.textContent = result.error || "打包失败";
+      toast("打包失败", true);
+    }
+  } finally {
+    button.disabled = false;
+  }
+};
+
+async function control(action, label) {
+  const message = $("control-msg");
+  message.className = "status-line";
+  message.textContent = label + "中…";
+  const result = await api("/api/control", { method: "POST", body: JSON.stringify({ action }) });
+  if (result.ok) {
+    message.className = "status-line ok";
+    message.textContent = result.message || (label + "完成");
+    toast(result.message || (label + "完成"));
+  } else {
+    message.className = "status-line bad";
+    message.textContent = result.message || result.error || (label + "失败");
+    toast(result.message || result.error || (label + "失败"), true);
+  }
+  setTimeout(() => refresh({ keepForms: true }), 600);
+}
+
+$("btn-start").onclick = () => control("start", "启动");
+$("btn-stop").onclick = () => control("stop", "停止");
+$("btn-restart").onclick = () => control("restart", "重启");
+$("btn-restart-stack").onclick = () => {
+  if (!confirm("会关掉微信并换成补丁版。补丁版用的是独立数据目录，首次启动需要在手机上扫码登录一次（原版微信的聊天记录不受影响，随时可换回）。继续？")) return;
+  control("restart-stack", "整条链路重启");
+};
+$("btn-reload").onclick = () => refresh({ keepForms: !dirty });
+
+$("btn-test-model").onclick = async () => {
+  const button = $("btn-test-model");
+  const message = $("model-msg");
+  button.disabled = true;
+  message.className = "status-line";
+  message.textContent = "测试中…";
+  const result = await api("/api/test-model", { method: "POST", body: "{}" });
+  button.disabled = false;
+  if (result.ok) {
+    message.className = "status-line ok";
+    message.textContent = `${result.ms}ms · ${result.reply}`;
+  } else {
+    message.className = "status-line bad";
+    message.textContent = result.error || "失败";
+  }
+};
+
+$("btn-test-send").onclick = async () => {
+  const button = $("btn-test-send");
+  const message = $("send-msg");
+  const target = $("test-target").value.trim();
+  const text = $("test-text").value.trim();
+  if (!target) { toast("先填发送目标", true); $("test-target").focus(); return; }
+  if (!text) { toast("填一下消息内容", true); return; }
+  button.disabled = true;
+  message.className = "status-line";
+  message.textContent = "发送中…（最多约 20 秒）";
+  const result = await api("/api/test-send", {
+    method: "POST",
+    body: JSON.stringify({
+      target,
+      text,
+      is_group: target.endsWith("@chatroom"),
+      at_self: $("test-at").checked,
+    }),
+  });
+  button.disabled = false;
+  if (result.ok) {
+    message.className = "status-line ok";
+    message.textContent = "已确认发出（" + result.state + "）";
+  } else if (result.assumed) {
+    message.className = "status-line warn";
+    message.textContent = "接口没回执，也没等到回声，可能已发但无法确认";
+  } else {
+    message.className = "status-line bad";
+    message.textContent = result.detail || result.error || "发送失败";
+  }
+};
+
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+    event.preventDefault();
+    save();
+  }
+});
+
+refresh({ keepForms: false });
+setInterval(() => { if (!dirty) refresh({ keepForms: true }); }, 8000);
+</script>
+</body>
+</html>

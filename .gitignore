@@ -1,0 +1,73 @@
+# ---------------------------------------------------------------- 个人运行数据
+# 这些文件在运行时会写入真实 wxid、昵称、聊天原文、画像和记忆。
+# 一旦提交就无法从公开历史里抹掉，所以一律忽略；仓库里只放 *.example 模板。
+names.json
+profile.json
+events.jsonl
+night.json
+sticker_book.json
+prompts_backup.json
+group_prompts.json
+group_prompts.json.tmp
+MEMORY.md
+MEMORY.md.bak*
+
+# 对话台账 / 图片与表情缓存 / 临时目录
+transcript/
+image_store/
+sticker_cache/
+img_tmp/
+cdn_dump/
+state/
+
+# 本机配置：含 api_key / token / wxid / 个人路径
+bot_config.json
+bot_config.json.bak*
+bot_config.json.orig
+
+# 私人开发原稿：含真实聊天原文和排障现场，只留本地。
+# 可公开的技术结论已经脱敏整理在 docs/engineering-notes.md。
+NOTES.md
+
+# 容器里拷出来的名字表（真实 wxid + 昵称）
+.container_backup/
+
+# 日志与进程输出
+*.log
+*.out
+bot.test.log*
+
+# ---------------------------------------------------------------- 发布物 / 大件
+# 这些是逆向素材、成品二进制或模型权重，单个 50–500MB：
+# GitHub 单文件上限 100MB，且会让 clone 变成几百 MB。走 Release 附件或下载脚本。
+version_bin/
+vendor/models/
+vendor/python/
+vendor/FridaGadget.dylib
+vendor/frida-gadget.dylib.xz
+onebot_release/onebot/onebot
+onebot_release/onebot/r3_cache.json
+onebot_release/onebot/log/
+staging/
+dist/
+build/
+*.dmg
+
+# 增量备份副本（script.js.bak-20261125 这类），保留上游原版即可
+*.bak
+*.bak-*
+*.orig
+
+# 打包分享产物（gui/deploy.py 生成，含本机大件）
+wxbot-share-*.zip
+
+# ---------------------------------------------------------------- 编辑 & 系统
+.DS_Store
+__pycache__/
+*.py[cod]
+*.swp
+.idea/
+.vscode/
+*.egg-info/
+.venv/
+venv/
