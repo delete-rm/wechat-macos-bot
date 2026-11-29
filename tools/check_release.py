@@ -34,8 +34,8 @@ SECRET_PATTERNS = [
 
 # wxid 的真实形态是 wxid_ + 较长随机串；测试里的 wxid_abc、wxid_friend、
 # wxid_prefix_is_still_stripped 都是有意义的占位符，不能一律报错。
-# 实测真实 wxid 的后缀是 14 位小写字母数字（如 wxid_ldftuhe36izg19）；
-# 带下划线的是测试/模板占位符，不算。
+# 真实 wxid 的形态是 wxid_ + 14 位小写字母数字。测试/文档示例统一用
+# 带下划线的 wxid_sample 形式，因此不会被这条规则命中。
 REAL_WXID = re.compile(r"wxid_[a-z0-9]{14}(?![a-z0-9])")
 
 REQUIRED_LINKS = {
