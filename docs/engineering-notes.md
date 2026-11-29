@@ -92,8 +92,21 @@ Computer Use 拿到的都是它下面的内容。
 
 ### 1.6 WeChatAppEx 堆积
 
-补丁版主进程没有 sandbox 继承时，小程序宿主 `WeChatAppEx` 找不到主进程注册的
-Mach 服务，会反复重拉。表现是短时间内堆出很多个 40–50MB 的进程。
+补丁版重签后如果 entitlements 不完整，小程序宿主 `WeChatAppEx` 会找不到主进程
+注册的 Mach 服务，反复重拉。表现是短时间内堆出很多个 40–50MB 的进程。
+
+这里有一个反直觉的结论，是 2026-11-29 在 build 270135 上实测出来的：
+
+- 主程序加 `app-sandbox=true`，启动约 14 秒后会在主线程的字体 XPC
+  （`XTypeXPCClient`）处 SIGTRAP。ad-hoc 签名没有 Apple 的
+  `application-identifier` / `application-groups`，进沙盒反而访问不了系统服务。
+- 主程序去掉 `app-sandbox`、保留 `allow-jit` / `allow-unsigned-executable-memory` /
+  `disable-library-validation`，同一份 app 可以稳定运行。
+- 子 app（`XPlayer` / `WeChatHelper` / `WeChatAppEx`）仍要保留
+  `app-sandbox + inherit`；appex 只保留沙盒。主进程不沙盒时子 app 的 inherit
+  不生效，但不影响启动。
+
+所以「窗口消失」时不要凭直觉给主程序补沙盒，先跑 `./sign_bot.sh check`。
 
 它不是持续泄漏：稳定后会停止增长。清理时**不要用 `pkill -f`**（会匹配到自己的
 shell），按 PID 精确处理，并保留最新的几个。
@@ -720,3 +733,4 @@ WXBOT_STATE_DIR=/tmp/wxbot-verify python3 gui/server.py
 - 联网搜索只查词义，不查完整新闻；夸克改版会静默降级。
 - 构建号必须逐位匹配，换微信版本要重新逆向偏移。
 - 补丁版窗口拒绝截屏，不能用截图判断状态。
+- 主程序不能带 `app-sandbox`（ad-hoc 签名下会 SIGTRAP），详见 1.6。

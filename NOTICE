@@ -6,11 +6,11 @@ required when redistributing this work.
 
 --------------------------------------------------------------------------------
 
-1. weixin-macos (onebot / Frida hook layer)
+1. wechat_chatter (onebot / Frida hook layer)
 
    Files: wechat_chatter/onebot/*.go, wechat_chatter/onebot/script.js,
           wechat_chatter/frida/*.js, wechat_chatter/idapro/*
-   Source: https://github.com/yincongcyincong/weixin-macos
+   Source: https://github.com/yincongcyincong/wechat_chatter
 
    Copyright (C) 2026 yincongcyincong
    Licensed under the GNU General Public License v3.0.

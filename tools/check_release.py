@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""发布前自检：链接、大件、隐私、许可证。
+
+用法：
+    python3 tools/check_release.py          # 只做离线检查
+    python3 tools/check_release.py --online # 同时检查 README 里的链接
+
+这个脚本只读仓库，不修改文件。CI 会跑同一套离线检查，避免 README 再次
+写错仓库名、漏掉许可证，或把本机运行数据带进公开仓库。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+README = os.path.join(ROOT, "README.md")
+NOTICE = os.path.join(ROOT, "NOTICE")
+INSERT_DYLIB_LICENSE = os.path.join(ROOT, "vendor", "insert_dylib", "LICENSE")
+
+# GitHub 单文件硬限制是 100MB；这里用 50MB 留余量，也避免 clone 太大。
+MAX_TRACKED_BYTES = 50 * 1024 * 1024
+
+SECRET_PATTERNS = [
+    (re.compile(r"sk-[A-Za-z0-9_-]{20,}"), "OpenAI 风格密钥"),
+    (re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"), "GitHub token"),
+    (re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----"), "私钥"),
+]
+
+# wxid 的真实形态是 wxid_ + 较长随机串；测试里的 wxid_abc、wxid_friend、
+# wxid_prefix_is_still_stripped 都是有意义的占位符，不能一律报错。
+# 实测真实 wxid 的后缀是 14 位小写字母数字（如 wxid_ldftuhe36izg19）；
+# 带下划线的是测试/模板占位符，不算。
+REAL_WXID = re.compile(r"wxid_[a-z0-9]{14}(?![a-z0-9])")
+
+REQUIRED_LINKS = {
+    "https://github.com/delete-rm/wechat-macos-bot",
+    "https://github.com/yincongcyincong/wechat_chatter",
+    "https://github.com/tyilo/insert_dylib",
+    "https://frida.re",
+}
+
+
+def tracked_files():
+    result = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
+    )
+    for name in result.stdout.split(b"\0"):
+        if name:
+            yield name.decode("utf-8", "replace")
+
+
+def fail(message):
+    print("  ✗ " + message)
+    return 1
+
+
+def ok(message):
+    print("  ✓ " + message)
+    return 0
+
+
+def check_sizes():
+    print("[大件]")
+    bad = 0
+    for rel in tracked_files():
+        path = os.path.join(ROOT, rel)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        if size > MAX_TRACKED_BYTES:
+            bad += fail("%s 有 %.1fMB，超过 50MB" % (rel, size / 1048576))
+    return bad or ok("没有超过 50MB 的已跟踪文件")
+
+
+def check_privacy():
+    print("[隐私]")
+    bad = 0
+    files = set(tracked_files())
+    for rel in files:
+        if rel in ("LICENSE", "wechat_chatter/LICENSE") or rel.startswith(
+            "vendor/insert_dylib/"
+        ):
+            continue
+        path = os.path.join(ROOT, rel)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        for pattern, label in SECRET_PATTERNS:
+            if pattern.search(text):
+                bad += fail("%s 里疑似有%s" % (rel, label))
+        for wxid in REAL_WXID.findall(text):
+            bad += fail("%s 里疑似真实 wxid：%s" % (rel, wxid))
+    if "bot_config.json" in files:
+        bad += fail("bot_config.json 被跟踪了（含 API Key / wxid）")
+    return bad or ok("没有发现密钥、真实 wxid 或 bot_config.json")
+
+
+def check_license():
+    print("[许可证]")
+    bad = 0
+    for path, label in (
+        (os.path.join(ROOT, "LICENSE"), "GPL-3.0 主许可证"),
+        (INSERT_DYLIB_LICENSE, "insert_dylib MIT 许可证"),
+        (os.path.join(ROOT, "wechat_chatter", "LICENSE"), "上游 GPL-3.0 许可证"),
+    ):
+        if not os.path.isfile(path):
+            bad += fail("缺少%s：%s" % (label, os.path.relpath(path, ROOT)))
+    if not os.path.isfile(NOTICE):
+        bad += fail("缺少 NOTICE")
+    return bad or ok("主许可证、上游许可证与 NOTICE 齐全")
+
+
+def check_readme():
+    print("[README]")
+    bad = 0
+    try:
+        with open(README, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return fail("读不到 README.md")
+    for link in sorted(REQUIRED_LINKS):
+        if link not in text:
+            bad += fail("README 缺少链接：%s" % link)
+    for stale in ("<this-repo>", "229MB", "weixin-macos", "resign_bot"):
+        if stale in text:
+            bad += fail("README 仍有过期内容：%s" % stale)
+    for heading in ("## 快速开始", "## 前置条件", "## 常见问题", "## 许可证"):
+        if heading not in text:
+            bad += fail("README 缺少章节：%s" % heading)
+    return bad or ok("README 链接与章节检查通过")
+
+
+def check_docs():
+    """文档里的旧脚本名、旧链接，搜到就说明有地方没更新完。"""
+    print("[文档一致性]")
+    bad = 0
+    for rel in ("README.md", "docs/engineering-notes.md", "NOTICE", "bot_config.example.json"):
+        path = os.path.join(ROOT, rel)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        if "resign_bot.sh" in text:
+            bad += fail("%s 仍引用已废弃的 resign_bot.sh" % rel)
+        if "weixin-macos" in text:
+            bad += fail("%s 仍引用错误的 weixin-macos 仓库名" % rel)
+    return bad or ok("文档中的脚本名与上游链接一致")
+
+
+def online_check():
+    print("[链接]")
+    bad = 0
+    for link in sorted(REQUIRED_LINKS):
+        request = urllib.request.Request(
+            link, method="HEAD", headers={"User-Agent": "wxbot-release-check"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                if response.status >= 400:
+                    bad += fail("%s 返回 %s" % (link, response.status))
+                else:
+                    print("  ✓ %s" % link)
+        except (urllib.error.URLError, OSError) as error:
+            bad += fail("%s 无法访问：%s" % (link, error))
+    return bad
+
+
+def main():
+    failures = 0
+    failures += check_sizes()
+    failures += check_privacy()
+    failures += check_license()
+    failures += check_readme()
+    failures += check_docs()
+    if "--online" in sys.argv[1:]:
+        failures += online_check()
+    print()
+    if failures:
+        print("发布前检查未通过：%d 项" % failures)
+        return 1
+    print("发布前检查通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

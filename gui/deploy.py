@@ -98,6 +98,48 @@ def _codesign_ok(app):
     return code == 0
 
 
+def _entitlements(app):
+    """返回 app 的 entitlements 文本。读不到就返回空串。"""
+    code, out = _run(
+        ["/usr/bin/codesign", "-d", "--entitlements", "-", app], timeout=20
+    )
+    return out if code == 0 else ""
+
+
+def _main_entitlements_ok(app):
+    """主程序必须是 ad-hoc 可运行的组合：三个 hardening 豁免齐全，且不带沙盒。
+
+    实测（2026-11-29，build 270135）：主程序加 app-sandbox 后，登录约 14 秒会在
+    XTypeXPCClient 处 SIGTRAP；ad-hoc 签名没有 Apple 的 application-identifier，
+    进沙盒反而访问不了字体 XPC。原版主进程的沙盒状态不能照抄到重签副本上。
+    """
+    ent = _entitlements(app)
+    return (
+        "com.apple.security.app-sandbox" not in ent
+        and "com.apple.security.cs.allow-jit" in ent
+        and "com.apple.security.cs.allow-unsigned-executable-memory" in ent
+        and "com.apple.security.cs.disable-library-validation" in ent
+    )
+
+
+def _child_sandbox_ok(app):
+    """子 app 必须同时有 app-sandbox 和 inherit，缺一个就会在登录后闪退。"""
+    targets = []
+    for base, dirs, _files in os.walk(os.path.join(app, "Contents")):
+        for name in dirs:
+            if name in ("XPlayer.app", "WeChatHelper.app", "WeChatAppEx.app"):
+                targets.append(os.path.join(base, name))
+    if not targets:
+        return True
+    for target in targets:
+        ent = _entitlements(target)
+        if "com.apple.security.app-sandbox" not in ent:
+            return False
+        if "com.apple.security.inherit" not in ent:
+            return False
+    return True
+
+
 def _which(name):
     for base in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"):
         path = os.path.join(base, name)
@@ -147,13 +189,28 @@ def environment():
         "patched": {
             "ok": bool(patched),
             "detail": (
-                "%s · gadget %s · 签名 %s" % (
+                "%s · gadget %s · 签名 %s · 沙盒 %s" % (
                     os.path.basename(patched), "有" if _has_gadget(patched) else "无",
                     "通过" if _codesign_ok(patched) else "不通过",
+                    "按实测关闭" if _main_entitlements_ok(patched) else "不匹配",
                 ) if patched else "还没生成补丁版（点「生成补丁版微信」）"
             ),
             "path": patched or "",
             "bundle_id": _plist(patched, "CFBundleIdentifier") if patched else "",
+            "sandbox": False,
+            "main_entitlements": bool(patched) and _main_entitlements_ok(patched),
+            "child_sandbox": bool(patched) and _child_sandbox_ok(patched),
+        },
+        "signing": {
+            "ok": bool(patched) and _codesign_ok(patched) and _main_entitlements_ok(patched)
+                  and _child_sandbox_ok(patched),
+            "detail": (
+                "签名与 entitlements 完整"
+                if patched and _codesign_ok(patched) and _main_entitlements_ok(patched)
+                and _child_sandbox_ok(patched)
+                else ("补丁版签名或 entitlements 不匹配，运行 ./sign_bot.sh repair 修复"
+                      if patched else "生成补丁版后再检查")
+            ),
         },
         "gadget": {
             "ok": os.path.isfile(os.path.join(VENDOR, "FridaGadget.dylib")),

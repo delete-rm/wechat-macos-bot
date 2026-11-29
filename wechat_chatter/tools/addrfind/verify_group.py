@@ -6,7 +6,7 @@
 import json
 import sys
 
-sys.path.insert(0, "/Users/leslielu/Prog/weixin-macos/tools/addrfind")
+sys.path.insert(0, "/Users/example/Prog/weixin-macos/tools/addrfind")
 from addrfind import MachO  # noqa: E402
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM  # noqa: E402

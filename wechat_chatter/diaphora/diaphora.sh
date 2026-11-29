@@ -9,7 +9,7 @@
 
 # 1. 存放所有 .a 文件的**源目录** (The directory containing all .a files)
 # !!! 请将此路径替换为您的实际目录 !!!
-A_FILES_SOURCE_DIR="/Users/yincong/go/src/github.com/yincongcyincong/mars/mars/cmake_build/OSX/Darwin.out/"
+A_FILES_SOURCE_DIR="/Users/example/go/src/github.com/yincongcyincong/mars/mars/cmake_build/OSX/Darwin.out/"
 
 # 2. 存放 .o 文件提取、以及最终 .i64/.sqlite 结果的**工作目录**
 # 建议使用 /tmp，脚本运行完毕后可以手动删除此目录。
@@ -19,7 +19,7 @@ WORK_DIR="/tmp/diaphora_batch_$(date +%s)"
 IDA_EXECUTABLE="/Applications/IDA Professional 9.1.app/Contents/MacOS/ida"
 
 # 4. Diaphora 脚本路径 (基于您提供的路径)
-DIAPHORA_SCRIPT="/Users/yincong/go/src/github.com/yincongcyincong/diaphora/diaphora.py"
+DIAPHORA_SCRIPT="/Users/example/go/src/github.com/yincongcyincong/diaphora/diaphora.py"
 
 # --- 脚本执行 (Script Execution) ---
 

@@ -832,10 +832,10 @@ function attachVideoProto() {
             const msgIdHeader = [0x12, receiverMsgId.length]
 
             const senderHeader = [0x1A, senderGlobal.length];
-            // sender 和 receiver 互换了，sender 是 wxid_ldftuhe36izg19
+            // sender 和 receiver 互换了，sender 是 wxid_sample1
             const sender = stringToHexArray(senderGlobal);
             const receiverHeader = [0x22, targetId.length]
-            // receiver 是 wxid_7wd1ece99f7i21
+            // receiver 是 wxid_sample2
             const receiver = stringToHexArray(targetId)
 
             const randomId1 = [0x28, 0xac, 0x73, 0x30, 0xac, 0x73, 0x3a, 0x04, 0x08, 0x00, 0x12, 0x00]

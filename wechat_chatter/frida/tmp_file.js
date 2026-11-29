@@ -772,7 +772,7 @@ function attachFileProto() {
             const tsHeader = [0x38];
             const tsBytes = getVarintTimestampBytes();
 
-            // msgid: wxid_xxx_timestamp_3_xwechat_9
+            // msgid: wxid_sample1_timestamp_3_xwechat_9
             const receiverMsgId = stringToHexArray(targetId).concat([0x5F])
                 .concat(stringToHexArray(Math.floor(Date.now() / 1000).toString()))
                 .concat([0x5F, 0x33, 0x5F, 0x78, 0x77, 0x65, 0x63, 0x68, 0x61, 0x74, 0x5F, 0x39]);

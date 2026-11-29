@@ -26,9 +26,13 @@ jobs:
 
       - name: Syntax check (Shell)
         run: |
-          for f in wxbot.sh wxbot-gui.sh patch_wechat.sh resign_bot.sh adapt.sh; do
+          for f in wxbot.sh wxbot-gui.sh patch_wechat.sh adapt.sh; do
             bash -n "$f" || exit 1
           done
+          bash -n sign_bot.sh
+
+      - name: Release readiness
+        run: python3 tools/check_release.py
 
   guard:
     # 防止误提交运行数据、本机配置和大件二进制。

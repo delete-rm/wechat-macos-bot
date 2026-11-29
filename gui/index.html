@@ -257,6 +257,7 @@
         <div style="color:var(--muted);font-size:11px;margin-bottom:8px">
           给这台机器准备补丁版微信（复制原版并注入 Gadget，原版不动），
           或打包一份不含密钥和聊天记录的分享包给别人。
+          主程序按实测关闭沙盒；签名不完整时运行 <code>./sign_bot.sh repair</code>。
         </div>
         <div class="actions">
           <button id="btn-deploy-check">检查环境</button>
@@ -1400,6 +1401,7 @@ async function loadLog() {
 // 否则用户会重复点、起出多个 ditto/codesign。
 const DEPLOY_LABELS = {
   macos: "macOS", python: "Python", wechat: "微信本体", patched: "补丁版",
+  signing: "签名 / 沙盒",
   gadget: "Frida Gadget", insert_dylib: "注入工具", onebot: "OneBot",
   codesign: "代码签名", frida: "frida 绑定", pillow: "Pillow",
   numpy: "numpy", asr: "语音模型", ffmpeg: "ffmpeg",
