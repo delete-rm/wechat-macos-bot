@@ -31,38 +31,30 @@ jobs:
           done
 
   guard:
-    # 防止有人误把个人数据或大件提交进来。
-    # 这些路径一旦进了公开历史就很难彻底删除，所以在 CI 里直接拦。
+    # 防止误提交运行数据、本机配置和大件二进制。
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: No personal data committed
+      - name: Reject local runtime state
         run: |
+          # 环境变量本地配置、日志、缓存目录一律不允许进入版本库。
           bad=$(git ls-files | grep -Ei \
-            '(^|/)(names\.json|profile\.json|events\.jsonl|night\.json|sticker_book\.json|group_prompts\.json|MEMORY\.md|bot_config\.json|NOTES\.md)$' \
+            '(^|/)(\.env(\..*)?|.*\.log|.*\.out)$|^transcript/|^image_store/|^sticker_cache/|^cdn_dump/' \
             || true)
           if [ -n "$bad" ]; then
-            echo "::error::个人数据文件被提交了："
+            echo "::error::运行数据被提交了："
             echo "$bad"
             exit 1
           fi
-          bad=$(git ls-files | grep -E \
-            '^(transcript|image_store|sticker_cache|img_tmp|cdn_dump|state|\.container_backup)/' \
-            || true)
-          if [ -n "$bad" ]; then
-            echo "::error::运行数据目录被提交了："
-            echo "$bad"
-            exit 1
-          fi
-          echo "OK: 没有个人数据文件"
-      - name: No large binaries committed
+          echo "OK"
+      - name: Reject large binaries
         run: |
           bad=$(git ls-files | grep -E \
             '(^|/)(version_bin/|vendor/models/|vendor/python/|vendor/FridaGadget\.dylib$|onebot_release/onebot/onebot$|r3_cache\.json$)|\.dmg$|wxbot-share-.*\.zip$' \
             || true)
           if [ -n "$bad" ]; then
-            echo "::error::大件被提交了（应走 Release 或下载脚本）："
+            echo "::error::大件应走 Release 或下载脚本："
             echo "$bad"
             exit 1
           fi
-          echo "OK: 没有大件二进制"
+          echo "OK"

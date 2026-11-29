@@ -662,17 +662,14 @@ WXBOT_STATE_DIR=/tmp/wxbot-verify python3 gui/server.py
 
 同理，日志也是证据，不要往里 echo 假消息。
 
-### 10.3 打包分享要主动清个人数据
+### 10.3 打包分享要主动清本地状态
 
-分享包不是「排除几个文件名」就够了。配置里的这些字段都可能带个人信息：
+分享包不能只靠「排除几个文件」。配置对象里任何指向本机的路径、身份标识、
+定时目标和凭据，都应该在导出时清空或换成示例值；数据目录留空，
+让程序回落到解压后的位置。
 
-- `bot_wxid`、`bot_name`、`at_keywords`；
-- `persona`（常写着本人的称呼、身份和关系）；
-- `state_dir`、`wechat_files_dir`、`cdn_dump_dir`、`onebot_image_dir`；
-- `night_targets`、`group_whitelist`、`api_key`。
-
-打包时统一替换成空值或通用示例，并额外写一份可运行的 `bot_config.json`，
-`state_dir` 留空以回落到解压目录。
+更稳妥的做法是**白名单导出**：只写出一份已知安全的示例配置，
+而不是从现有配置里删字段。漏删一个字段就会带出去，白名单不会。
 
 ### 10.4 容器名不能写死
 

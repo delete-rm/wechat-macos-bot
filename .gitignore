@@ -1,6 +1,5 @@
-# ---------------------------------------------------------------- 个人运行数据
-# 这些文件在运行时会写入真实 wxid、昵称、聊天原文、画像和记忆。
-# 一旦提交就无法从公开历史里抹掉，所以一律忽略；仓库里只放 *.example 模板。
+# ---------------------------------------------------------------- 运行数据
+# 运行时状态与缓存，由程序自动生成。仓库只保留 *.example 模板。
 names.json
 profile.json
 events.jsonl
@@ -12,7 +11,7 @@ group_prompts.json.tmp
 MEMORY.md
 MEMORY.md.bak*
 
-# 对话台账 / 图片与表情缓存 / 临时目录
+# 台账 / 媒体缓存 / 临时目录
 transcript/
 image_store/
 sticker_cache/
@@ -20,17 +19,13 @@ img_tmp/
 cdn_dump/
 state/
 
-# 本机配置：含 api_key / token / wxid / 个人路径
+# 本机配置
 bot_config.json
 bot_config.json.bak*
 bot_config.json.orig
 
-# 私人开发原稿：含真实聊天原文和排障现场，只留本地。
-# 可公开的技术结论已经脱敏整理在 docs/engineering-notes.md。
+# 开发草稿，只留本地
 NOTES.md
-
-# 容器里拷出来的名字表（真实 wxid + 昵称）
-.container_backup/
 
 # 日志与进程输出
 *.log

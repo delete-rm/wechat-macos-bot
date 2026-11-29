@@ -185,12 +185,7 @@ GPL-3.0。见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
 本项目包含来自 [yincongcyincong/weixin-macos](https://github.com/yincongcyincong/weixin-macos)
 的 GPL-3.0 代码，因此整体以 GPL-3.0 分发。如果你修改后分发，必须同样公开完整源码。
 
-## 不要提交的东西
+## 本地运行数据
 
-`.gitignore` 已经屏蔽了以下内容，请不要用 `git add -f` 绕过：
-
-- `bot_config.json`：含 API Key、wxid、本机路径
-- `names.json` / `profile.json` / `events.jsonl` / `transcript/` / `MEMORY.md`：
-  真实 wxid、昵称、聊天原文
-- `vendor/models/`、`vendor/python/`、`vendor/FridaGadget.dylib`、
-  `version_bin/`、`onebot_release/onebot/onebot`：大件，走 Release 或下载脚本
+程序运行后会在项目目录生成配置、缓存和对话台账。这些由 `.gitignore` 统一处理，
+不需要手动维护；分享或提交时保持默认忽略状态即可。
