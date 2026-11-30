@@ -77,6 +77,8 @@ bundle id 启动。原版微信可以照常登录、照常聊天，两个实例�
 | 微信 | **4.1.15 / build 270135** | 不是这个构建就发不出去，见下 |
 | 命令行工具 | `xcode-select --install` | `codesign`、`otool`、`swift` |
 | Python | 3.9+ | 只用标准库 + `frida` + `Pillow` |
+| Node（仅 DSH 插件） | 22.12+ | 只有安装 `dsh-onebot-control` 时需要 |
+| DSH（仅插件） | `>=0.1.7-alpha.1 <0.4.0-0` | 当前验证版本 `0.2.2-rc.5` |
 | 磁盘 | 至少 3GB 空闲 | 微信副本约 1.4GB，另需安装包与缓存 |
 | 可选 | `ffmpeg` | 视频抽帧；`brew install ffmpeg` |
 
@@ -154,6 +156,9 @@ chmod +x onebot_release/onebot/onebot
 4. **运行控制 → 整条链路重启**，用手机扫码登录补丁版小号。
 5. **在补丁版微信里手动发一条消息**：发送通道需要一个真实的
    `newsendmsg` 闭包当模板，微信每次重启都会失效。这一步不能省。
+
+> 如果仓库里还没有 `version_bin/`，先建目录再放安装包：
+> `mkdir -p version_bin`。
 
 ### 方式二：命令行
 
@@ -373,7 +378,9 @@ python3 tools/check_release.py
 ## 本地运行数据
 
 运行后会生成 `bot_config.json`、`names.json`、`transcript/`、`MEMORY.md`、
-图片缓存等。它们由 `.gitignore` 统一忽略，分享或提交时保持默认忽略状态。
+`schedules.json`、`control_inbox/`、图片缓存等。它们由 `.gitignore` 统一忽略，
+分享包也会排除。数据处理方式与删除步骤见 [PRIVACY.md](PRIVACY.md)，
+漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 发布前请跑：
 

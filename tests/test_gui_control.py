@@ -17,7 +17,7 @@ from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from gui import schema, server
+from gui import deploy, schema, server
 
 
 class GuiControlTests(unittest.TestCase):
@@ -133,6 +133,27 @@ class GuiControlTests(unittest.TestCase):
         self.assertEqual(
             server.stdout_path(), os.path.join(self.state, "bot.out")
         )
+
+    def test_share_bundle_excludes_runtime_state_and_secrets(self):
+        """分享包绝不能带上提醒、控制收件箱、环境变量或任务队列。"""
+        for name in (
+            "schedules.json", "control_inbox", "state", ".wechatbot-tasks",
+            ".env", "codex-sessions",
+        ):
+            self.assertTrue(
+                name in deploy.EXCLUDE_DIRS or name in deploy.EXCLUDE_FILES,
+                name,
+            )
+
+    def test_gitignore_covers_generated_private_files(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".gitignore"), encoding="utf-8") as handle:
+            text = handle.read().splitlines()
+        for line in (
+            "schedules.json", "control_inbox/", ".env", "state/",
+            ".wechatbot-tasks/",
+        ):
+            self.assertIn(line, text)
 
     def test_schedule_add_list_and_cancel(self):
         payload = {

@@ -15,15 +15,24 @@ MEMORY.md.bak*
 transcript/
 image_store/
 sticker_cache/
+control_inbox/
 img_tmp/
 cdn_dump/
 state/
 .wechatbot-tasks/
+codex-sessions/
+
+# 持久化提醒与控制端上传
+schedules.json
+schedules.json.tmp
 
 # 本机配置
 bot_config.json
 bot_config.json.bak*
 bot_config.json.orig
+.env
+.env.*
+!.env.example
 
 # 开发草稿，只留本地
 NOTES.md

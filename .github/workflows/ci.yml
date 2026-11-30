@@ -20,6 +20,13 @@ jobs:
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: JavaScript tests
+        run: node --test tests/*.test.mjs dsh-onebot-control/*.test.mjs
+
       - name: Syntax check (Python)
         run: |
           python3 -m compileall -q bot.py botlib gui
@@ -43,7 +50,7 @@ jobs:
         run: |
           # 环境变量本地配置、日志、缓存目录一律不允许进入版本库。
           bad=$(git ls-files | grep -Ei \
-            '(^|/)(\.env(\..*)?|.*\.log|.*\.out)$|^transcript/|^image_store/|^sticker_cache/|^cdn_dump/' \
+            '(^|/)(\.env(\..*)?|.*\.log|.*\.out|schedules\.json(\.tmp)?)$|^transcript/|^image_store/|^sticker_cache/|^cdn_dump/|^control_inbox/|^state/|^\.wechatbot-tasks/' \
             || true)
           if [ -n "$bad" ]; then
             echo "::error::运行数据被提交了："

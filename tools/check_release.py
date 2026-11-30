@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -44,6 +45,17 @@ REQUIRED_LINKS = {
     "https://github.com/tyilo/insert_dylib",
     "https://frida.re",
 }
+
+REQUIRED_POLICY_FILES = ("PRIVACY.md", "SECURITY.md", "CONTRIBUTING.md")
+
+PRIVATE_IGNORES = (
+    "bot_config.json",
+    "schedules.json",
+    "control_inbox/",
+    ".env",
+    "state/",
+    ".wechatbot-tasks/",
+)
 
 MARKET_INDEX_URL = (
     "https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/"
@@ -121,7 +133,32 @@ def check_license():
             bad += fail("缺少%s：%s" % (label, os.path.relpath(path, ROOT)))
     if not os.path.isfile(NOTICE):
         bad += fail("缺少 NOTICE")
-    return bad or ok("主许可证、上游许可证与 NOTICE 齐全")
+    plugin_package = os.path.join(ROOT, "dsh-onebot-control", "package.json")
+    try:
+        with open(plugin_package, encoding="utf-8") as handle:
+            license_id = json.load(handle).get("license")
+        if license_id != "GPL-3.0":
+            bad += fail("dsh-onebot-control 许可证必须是 GPL-3.0，当前为 %s" % license_id)
+    except (OSError, ValueError):
+        bad += fail("读不到 dsh-onebot-control/package.json 的 license")
+    return bad or ok("主许可证、子包许可证、上游许可证与 NOTICE 齐全")
+
+
+def check_policies():
+    print("[发布策略]")
+    bad = 0
+    for name in REQUIRED_POLICY_FILES:
+        if not os.path.isfile(os.path.join(ROOT, name)):
+            bad += fail("缺少 %s" % name)
+    try:
+        with open(os.path.join(ROOT, ".gitignore"), encoding="utf-8") as handle:
+            ignores = set(handle.read().splitlines())
+    except OSError:
+        return fail("读不到 .gitignore")
+    for pattern in PRIVATE_IGNORES:
+        if pattern not in ignores:
+            bad += fail(".gitignore 缺少运行数据规则：%s" % pattern)
+    return bad or ok("隐私/安全文档与运行数据忽略规则齐全")
 
 
 def check_readme():
@@ -212,6 +249,7 @@ def main():
     failures += check_sizes()
     failures += check_privacy()
     failures += check_license()
+    failures += check_policies()
     failures += check_readme()
     failures += check_docs()
     failures += check_market_index_url()

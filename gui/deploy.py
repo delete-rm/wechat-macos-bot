@@ -45,6 +45,7 @@ SUPPORTED_VERSION = "4.1.15"
 EXCLUDE_DIRS = {
     ".git", "__pycache__", ".container_backup", "staging",
     "image_store", "sticker_cache", "transcript", "cdn_dump",
+    "control_inbox", "state", ".wechatbot-tasks", "codex-sessions",
     "version_bin",                     # 700MB 的 dmg/dylib，属于逆向素材
     "wechat_chatter",                  # IDA / diaphora 分析工程
     "tests",                           # 可选：分享时不需要
@@ -54,6 +55,7 @@ EXCLUDE_FILES = {
     "names.json", "MEMORY.md", "profile.json", "night.json",
     "sticker_book.json", "group_prompts.json", "events.jsonl",
     "bot.log", "bot.out", "bot.test.log", "prompts_backup.json",
+    "schedules.json", "schedules.json.tmp", ".env",
 }
 EXCLUDE_SUFFIXES = (".bak", ".bak-", ".log", ".orig")
 

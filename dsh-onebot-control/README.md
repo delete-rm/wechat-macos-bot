@@ -51,7 +51,8 @@ https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/refs/heads/main/dsh
 维护者发布顺序：
 
 1. 提交并推送 `dsh-onebot-control` 到 GitHub。
-2. 运行 `node market/build-index.mjs`，把索引里的 commit 换成真实提交。
+2. 运行 `node dsh-onebot-control/market/build-index.mjs`（在仓库根目录执行），
+   把索引里的 commit 换成真实提交。
 3. 再提交一次索引，确保市场读到的是带真实 commit 的版本。
 
 ## 安装后
@@ -186,7 +187,8 @@ pnpm --dir dsh-onebot-control pack
 把生成的 tarball 装进一个隔离 profile 验证：
 
 ```bash
-DSH_HOME=$(mktemp -d) dsh plugin --profile web add "file:$PWD/dsh-onebot-control-0.4.0.tgz"
+DSH_HOME=$(mktemp -d) dsh plugin --profile web add \
+  "file:$PWD/dsh-onebot-control/dsh-onebot-control-0.4.1.tgz"
 ```
 
 然后 `DSH_HOME=... dsh --profile web --no-open --port 38124`，在「插件」页打开
@@ -198,4 +200,5 @@ DSH_HOME=$(mktemp -d) dsh plugin --profile web add "file:$PWD/dsh-onebot-control
 
 ## License
 
-MIT
+GPL-3.0。这个插件与根项目使用同一份 [GPL-3.0](../LICENSE) 许可证；
+修改后再分发时必须公开完整对应源码。
