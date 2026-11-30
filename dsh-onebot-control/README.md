@@ -112,7 +112,7 @@ pnpm --dir dsh-onebot-control pack
 把生成的 tarball 装进一个隔离 profile 验证：
 
 ```bash
-DSH_HOME=$(mktemp -d) dsh plugin --profile web add "file:$PWD/dsh-onebot-control-0.2.0.tgz"
+DSH_HOME=$(mktemp -d) dsh plugin --profile web add "file:$PWD/dsh-onebot-control-0.2.1.tgz"
 ```
 
 然后 `DSH_HOME=... dsh --profile web --no-open --port 38124`，在「插件」页打开

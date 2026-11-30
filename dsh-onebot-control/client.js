@@ -66,7 +66,7 @@ window.__ModuleLoader__.load({
 .onebot-input { border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-3); height: 32px; font: inherit;
   color: var(--dsw-alias-label-primary); border-radius: 8px; padding: 0 10px;
-  font-size: 13px; width: 170px; box-sizing: border-box; }
+  font-size: 13px; width: 320px; max-width: 100%; box-sizing: border-box; }
 .onebot-switch { position: relative; width: 38px; height: 22px; padding: 0;
   border: 0; border-radius: 999px; cursor: pointer; flex: none;
   background: var(--dsw-alias-border-l2); transition: background .16s; }
@@ -400,6 +400,7 @@ window.__ModuleLoader__.load({
         h('input', {
           className: 'onebot-input',
           type: type || 'text',
+          'aria-label': label,
           defaultValue: value[field] === undefined ? '' : value[field],
           disabled: !writable,
           placeholder: placeholder,
@@ -417,6 +418,7 @@ window.__ModuleLoader__.load({
           className: `onebot-switch${value[field] === true ? ' on' : ''}`,
           disabled: !writable,
           'aria-pressed': value[field] === true,
+          'aria-label': `${label}：${value[field] === true ? '开' : '关'}`,
           onClick: () => {
             const hooks = Card.hooks
             if (!hooks || !hooks.scope || !writable) return
@@ -434,6 +436,7 @@ window.__ModuleLoader__.load({
         h('input', {
           className: 'onebot-input',
           key: Array.isArray(value[field]) ? value[field].join(',') : '',
+          'aria-label': label,
           defaultValue: Array.isArray(value[field]) ? value[field].join(', ') : '',
           disabled: !writable,
           placeholder: 'wxid_a, wxid_b',
@@ -478,6 +481,7 @@ window.__ModuleLoader__.load({
           ),
           h('input', {
             className: 'onebot-input', type: 'number', min: 1, max: 2000,
+            'aria-label': '单条字数上限',
             defaultValue: value.maxSendChars === undefined ? 500 : value.maxSendChars,
             disabled: !writable,
             onBlur: (event) => numeric('maxSendChars', event.target.value),

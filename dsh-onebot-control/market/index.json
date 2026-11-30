@@ -67,7 +67,7 @@
       },
       "versions": [
         {
-          "version": "0.2.0",
+          "version": "0.2.1",
           "publishTimestamp": 1796019600,
           "source": {
             "type": "git",
