@@ -7,7 +7,9 @@ on:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # 单测只覆盖纯逻辑，不 import frida / PIL，也不依赖 macOS 系统组件。
+    # 用 ubuntu 跑可以避开 macOS runner 长时间排队导致的“假失败”。
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
