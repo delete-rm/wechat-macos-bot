@@ -66,3 +66,6 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+
+# ---------------------------------------------------------------- DSH 插件本地依赖
+dsh-onebot-control/node_modules/

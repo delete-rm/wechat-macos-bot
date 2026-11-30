@@ -8,18 +8,24 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import Schema from '@deepseek-ai/schemastery'
 
-export const inject = ['tools']
+import { registerAdminRoutes } from './admin.js'
+import * as clawbot from 'wechat-clawbot'
+
+/** Our tools plus everything the embedded ClawBot service injects. */
+export const inject = [...new Set(['tools', ...clawbot.inject])]
 
 const DEFAULT_HEALTH_URL = 'http://127.0.0.1:36060/health'
 const DEFAULT_CONTROL_URL = 'http://127.0.0.1:36060/control/send'
 const MAX_COMMAND_OUTPUT = 16_000
 const PLUGIN_DIR = fileURLToPath(new URL('.', import.meta.url))
+const ACCOUNT_FILE = /\.json$/
+const INDEXED_ACCOUNT = /^[A-Za-z0-9._@-]+$/
 
 const text = (value) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }]
 const textOutput = (description) => ({
@@ -51,6 +57,13 @@ function clampInt(value, fallback, low, high) {
   const parsed = Number.parseInt(value, 10)
   if (!Number.isFinite(parsed)) return fallback
   return Math.max(low, Math.min(high, parsed))
+}
+
+/** Unwrap a Loader volatile reference; plain values pass through. */
+function liveValue(value) {
+  return value !== null && typeof value === 'object' && typeof value.get === 'function'
+    ? value.get()
+    : value
 }
 
 /** Run a file directly with an argv array: no shell, so no injection surface. */
@@ -94,7 +107,44 @@ async function readHealth(url, timeoutSeconds = 8) {
   }
 }
 
-export const Config = Schema.object({
+function clawbotStateDir() {
+  const explicit = String(process.env.CLAWBOT_STATE_DIR || '').trim()
+  if (explicit) return explicit
+  const home = String(process.env.DSH_HOME || '').trim() || join(homedir(), '.dsh')
+  return join(home, 'clawbot')
+}
+
+/**
+ * Whether a ClawBot account is bound, and how many.
+ *
+ * Deliberately no ids, no token, no savedAt: the card only needs "is this
+ * usable", and the model must not receive a WeChat user id just because it
+ * asked for bot health. The account id would also identify the owner in logs.
+ */
+export function accountStatus() {
+  const dir = join(clawbotStateDir(), 'accounts')
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return { bound: false, count: 0 }
+  }
+  let count = 0
+  for (const name of names) {
+    if (!ACCOUNT_FILE.test(name) || name.endsWith('.sync.json') || name.endsWith('.context-tokens.json')) continue
+    const id = name.slice(0, -'.json'.length)
+    if (!INDEXED_ACCOUNT.test(id)) continue
+    try {
+      const data = JSON.parse(readFileSync(join(dir, name), 'utf-8'))
+      if (typeof data.token === 'string' && data.token.length > 0) count += 1
+    } catch {
+      // An unreadable file is not a usable binding; leave it uncounted.
+    }
+  }
+  return { bound: count > 0, count }
+}
+
+const OnebotConfig = Schema.object({
   projectRoot: Schema.string()
     .description('包含 wxbot.sh 和 bot.py 的目录。留空时自动使用插件上一级目录。')
     .default(''),
@@ -117,19 +167,80 @@ export const Config = Schema.object({
     .default(45),
 })
 
+/**
+ * One schema for both halves.
+ *
+ * ClawBot's own fields are spread in verbatim so their `.volatile()` markers
+ * survive: the host only lets the card edit live fields, and re-declaring them
+ * here would silently turn model/allowlist edits into cold restarts. Its
+ * defaults stay its own — `clawbot.apply` already normalises whatever it is
+ * handed, and this schema is for the form, not for the service row.
+ */
+export const Config = Schema.object({
+  ...clawbot.Config.dict,
+  ...OnebotConfig.dict,
+})
+
 export function apply(ctx, config = {}) {
+  // Mount the ClawBot service from this row instead of a second Loader row.
+  //
+  // WeChat ClawBot ships its own browser half and unconditionally registers a
+  // `plugins.bundle.config` card keyed by its package name. A separate
+  // `wechat-clawbot` row would therefore paint a second card next to ours, and
+  // there is no supported switch to suppress it. Calling its `apply` here keeps
+  // the whole service (login watcher, tools, guidance) while the only client
+  // bundle remains this package's — one product, one card.
+  const disposeClawbot = clawbot.apply(ctx, config)
+
   const settings = {
-    projectRoot: resolveProjectRoot(config.projectRoot),
-    healthUrl: String(config.healthUrl || DEFAULT_HEALTH_URL),
-    controlUrl: String(config.controlUrl || DEFAULT_CONTROL_URL),
-    controlToken: String(config.controlToken || '').trim(),
-    maxSendChars: clampInt(config.maxSendChars, 500, 1, 2000),
-    commandTimeoutSeconds: clampInt(config.commandTimeoutSeconds, 45, 5, 180),
+    projectRoot: resolveProjectRoot(liveValue(config.projectRoot)),
+    healthUrl: String(liveValue(config.healthUrl) || DEFAULT_HEALTH_URL),
+    controlUrl: String(liveValue(config.controlUrl) || DEFAULT_CONTROL_URL),
+    controlToken: String(liveValue(config.controlToken) || '').trim(),
+    maxSendChars: clampInt(liveValue(config.maxSendChars), 500, 1, 2000),
+    commandTimeoutSeconds: clampInt(liveValue(config.commandTimeoutSeconds), 45, 5, 180),
   }
 
   const register = (definition) => {
     ctx.effect(() => ctx.tools.register(definition), `dsh-onebot-control: ${definition.name}`)
   }
+
+  /** Health plus the ClawBot binding state, without ids or tokens. */
+  const snapshot = async () => {
+    const clawbot = accountStatus()
+    try {
+      return { ok: true, clawbot, health: await readHealth(settings.healthUrl) }
+    } catch (error) {
+      return {
+        ok: false,
+        clawbot,
+        error: `bot 健康接口不可用：${error.message}`,
+        hint: '运行 onebot_start 启动补丁版微信和 bot，或确认 bot.py 是否监听 36060。',
+      }
+    }
+  }
+
+  const startBot = async () => {
+    try {
+      const script = assertSafeScript(settings.projectRoot)
+      const result = await run(script, ['start'], settings.commandTimeoutSeconds, settings.projectRoot)
+      return { ok: result.ok, step: 'start', ...result }
+    } catch (error) {
+      return { ok: false, step: 'start', error: error.message }
+    }
+  }
+
+  const stopBot = async () => {
+    try {
+      const script = assertSafeScript(settings.projectRoot)
+      const result = await run(script, ['stop'], settings.commandTimeoutSeconds, settings.projectRoot)
+      return { ok: result.ok, step: 'stop', ...result }
+    } catch (error) {
+      return { ok: false, step: 'stop', error: error.message }
+    }
+  }
+
+  registerAdminRoutes(ctx, { status: snapshot, start: startBot, stop: stopBot, accountStatus })
 
   register({
     name: 'onebot_status',
@@ -140,16 +251,7 @@ export function apply(ctx, config = {}) {
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     output: textOutput('Bot health and queue status.'),
     async execute() {
-      try {
-        const health = await readHealth(settings.healthUrl)
-        return JSON.stringify({ ok: true, health })
-      } catch (error) {
-        return JSON.stringify({
-          ok: false,
-          error: `bot 健康接口不可用：${error.message}`,
-          hint: '运行 onebot_start 启动补丁版微信和 bot，或确认 bot.py 是否监听 36060。',
-        })
-      }
+      return JSON.stringify(await snapshot())
     },
   })
 
@@ -161,13 +263,7 @@ export function apply(ctx, config = {}) {
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     output: textOutput('Start result and component checks.'),
     async execute() {
-      try {
-        const script = assertSafeScript(settings.projectRoot)
-        const result = await run(script, ['start'], settings.commandTimeoutSeconds, settings.projectRoot)
-        return JSON.stringify({ ok: result.ok, step: 'start', ...result })
-      } catch (error) {
-        return JSON.stringify({ ok: false, error: error.message })
-      }
+      return JSON.stringify(await startBot())
     },
   })
 
@@ -179,13 +275,7 @@ export function apply(ctx, config = {}) {
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     output: textOutput('Stop result and remaining component checks.'),
     async execute() {
-      try {
-        const script = assertSafeScript(settings.projectRoot)
-        const result = await run(script, ['stop'], settings.commandTimeoutSeconds, settings.projectRoot)
-        return JSON.stringify({ ok: result.ok, step: 'stop', ...result })
-      } catch (error) {
-        return JSON.stringify({ ok: false, error: error.message })
-      }
+      return JSON.stringify(await stopBot())
     },
   })
 
@@ -249,4 +339,6 @@ export function apply(ctx, config = {}) {
       }
     },
   })
+
+  return disposeClawbot
 }

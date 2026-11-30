@@ -1,8 +1,32 @@
-# dsh-onebot-control: expose narrow, local-only controls for the onebot WeChat bot.
+# dsh-onebot-control: one row that owns both halves of the WeChat bot.
+#
+# The row mounts the official WeChat ClawBot service in-process (index.js calls
+# wechat-clawbot's apply) instead of inserting a second `wechat-clawbot` row.
+# That second row would also load ClawBot's browser bundle, which registers its
+# own configuration card keyed by package name, and the Plugins page would show
+# two cards for one product. Mounting in-process keeps ClawBot's login watcher,
+# tools and guidance while this package remains the only client bundle.
+#
+# Do not "fix" this by adding a `clawbot` row back: the duplicate card returns,
+# and both rows resolving the same client package is an error in dsh-client-modules.
+#
+# ClawBot supports one-to-one chats only; onebot can post to groups. Both sets
+# of tools therefore share this row's permission boundary, which is why the
+# WeChat sender allowlist stays its own explicit setting.
 - insert:
     - id: dsh-onebot-control
       name: 'dsh-onebot-control'
       config:
+        # --- ClawBot (the WeChat side) ---
+        # Same defaults as wechat-clawbot's own patch. The sender allowlist is
+        # empty: only the account that scanned the QR may talk to DSH.
+        autoStart: true
+        allowFrom: []
+        sessionId: 'wechat-main'
+        forwardQuestions: false
+        approvalTimeoutMs: 0
+        logLevel: 'info'
+        # --- onebot (the local bot side) ---
         # Absolute path to the WeChat bot checkout containing wxbot.sh and
         # bot.py. Leave empty to use the parent of this plugin package.
         projectRoot: ''

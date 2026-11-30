@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "OneBot WeChat Control",
-    "description": "Inspect, start, and stop a local onebot WeChat bot from DSH, and send one guarded text message.",
+    "title": "WeChat Bot",
+    "description": "Bind WeChat ClawBot and talk to DSH from WeChat; inspect, start and stop the local onebot bot, and send one guarded text message from the same card.",
     "detail": "README.md"
   }
 }
