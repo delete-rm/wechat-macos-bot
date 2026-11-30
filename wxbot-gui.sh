@@ -4,26 +4,84 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PORT="${WXBOT_GUI_PORT:-36061}"
 LOG="/tmp/wxbot-gui.log"
+PIDFILE="/tmp/wxbot-gui-${PORT}.pid"
 URL="http://127.0.0.1:${PORT}/"
 
 running() {
-  lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1
+  local pid
+  pid="$(pid_from_file || true)"
+  if [ -n "$pid" ] && curl -fsS --max-time 1 -o /dev/null "$URL" >/dev/null 2>&1; then
+    return 0
+  fi
+  # 兼容升级前用 nohup 起的旧实例：没有 PID 文件，但 HTTP 已经能响应。
+  curl -fsS --max-time 1 -o /dev/null "$URL" >/dev/null 2>&1
+}
+
+pid_from_file() {
+  local pid
+  [ -f "$PIDFILE" ] || return 1
+  pid="$(tr -cd '0-9' < "$PIDFILE")"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  printf '%s\n' "$pid"
+}
+
+# 用两次 fork + setsid 脱离当前终端会话。只用 nohup 不够：启动命令所在的
+# 终端/任务结束时，macOS 仍可能把这个后台子进程一起回收，表现为 start 已经
+# 报成功、几秒后端口又没了。
+daemonize() {
+  python3 - "$ROOT" "$LOG" "$PORT" "$PIDFILE" <<'PY'
+import os
+import sys
+
+root, log_path, port, pid_path = sys.argv[1:5]
+
+if os.fork() > 0:
+    os._exit(0)
+os.setsid()
+if os.fork() > 0:
+    os._exit(0)
+
+os.chdir(root)
+os.environ["WXBOT_GUI_PORT"] = port
+
+descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.dup2(descriptor, 1)
+os.dup2(descriptor, 2)
+os.close(descriptor)
+descriptor = os.open(os.devnull, os.O_RDONLY)
+os.dup2(descriptor, 0)
+os.close(descriptor)
+
+temporary = pid_path + ".tmp"
+with open(temporary, "w", encoding="ascii") as handle:
+    handle.write(str(os.getpid()) + "\n")
+os.replace(temporary, pid_path)
+
+os.execv(sys.executable, [sys.executable, "gui/server.py"])
+PY
 }
 
 start() {
   if running; then
     echo "[✓] 管理界面已在运行：$URL"
   else
+    rm -f "$PIDFILE"
     echo -n "[*] 启动管理界面 "
-    ( cd "$ROOT" && WXBOT_GUI_PORT="$PORT" nohup python3 gui/server.py > "$LOG" 2>&1 & )
-    for _ in $(seq 1 20); do
-      running && break
+    daemonize || { echo "失败"; tail -n 20 "$LOG" 2>/dev/null; return 1; }
+    for _ in $(seq 1 40); do
+      if running && pid_from_file >/dev/null; then
+        break
+      fi
       sleep 0.25
     done
-    if running; then echo "完成"; else
+    if running && pid_from_file >/dev/null; then
+      echo "完成"
+    else
       echo "失败"
       echo "--- $LOG ---"
       tail -n 20 "$LOG" 2>/dev/null
+      rm -f "$PIDFILE"
       return 1
     fi
   fi
@@ -31,14 +89,19 @@ start() {
 }
 
 stop() {
-  local pids
-  pids="$(lsof -nP -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null)"
-  if [ -n "$pids" ]; then
-    # shellcheck disable=SC2086
-    kill $pids 2>/dev/null && echo "[*] 管理界面已停"
+  local pid
+  pid="$(pid_from_file || true)"
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null && echo "[*] 管理界面已停"
+  elif curl -fsS --max-time 1 -o /dev/null "$URL" >/dev/null 2>&1; then
+    # 旧版本没有 PID 文件；按命令行精确定位本仓库的 GUI，避免误杀别的 Python。
+    for pid in $(pgrep -f "python3 gui/server.py" 2>/dev/null); do
+      kill "$pid" 2>/dev/null && echo "[*] 管理界面已停 (pid=$pid)"
+    done
   else
     echo "[*] 管理界面未运行"
   fi
+  rm -f "$PIDFILE"
 }
 
 status() {
