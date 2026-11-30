@@ -202,13 +202,29 @@ GUI 的「签名 / 沙盒」一项也会同时校验主程序与子 app；不通
 
 ### 让 DSH 通过 ClawBot 管理这个 bot
 
-仓库附带的 `dsh-onebot-control/` 是一个独立 DSH 本地插件，只做四件事：
+仓库附带的 `dsh-onebot-control/` 是一个 DSH 插件。装一个包、启用一个组件，
+插件页会出现一张「微信机器人」卡片，同时管理两件事：
 
-- 读 `GET /health`
-- 调 `wxbot.sh start` / `stop`
-- 调 `POST /control/send` 发一条纯文本
+- **微信 ClawBot 通道**：扫码绑定官方「微信ClawBot」，在微信里直接和 DSH 对话；
+- **本机 onebot**：读取 `GET /health`、调 `wxbot.sh start|stop`，
+  并通过 `POST /control/send` 发一条受控纯文本。
 
-它不会注入微信、操作 Frida 或读取聊天数据库。启用发送功能需要两步：
+它不会注入微信、操作 Frida 或读取聊天数据库。卡片里的「本机配置」可以填
+`projectRoot` 和 `controlToken`；`controlToken` 必须与 `bot_config.json` 的
+`control_token` 完全一致。
+
+从 DSH 插件市场安装：
+
+1. 打开「插件 → 发现」，添加索引：
+
+   ```text
+   https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/main/dsh-onebot-control/market/index.json
+   ```
+
+2. 安装「微信机器人」，在「插件 → 已安装」里启用；
+3. 在卡片里扫码绑定微信 ClawBot，然后按需填写 `projectRoot` / `controlToken`。
+
+启用发送功能需要两步：
 
 1. 在 `bot_config.json` 写入至少 24 字符的随机 `control_token`
 2. 在 DSH 插件配置里填入同一把 `controlToken`
@@ -222,6 +238,9 @@ python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 `/control/send` 只监听本机回环地址，要求 Bearer 令牌，拒绝换行和超过 500 字的内容，
 并复用正常回复的回声确认与 outbox 语义。`control_token` 与 onebot 自己的 `token`
 是两把独立的钥匙。
+
+插件自身的安装、配置和边界说明见
+[`dsh-onebot-control/README.md`](dsh-onebot-control/README.md)。
 
 ## 管理界面
 
@@ -269,7 +288,7 @@ botlib/               解析、媒体、记忆、画像、提示词、传输、�
 gui/                  本地 HTTP 服务、单页管理界面、部署与打包
 onebot_release/       onebot 脚本与各版本微信偏移表（二进制不进仓库）
 wechat_chatter/       上游 wechat_chatter 的逆向工程与 Go 源码（GPL-3.0）
-dsh-onebot-control/   可选 DSH 插件：在 ClawBot 会话里读取/启停/发送
+dsh-onebot-control/   可选 DSH 插件：一张卡片管理 ClawBot 通道与本机 onebot
 tools/check_release.py 发布前检查：链接、大件、隐私、许可证
 tests/                307 项单测，不依赖微信和网络
 patch_wechat.sh       打补丁 / 注入 / 重签 / 安装
