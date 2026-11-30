@@ -125,13 +125,74 @@ class OneBotTransport:
         self.ledger = ledger or EchoLedger()
 
     def send(self, target, text, at_wxid="", at_list=None, confirm_seconds=0.0):
-        payload = {"message": [{"type": "text", "data": {"text": text}}]}
+        segments = [{"type": "text", "data": {"text": text}}]
         # onebot 的 http.go 会把多个 at 段拼成 atUserID，所以多人 @ 直接多插几段。
         targets = [item for item in (at_list or []) if item]
         if not targets and at_wxid:
             targets = [at_wxid]
         for position, user in enumerate(targets):
-            payload["message"].insert(position, {"type": "at", "data": {"qq": user}})
+            segments.insert(position, {"type": "at", "data": {"qq": user}})
+        return self.send_segments(
+            target, segments, confirm_text=text, confirm_seconds=confirm_seconds
+        )
+
+    def send_media(
+        self,
+        target,
+        *,
+        image_base64=None,
+        file_base64=None,
+        file_name="",
+        at_wxid="",
+        at_list=None,
+        confirm_seconds=0.0,
+    ):
+        """发一条图片或文件。
+
+        onebot 的 image/file 分支只解码 data.file，不接受本地路径；控制层负责
+        在受控目录里读文件并编码，到这里只传 base64。图片和文件不混在同一条
+        消息里：微信里图片和文件是两种消息气泡。
+        """
+        if bool(image_base64) == bool(file_base64):
+            raise ValueError("图片和文件必须恰好传一个")
+        segments = []
+        targets = [item for item in (at_list or []) if item]
+        if not targets and at_wxid:
+            targets = [at_wxid]
+        for position, user in enumerate(targets):
+            segments.insert(position, {"type": "at", "data": {"qq": user}})
+        if image_base64:
+            segments.append({"type": "image", "data": {"file": image_base64}})
+        else:
+            # onebot 根据内容识别扩展名，file_name 只用于日志和调用方展示。
+            segments.append({"type": "file", "data": {"file": file_base64, "name": file_name}})
+        return self.send_segments(
+            target, segments, confirm_text="", confirm_seconds=confirm_seconds
+        )
+
+    def send_face(self, target, md5, confirm_seconds=0.0):
+        """通过 #emoji 文本触发器发送微信原生收藏表情。
+
+        onebot 上游没有 face 消息段，但本仓库补丁版 script.js 会在文本正文命中
+        ``#emoji:<32位md5>`` 时改走 sendemoji。这里刻意不走回声确认：微信对原生
+        表情没有稳定的文本回声，只有 slot13 已提交这一层事实。
+        """
+        value = str(md5 or "").strip().lower()
+        if len(value) != 32 or any(ch not in "0123456789abcdef" for ch in value):
+            raise ValueError("md5 必须是 32 位十六进制")
+        segments = [{"type": "text", "data": {"text": "#emoji:" + value}}]
+        return self.send_segments(target, segments, confirm_text="", confirm_seconds=0)
+
+    def send_segments(self, target, segments, confirm_text="", confirm_seconds=0.0):
+        """发送一条由多个 onebot message 段组成的消息。
+
+        http.go 会把连续的 text/at 拼成一个文本气泡，把每个 image/file 各自
+        提交成独立气泡；调用方要控制"多气泡"时仍应分多次调用 send()，否则
+        文本会被 onebot 合并成一条。
+        """
+        if not isinstance(segments, list) or not segments:
+            raise ValueError("消息段不能为空")
+        payload = {"message": segments}
         if str(target).endswith("@chatroom"):
             payload["group_id"] = target
             path = "/send_group_msg"
@@ -140,8 +201,8 @@ class OneBotTransport:
             path = "/send_private_msg"
 
         key = None
-        if confirm_seconds and confirm_seconds > 0:
-            key = self.ledger.expect(target, text, confirm_seconds)
+        if confirm_seconds and confirm_seconds > 0 and confirm_text:
+            key = self.ledger.expect(target, confirm_text, confirm_seconds)
 
         try:
             outcome = self._post(path, payload)

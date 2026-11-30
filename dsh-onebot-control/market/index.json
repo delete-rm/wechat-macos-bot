@@ -40,8 +40,8 @@
         "zh": "微信机器人"
       },
       "description": {
-        "en": "One card for the official WeChat ClawBot channel and a local onebot bot: scan to bind, read health, start/stop, and send one guarded text message.",
-        "zh": "一张卡片管理微信 ClawBot 通道和本机 onebot：扫码绑定、读取状态、启停，以及受控发送一条纯文本。"
+        "en": "One card for the official WeChat ClawBot channel and a local onebot bot: bind, inspect health, start/stop, read transcripts and memory, send guarded text, media and native stickers, and manage reminders and shared background tasks.",
+        "zh": "一张卡片管理微信 ClawBot 通道和本机 onebot：扫码绑定、读取状态与记录、启停、受控发送图文和原生收藏表情，管理提醒与共享后台任务。"
       },
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iMCAwIDY0IDY0IiBmaWxsPSJub25lIj4KICA8cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNSIgZmlsbD0iIzA3QzE2MCIvPgogIDxwYXRoIGQ9Ik0yNi40IDE3LjJjLTguMyAwLTE1IDUuNi0xNSAxMi41IDAgNCAyLjIgNy41IDUuNyA5LjlsLTEuNCA0LjggNS41LTIuOWMxLjYuNSAzLjQuOCA1LjIuOC42IDAgMS4yIDAgMS44LS4xLS40LTEuMi0uNi0yLjQtLjYtMy43IDAtNi42IDYuNC0xMiAxNC4zLTEyIC43IDAgMS40IDAgMi4xLjEtMS45LTUuNC03LjktOS40LTE0LjktOS40WiIgZmlsbD0iI2ZmZiIvPgogIDxjaXJjbGUgY3g9IjIxLjUiIGN5PSIyNyIgcj0iMi4xIiBmaWxsPSIjMDdDMTYwIi8+CiAgPGNpcmNsZSBjeD0iMzEuMiIgY3k9IjI3IiByPSIyLjEiIGZpbGw9IiMwN0MxNjAiLz4KICA8cGF0aCBkPSJNNDQuMyAyNy45Yy02LjkgMC0xMi41IDQuNy0xMi41IDEwLjUgMCAzLjQgMS45IDYuNCA0LjkgOC40bC0xLjIgNC4xIDQuNy0yLjVjMS4zLjQgMi43LjYgNC4xLjYgNi45IDAgMTIuNS00LjcgMTIuNS0xMC41UzUxLjIgMjcuOSA0NC4zIDI3LjlaIiBmaWxsPSIjZmZmIi8+CiAgPGNpcmNsZSBjeD0iNDAuMyIgY3k9IjM2LjgiIHI9IjEuOCIgZmlsbD0iIzA3QzE2MCIvPgogIDxjaXJjbGUgY3g9IjQ4LjMiIGN5PSIzNi44IiByPSIxLjgiIGZpbGw9IiMwN0MxNjAiLz4KPC9zdmc+Cg==",
       "author": "delete-rm",
@@ -67,8 +67,8 @@
       },
       "versions": [
         {
-          "version": "0.2.1",
-          "publishTimestamp": 1796019600,
+          "version": "0.4.0",
+          "publishTimestamp": 1796119200,
           "source": {
             "type": "git",
             "url": "https://github.com/delete-rm/wechat-macos-bot",
@@ -76,7 +76,7 @@
             "path": "dsh-onebot-control"
           },
           "engines": {
-            "dsh": ">=0.1.7-alpha.1 <0.3.0-0"
+            "dsh": ">=0.1.7-alpha.1 <0.4.0-0"
           }
         }
       ]

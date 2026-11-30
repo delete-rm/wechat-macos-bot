@@ -22,6 +22,19 @@ DEFAULTS = {
     # 给本机 DSH/GUI 之类的控制端用的独立令牌。和 onebot 的 token 分开：
     # 泄露一个不会顺带暴露另一个，也方便单独轮换。留空 = 关闭 /control/send。
     "control_token": "",
+    # 控制端的媒体目录。只允许从这里读取要发送的图片/文件，
+    # 不接受任意绝对路径，避免模型被诱导去发 ~/.ssh 之类的文件。
+    "control_media_dir": "",
+    # 控制端媒体上限。图片通常远小于此；文件按 onebot uploadappattach 的
+    # 实际能力留 25MiB。0 = 关闭对应的控制端媒体发送。
+    "control_max_image_mb": 10,
+    "control_max_file_mb": 25,
+    # 每轮控制端多气泡上限，防止一次工具调用刷屏。
+    "control_max_bubbles": 5,
+    # 显式管理员目标（wxid 或 group@chatroom）。留空 = 不提供一键通知。
+    "admin_target": "",
+    # 定时任务巡检间隔（秒）。控制端创建提醒后由 bot 自己的线程执行。
+    "schedule_poll_seconds": 15,
     "persona": DEFAULT_PERSONA,
     "api_base": "http://127.0.0.1:8788/v1",
     "api_key": "",
@@ -162,6 +175,20 @@ def normalize(raw, base_dir="."):
     cfg["control_token"] = str(cfg.get("control_token") or "").strip()
     if cfg["control_token"] and len(cfg["control_token"]) < 24:
         raise ValueError("control_token 至少 24 个字符；留空表示关闭 /control/send")
+    cfg["control_media_dir"] = str(cfg.get("control_media_dir") or "").strip()
+    cfg["control_max_image_mb"] = _clamp(
+        _as_int(cfg.get("control_max_image_mb"), 10), 1, 25
+    )
+    cfg["control_max_file_mb"] = _clamp(
+        _as_int(cfg.get("control_max_file_mb"), 25), 1, 25
+    )
+    cfg["control_max_bubbles"] = _clamp(
+        _as_int(cfg.get("control_max_bubbles"), 5), 1, 10
+    )
+    cfg["admin_target"] = str(cfg.get("admin_target") or "").strip()
+    cfg["schedule_poll_seconds"] = _clamp(
+        _as_int(cfg.get("schedule_poll_seconds"), 15), 5, 300
+    )
     cfg["image_max_width"] = _clamp(_as_int(cfg.get("image_max_width"), 1000), 320, 2000)
     cfg["image_index_ttl_days"] = _clamp(_as_int(cfg.get("image_index_ttl_days"), 30), 0, 3650)
     cfg["image_store_max_mb"] = _clamp(_as_int(cfg.get("image_store_max_mb"), 500), 20, 20000)

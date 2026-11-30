@@ -21,25 +21,31 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 from botlib import config as config_mod  # noqa: E402
+from botlib import control as control_mod  # noqa: E402
 from botlib import transcript as transcript_mod  # noqa: E402
 from botlib import prompts as prompts_mod  # noqa: E402
 from botlib import profile as profile_mod  # noqa: E402
 from botlib import names as names_mod  # noqa: E402
 from botlib import contacts as contacts_mod  # noqa: E402
 from botlib import media as media_mod  # noqa: E402
+from botlib import tasks as tasks_mod  # noqa: E402
 from botlib.memory import MemoryStore  # noqa: E402
+from botlib.schedule import ScheduleBook, ScheduleError  # noqa: E402
+from botlib.transport import OneBotTransport  # noqa: E402
 from gui import deploy, probe, schema  # noqa: E402
 
 CONFIG_PATH = os.path.join(ROOT, "bot_config.json")
 INDEX_PATH = os.path.join(HERE, "index.html")
 # bot.py 自己写 ROOT/bot.log（谁启动它都一样）。面板读这个文件才不会因为
 # 「用 nohup 起的」还是「用界面起的」而显示不同的内容。
-LOG_PATH = os.path.join(ROOT, "bot.log")
 # 界面启动 bot 时把 stdout 收到这里，避免和 bot.log 里的同一批日志重复。
-STDOUT_PATH = "/tmp/bot.out"
 MAX_LOG_BYTES = 200_000
 # 对话台账超过这个大小就不再往下读，避免界面卡住。
 MAX_TRANSCRIPT_BYTES = 400_000
+# 面板一次最多展示的提醒与媒体文件数。超出时让用户到文件系统清理，
+# 不把整份历史塞进 HTTP 响应。
+MAX_SCHEDULE_ITEMS = 100
+MAX_MEDIA_FILES = 200
 
 _write_lock = threading.Lock()
 
@@ -52,6 +58,14 @@ def state_dir():
     raw = read_config()
     path = raw.get("state_dir") or ROOT
     return path if os.path.isabs(path) else os.path.join(ROOT, path)
+
+
+def stdout_path():
+    # Resolve on every call: tests and the launcher both switch
+    # WXBOT_STATE_DIR at runtime, so a module-level constant would leak output
+    # into /tmp or into another profile.
+    override = os.environ.get("WXBOT_STATE_DIR")
+    return os.path.join(override, "bot.out") if override else "/tmp/bot.out"
 
 
 # ---------------------------------------------------------------- 配置
@@ -94,6 +108,9 @@ def config_view():
         if key in schema.SECRET_KEYS:
             values[key] = mask(value)
             values[key + "__set"] = bool(value)
+            # 与 apply_config 使用同一份掩码字符串；前端可以原样比对，
+            # 而不是猜“含省略号就是掩码”。
+            values[key + "__masked"] = values[key]
         else:
             values[key] = value
     return {
@@ -114,8 +131,12 @@ def apply_config(patch):
     with _write_lock:
         raw = read_config()
         for key, value in patch.items():
-            if key in schema.SECRET_KEYS and str(value or "").startswith("\u2022"):
-                continue  # 前端显示的是掩码，没改动就别写回
+            if key in schema.SECRET_KEYS:
+                text = str(value or "")
+                # 长密钥的掩码是 "abcd…wxyz"，不能只检查圆点开头。
+                # 前端显示什么就必须原样保留什么，避免把掩码写回配置。
+                if text == mask(raw.get(key)) or text.startswith("\u2022"):
+                    continue
             raw[key] = value
         normalized = config_mod.normalize(raw, base_dir=ROOT)
         merged = dict(raw)
@@ -150,7 +171,9 @@ def start_bot():
     existing = bot_pid()
     if existing:
         return {"ok": True, "pid": existing, "message": "bot 已在运行"}
-    with open(STDOUT_PATH, "ab") as log_handle:
+    path = stdout_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "ab") as log_handle:
         process = subprocess.Popen(
             [sys.executable, "bot.py"],
             cwd=ROOT,
@@ -216,27 +239,30 @@ def restart_stack():
 
 
 def read_log(lines=200):
+    # bot.py 在隔离模式下会把日志写到 state_dir，否则测试日志会混进正式
+    # bot.log；面板必须跟着同一规则选文件。
+    path = (
+        os.path.join(state_dir(), "bot.test.log")
+        if os.environ.get("WXBOT_STATE_DIR")
+        else os.path.join(ROOT, "bot.log")
+    )
     try:
-        size = os.path.getsize(LOG_PATH)
-        with open(LOG_PATH, "rb") as handle:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
             if size > MAX_LOG_BYTES:
                 handle.seek(size - MAX_LOG_BYTES)
             text = handle.read().decode("utf-8", "ignore")
     except FileNotFoundError:
-        return {"text": "", "lines": 0, "path": LOG_PATH}
+        return {"text": "", "lines": 0, "path": path}
     rows = text.splitlines()[-max(1, lines):]
-    return {"text": "\n".join(rows), "lines": len(rows), "path": LOG_PATH}
+    return {"text": "\n".join(rows), "lines": len(rows), "path": path}
 
 
 # ---------------------------------------------------------------- 记忆
 
 
 def memory_path():
-    raw = read_config()
-    state = raw.get("state_dir") or ROOT
-    if not os.path.isabs(state):
-        state = os.path.join(ROOT, state)
-    return os.path.join(state, "MEMORY.md")
+    return os.path.join(state_dir(), "MEMORY.md")
 
 
 def read_memory():
@@ -439,15 +465,255 @@ def clear_memory():
     return read_memory()
 
 
+# ---------------------------------------------------------------- 控制端提醒与媒体
+
+
+def normalized_config():
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    # WXBOT_STATE_DIR 是 GUI 的隔离开关；默认媒体目录也要跟着它走，
+    # 否则临时验证会偷偷列正式目录下的 control_inbox。
+    state = state_dir()
+    cfg["state_dir"] = state if os.path.isabs(state) else os.path.join(ROOT, state)
+    return cfg
+
+
+def _schedule_book():
+    return ScheduleBook(os.path.join(state_dir(), "schedules.json"))
+
+
+def _inside_path(root, path):
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:
+        return False
+
+
+def read_schedule(include_done=True, limit=MAX_SCHEDULE_ITEMS):
+    """读取提醒列表，按到期时间排序并限制返回数量。
+
+    提醒由 bot.py 的后台线程执行。面板只读写同一个 schedules.json，
+    不启动第二套执行器，也不会把 pending 改成 claimed。
+    """
+    book = _schedule_book()
+    all_items = book.list(include_done=True)
+    pending = sum(
+        1 for row in all_items if row.get("status") in ("pending", "claimed")
+    )
+    items = all_items
+    if not include_done:
+        items = [row for row in items if row.get("status") in ("pending", "claimed")]
+    # 待发送的排前面（按到期时间），已结束的按最近更新倒序。
+    active = sorted(
+        (row for row in items if row.get("status") in ("pending", "claimed")),
+        key=lambda row: row.get("due") or 0,
+    )
+    done = sorted(
+        (row for row in items if row.get("status") not in ("pending", "claimed")),
+        key=lambda row: row.get("updated") or row.get("due") or 0,
+        reverse=True,
+    )
+    items = active + done
+    limit = max(1, min(MAX_SCHEDULE_ITEMS, int(limit or MAX_SCHEDULE_ITEMS)))
+    total = len(items)
+    items = items[:limit]
+    return {
+        "ok": True,
+        "path": os.path.join(state_dir(), "schedules.json"),
+        "items": items,
+        "count": len(items),
+        "total": total,
+        "pending": pending,
+        "limited": total > limit,
+    }
+
+
+def read_media():
+    """只列控制媒体根目录的直接文件；不递归、不跟出根目录。"""
+    cfg = normalized_config()
+    root = control_mod.media_root(cfg)
+    real_root = os.path.realpath(root)
+    files = []
+    error = ""
+    try:
+        with os.scandir(real_root) as entries:
+            for entry in entries:
+                if len(files) >= MAX_MEDIA_FILES:
+                    break
+                try:
+                    # 不跟随符号链接：目录内一个指向外部的链接也不能把外部路径列出来。
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    path = os.path.realpath(entry.path)
+                    if not _inside_path(real_root, path) or not os.path.isfile(path):
+                        continue
+                    stat = os.stat(path)
+                    name = os.path.basename(path)
+                    if not name:
+                        continue
+                    files.append({
+                        "name": name,
+                        "bytes": int(stat.st_size),
+                        "ext": os.path.splitext(name)[1].lower(),
+                        "mtime": int(stat.st_mtime),
+                    })
+                except (OSError, ValueError):
+                    continue
+    except OSError as exc:
+        error = str(exc)
+    files.sort(key=lambda item: (-item["mtime"], item["name"].lower()))
+    return {
+        "ok": not error,
+        "dir": real_root,
+        "files": files,
+        "count": len(files),
+        "bytes": sum(item["bytes"] for item in files),
+        "max_image_mb": cfg["control_max_image_mb"],
+        "max_file_mb": cfg["control_max_file_mb"],
+        "limited": len(files) >= MAX_MEDIA_FILES,
+        "error": error,
+    }
+
+
+def schedule_action(payload):
+    """GUI 的提醒写操作；参数校验复用 ScheduleBook 的边界。"""
+    action = str(payload.get("action") or "list").strip().lower()
+    if action == "list":
+        return read_schedule(include_done=bool(payload.get("all", True)))
+    book = _schedule_book()
+    if action == "add":
+        targets = payload.get("targets")
+        if isinstance(targets, str):
+            targets = [targets]
+        if not isinstance(targets, list):
+            raise ValueError("targets 必须是数组")
+        try:
+            item = book.add(
+                targets,
+                payload.get("text"),
+                payload.get("when"),
+                source="gui",
+            )
+        except ScheduleError as error:
+            raise ValueError(str(error)) from error
+        result = read_schedule()
+        result["item"] = item
+        return result
+    if action == "cancel":
+        task_id = str(payload.get("id") or "").strip()
+        try:
+            cancelled = book.cancel(task_id)
+        except ScheduleError as error:
+            raise ValueError(str(error)) from error
+        if not cancelled:
+            raise ValueError("没有找到可取消的提醒（只有 pending/claimed 能取消）")
+        result = read_schedule()
+        result["id"] = task_id
+        return result
+    raise ValueError("action 只能是 list、add 或 cancel")
+
+
+def schedule_summary():
+    data = read_schedule()
+    return {
+        "pending": data["pending"],
+        "count": data["count"],
+        "path": data["path"],
+    }
+
+
+def media_summary():
+    data = read_media()
+    return {
+        "dir": data["dir"],
+        "count": data["count"],
+        "bytes": data["bytes"],
+        "max_image_mb": data["max_image_mb"],
+        "max_file_mb": data["max_file_mb"],
+    }
+
+
+# ---------------------------------------------------------------- 后台任务
+
+
+def read_tasks(include_all=True):
+    """Read the queue shared with dsh-onebot-control; GUI never executes it."""
+    if include_all:
+        return tasks_mod.summary(state_dir())
+    items = tasks_mod.list_tasks(state_dir(), include_all=False)
+    return {
+        "ok": True,
+        "items": items,
+        "active": sum(
+            1 for task in items if task.get("state") in tasks_mod.ACTIVE_STATES
+        ),
+        "total": len(items),
+        "root": tasks_mod.task_root(state_dir()),
+    }
+
+
+def read_task(task_id):
+    return {"ok": True, "task": tasks_mod.detail(state_dir(), task_id)}
+
+
+def task_action(payload):
+    action = str((payload or {}).get("action") or "").strip().lower()
+    if action == "dispatch":
+        task = tasks_mod.dispatch(
+            state_dir(),
+            payload.get("title"),
+            payload.get("instructions"),
+        )
+        return {"ok": True, "task": task, "message": "已加入共享队列，由 DSH 插件执行"}
+    if action == "cancel":
+        task = tasks_mod.cancel(state_dir(), payload.get("id"))
+        return {"ok": True, "task": task, "message": "已请求取消"}
+    raise ValueError("action 只能是 dispatch 或 cancel")
+
+
+def _admin_transport():
+    """构造只用于管理员通知的发送器；测试可替换这个函数。"""
+    cfg = normalized_config()
+    return OneBotTransport(
+        cfg["onebot"],
+        cfg["token"],
+        timeout_seconds=min(12, cfg["send_timeout_seconds"]),
+    )
+
+
+def notify_admin(payload):
+    """向配置里的 admin_target 发一条测试通知。
+
+    目标永远来自 bot_config.json，浏览器只能提供正文。这样即使页面被
+    跨站脚本诱导，也不能把通知改发到别的会话。
+    """
+    text = str((payload or {}).get("text") or "").strip()
+    if not text:
+        raise ValueError("通知内容不能为空")
+    if "\n" in text or "\r" in text:
+        raise ValueError("通知必须是一行")
+    if len(text) > control_mod.MAX_TEXT_CHARS:
+        raise ValueError(f"通知超过 {control_mod.MAX_TEXT_CHARS} 字上限")
+    cfg = normalized_config()
+    target = str(cfg.get("admin_target") or "").strip()
+    if target.startswith(("group:", "user:")):
+        target = target.split(":", 1)[1].strip()
+    if not target:
+        raise ValueError("管理员目标未配置（admin_target）")
+    outcome = _admin_transport().send(
+        target,
+        text,
+        confirm_seconds=min(8.0, cfg["echo_confirm_seconds"]),
+    )
+    result = outcome.as_dict()
+    result.update({"ok": bool(outcome.ok), "target": target, "text": text[:80]})
+    return result
+
+
 # ---------------------------------------------------------------- 表情包词典
 
 
 def sticker_book_path():
-    raw = read_config()
-    state = raw.get("state_dir") or ROOT
-    if not os.path.isabs(state):
-        state = os.path.join(ROOT, state)
-    return os.path.join(state, "sticker_book.json")
+    return os.path.join(state_dir(), "sticker_book.json")
 
 
 def read_stickers():
@@ -634,8 +900,23 @@ class Handler(BaseHTTPRequestHandler):
                     "names": read_names(),
                     "stickers": read_stickers(),
                     "prompts": read_prompts(),
+                    "schedule": schedule_summary(),
+                    "media": media_summary(),
                 }
             )
+        elif path == "/api/schedule":
+            self._json(read_schedule())
+        elif path == "/api/media":
+            self._json(read_media())
+        elif path == "/api/tasks":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            task_id = str((query.get("id") or [""])[0]).strip()
+            try:
+                self._json(read_task(task_id) if task_id else read_tasks())
+            except tasks_mod.TaskNotFound as error:
+                self._json({"ok": False, "error": str(error)}, 404)
+            except ValueError as error:
+                self._json({"ok": False, "error": str(error)}, 400)
         elif path == "/api/log":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try:
@@ -709,6 +990,17 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/memory":
                 action = str(payload.get("action") or "read")
                 self._json(clear_memory() if action == "clear" else read_memory())
+            elif path == "/api/schedule":
+                self._json(schedule_action(payload))
+            elif path == "/api/tasks":
+                self._json(task_action(payload))
+            elif path == "/api/notify":
+                result = notify_admin(payload)
+                if not result.get("ok"):
+                    result["error"] = result.get("detail") or "通知未送达"
+                    self._json(result, 502)
+                else:
+                    self._json(result)
             elif path == "/api/profile":
                 action = str(payload.get("action") or "read")
                 if action == "feedback":

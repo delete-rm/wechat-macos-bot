@@ -18,6 +18,7 @@ sticker_cache/
 img_tmp/
 cdn_dump/
 state/
+.wechatbot-tasks/
 
 # 本机配置
 bot_config.json
@@ -55,6 +56,8 @@ build/
 
 # 打包分享产物（gui/deploy.py 生成，含本机大件）
 wxbot-share-*.zip
+# DSH 插件本地打包产物（pnpm pack / npm pack）
+dsh-onebot-control-*.tgz
 
 # ---------------------------------------------------------------- 编辑 & 系统
 .DS_Store
@@ -68,4 +71,7 @@ __pycache__/
 venv/
 
 # ---------------------------------------------------------------- DSH 插件本地依赖
-dsh-onebot-control/node_modules/
+# The repo keeps a symlink to DSH's installed modules for local runs. Ignore the
+# link itself (a trailing slash only matches directories, not symlinks).
+dsh-onebot-control/node_modules
+node_modules

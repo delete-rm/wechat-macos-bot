@@ -158,6 +158,38 @@
   .mem-item .when { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
   .mem-item .what { font-size: 12.5px; }
   .empty { color: var(--muted); font-size: 12.5px; padding: 4px 0; }
+  .notice {
+    padding: 9px 11px; border-radius: 7px;
+    border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
+    background: color-mix(in srgb, var(--warn) 7%, var(--panel));
+    color: var(--muted); font-size: 11.5px; line-height: 1.55;
+  }
+  .item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .item-head .status-line { margin-left: auto; }
+  .schedule-row { display: grid; gap: 5px; }
+  .schedule-row .meta { color: var(--muted); font-size: 11px; word-break: break-word; }
+  .schedule-row .text { font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+  .media-row {
+    display: flex; gap: 10px; align-items: baseline; justify-content: space-between;
+    padding: 5px 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+    font-size: 12px;
+  }
+  .media-row:last-child { border-bottom: 0; }
+  .media-row .fname { min-width: 0; word-break: break-all; }
+  .media-row .fsize { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .media-dir { word-break: break-all; font-size: 11.5px; }
+  .schedule-form { display: grid; gap: 9px; padding-top: 4px; }
+  .schedule-form .row2 { align-items: start; }
+  .task-row { display: grid; gap: 6px; padding: 9px 0; border-top: 1px dashed var(--line); }
+  .task-row:first-child { border-top: 0; padding-top: 0; }
+  .task-row .task-title { font-weight: 600; font-size: 12.5px; word-break: break-word; }
+  .task-row .meta { color: var(--muted); font-size: 11px; word-break: break-word; }
+  .task-row .result { font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 150px; overflow: auto; }
+  .task-row details { font-size: 11.5px; }
+  .task-row summary { cursor: pointer; color: var(--muted); }
+  .task-row pre { max-height: 190px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
+  .task-artifact { display: flex; gap: 8px; justify-content: space-between; padding: 3px 0; font-size: 11.5px; }
+  .task-form { display: grid; gap: 9px; padding-top: 4px; }
 
   /* 会话：左边会话清单，右边对话流。微信客户端看不到 bot 说的话，
      这里是唯一的可视化入口，所以做成两栏而不是一列。 */
@@ -299,6 +331,10 @@
           <button id="btn-test-model">测试模型</button>
           <span id="model-msg" class="status-line"></span>
         </div>
+        <div class="notice">
+          这里只测试纯文本。真正的控制发送由 DSH 工具完成；文字与图片/文件在微信里是不同消息，
+          不能混在同一次发送。要发图片或文件请分两次，并把文件放进下方「控制媒体」目录。
+        </div>
         <div class="field">
           <label for="test-target">发送目标</label>
           <input id="test-target" type="text" placeholder="群 id（xxx@chatroom）或 wxid">
@@ -315,6 +351,21 @@
         </div>
         <div class="status-line" id="send-msg"></div>
       </div>
+    </section>
+
+    <section>
+      <h2>提醒<span id="schedule-count" class="status-line"></span></h2>
+      <div class="body" id="schedule"></div>
+    </section>
+
+    <section>
+      <h2>控制媒体<span id="media-count" class="status-line"></span></h2>
+      <div class="body" id="media"></div>
+    </section>
+
+    <section>
+      <h2>后台任务<span id="task-count" class="status-line"></span></h2>
+      <div class="body" id="tasks"></div>
     </section>
 
     <section>
@@ -552,8 +603,10 @@ async function save() {
   const patch = {};
   for (const [key, getter] of formEls) {
     const value = getter();
-    if (key === "api_key" || key === "token") {
-      if (!value) continue;  // 留空 = 不修改
+    if (key === "api_key" || key === "token" || key === "control_token") {
+      // 留空 = 不修改；值等于后端下发的掩码 = 用户没有改。不能只判断
+      // 圆点或省略号，用户新令牌里也可能包含这些字符。
+      if (!value || (state && state.config && state.config.values[key + "__masked"] === value)) continue;
     }
     patch[key] = value;
   }
@@ -989,6 +1042,550 @@ function renderNight(night, botRunning) {
   }
 }
 
+const SCHEDULE_STATUS = {
+  pending: "等待发送",
+  claimed: "发送中",
+  sent: "已发送",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return value + " B";
+  if (value < 1048576) return (value / 1024).toFixed(1) + " KB";
+  return (value / 1048576).toFixed(1) + " MB";
+}
+
+function formatDue(item) {
+  if (item.due_label) return item.due_label;
+  if (!item.due) return "";
+  const date = new Date(Number(item.due) * 1000);
+  if (isNaN(date.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+    + " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
+}
+
+// 提醒表单草稿：8 秒刷新只更新下方列表，不重建正在输入的表单。
+let scheduleDraft = null;
+let scheduleBuilt = false;
+let mediaReady = false;
+
+function scheduleDraftRead() {
+  const fields = ["when", "targets", "text"];
+  const values = {};
+  let touched = false;
+  for (const key of fields) {
+    const node = $("schedule-" + key);
+    if (!node) continue;
+    values[key] = node.value;
+    if (node.value.trim()) touched = true;
+  }
+  if (!touched) return null;
+  return values;
+}
+
+function rememberScheduleDraft() {
+  const draft = scheduleDraftRead();
+  if (draft) scheduleDraft = draft;
+}
+
+function buildScheduleForm() {
+  const body = $("schedule");
+  const form = el("div", { class: "schedule-form" });
+  const botNote = el("div", { class: "status-line warn", id: "schedule-bot-note" });
+  const status = el("span", { class: "status-line", id: "schedule-msg" });
+  const notifyStatus = el("span", { class: "status-line", id: "notify-msg" });
+  const notify = el("button", {
+    type: "button",
+    title: "只发给配置里的 admin_target；目标不能在这里改",
+    onclick: async () => {
+      const target = (state && state.config && state.config.values.admin_target) || "";
+      if (!target) {
+        notifyStatus.className = "status-line bad";
+        notifyStatus.textContent = "先在设置里填管理员通知目标";
+        return;
+      }
+      if (!confirm("向管理员目标发送一条测试通知？目标：" + target)) return;
+      notify.disabled = true;
+      notifyStatus.className = "status-line";
+      notifyStatus.textContent = "发送中…";
+      const result = await api("/api/notify", {
+        method: "POST",
+        body: JSON.stringify({ text: "微信机器人管理员通知连通测试" }),
+      });
+      notify.disabled = false;
+      if (result && result.ok) {
+        notifyStatus.className = "status-line ok";
+        notifyStatus.textContent = "已交给发送通道（" + (result.state || "ok") + "）";
+        toast("管理员通知已发送");
+      } else {
+        notifyStatus.className = "status-line bad";
+        notifyStatus.textContent = (result && (result.error || result.detail)) || "发送失败";
+        toast("管理员通知发送失败", true);
+      }
+    },
+  }, "测试管理员通知");
+  const whenInput = el("input", {
+    id: "schedule-when", type: "text", maxlength: "24",
+    placeholder: "20:30 或 2026-12-02 20:30", autocomplete: "off",
+  });
+  const targetsInput = el("input", {
+    id: "schedule-targets", type: "text",
+    placeholder: "wxid_xxx 或 123456@chatroom，多个用逗号分隔", autocomplete: "off",
+  });
+  const textInput = el("textarea", {
+    id: "schedule-text", rows: 2, maxlength: "2000",
+    placeholder: "到点要发给对方的内容",
+  });
+  const submit = el("button", { class: "primary", onclick: async () => {
+    const targets = targetsInput.value.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean);
+    const when = whenInput.value.trim();
+    const text = textInput.value.trim();
+    if (!when) { toast("填提醒时间，例如 20:30", true); whenInput.focus(); return; }
+    if (!targets.length) { toast("至少填一个目标", true); targetsInput.focus(); return; }
+    if (!text) { toast("填提醒内容", true); textInput.focus(); return; }
+    submit.disabled = true;
+    status.className = "status-line";
+    status.textContent = "添加中…";
+    const result = await api("/api/schedule", {
+      method: "POST",
+      body: JSON.stringify({ action: "add", targets, text, when }),
+    });
+    submit.disabled = false;
+    if (!result || !result.ok) {
+      status.className = "status-line bad";
+      status.textContent = (result && result.error) || "添加失败";
+      toast((result && result.error) || "添加失败", true);
+      return;
+    }
+    targetsInput.value = "";
+    textInput.value = "";
+    scheduleDraft = null;
+    status.className = "status-line ok";
+    status.textContent = "已添加，到点由 bot 发送";
+    toast("提醒已添加");
+    renderScheduleList(result);
+  } }, "添加提醒");
+
+  if (scheduleDraft) {
+    whenInput.value = scheduleDraft.when || "";
+    targetsInput.value = scheduleDraft.targets || "";
+    textInput.value = scheduleDraft.text || "";
+    status.className = "status-line warn";
+    status.textContent = "有未提交的提醒";
+  } else if (!whenInput.value) {
+    whenInput.value = "";
+  }
+  for (const node of [whenInput, targetsInput, textInput]) {
+    node.addEventListener("input", rememberScheduleDraft);
+  }
+
+  form.replaceChildren(
+    botNote,
+    el("div", { class: "row2" },
+      el("div", { class: "field" },
+        el("label", { for: "schedule-when", text: "时间" }), whenInput,
+        el("div", { class: "help", text: "只写 20:30 = 下一个该时刻，已过就顺延到明天。" })),
+      el("div", { class: "field" },
+        el("label", { for: "schedule-targets", text: "目标" }), targetsInput,
+        el("div", { class: "help", text: "群填 xxx@chatroom，私聊填 wxid_xxx；一次最多 5 个。" })),
+    ),
+    el("div", { class: "field" },
+      el("label", { for: "schedule-text", text: "内容" }), textInput,
+      el("div", { class: "help", text: "一次性提醒；发送由 bot 后台执行，面板只管理队列。" })),
+    el("div", { class: "actions" }, submit, status),
+  );
+  form.append(el("div", { class: "actions" }, notify, notifyStatus));
+  body.replaceChildren(form, el("div", { class: "schedule-list", style: "display:grid;gap:10px" }));
+  scheduleBuilt = true;
+}
+
+function renderScheduleList(data) {
+  const box = $("schedule");
+  const label = $("schedule-count");
+  if (!box) return;
+  const items = (data && data.items) || [];
+  const pending = (data && data.pending) || 0;
+  label.className = "status-line" + (pending ? " warn" : "");
+  label.textContent = items.length ? `${pending} 条待发送` : "空";
+  const oldList = box.querySelector(".schedule-list");
+  const list = el("div", { class: "schedule-list", style: "display:grid;gap:10px" });
+  if (!items.length) {
+    list.append(el("div", {
+      class: "empty",
+      text: "还没有提醒。填上面的时间、目标和内容后添加；到点时 bot 才会发。",
+    }));
+  }
+  for (const item of items) {
+    const status = SCHEDULE_STATUS[item.status] || item.status || "";
+    const row = el("div", { class: "mem-item schedule-row" });
+    const head = el("div", { class: "item-head" },
+      el("span", { class: "mono", text: formatDue(item) }),
+      el("span", { class: "status-line" + (item.status === "sent" ? " ok" : ""), text: status }),
+    );
+    if (item.status === "pending" || item.status === "claimed") {
+      head.append(el("button", {
+        class: "danger",
+        onclick: async () => {
+          if (!confirm("取消这条提醒？已取消的提醒不会再发。")) return;
+          const result = await api("/api/schedule", {
+            method: "POST", body: JSON.stringify({ action: "cancel", id: item.id }),
+          });
+          if (result && result.ok) {
+            renderScheduleList(result);
+            toast("提醒已取消");
+          } else {
+            toast((result && result.error) || "取消失败", true);
+          }
+        },
+      }, "取消"));
+    }
+    row.append(head);
+    row.append(el("div", { class: "meta", text: "→ " + ((item.targets || []).join("、") || "（无目标）") }));
+    row.append(el("div", { class: "text", text: item.text || "" }));
+    if (item.error) {
+      row.append(el("div", { class: "status-line bad", text: "错误：" + item.error }));
+    }
+    const delivered = Object.entries(item.delivered || {})
+      .map(([target, info]) => `${target}：${info.state || ""}${info.error ? "（" + info.error + "）" : ""}`)
+      .join(" · ");
+    if (delivered) row.append(el("div", { class: "meta", text: "送达：" + delivered }));
+    list.append(row);
+  }
+  if (data && data.limited) {
+    list.append(el("div", { class: "status-line warn", text: "只显示最近/最前 100 条提醒。" }));
+  }
+  if (oldList) oldList.replaceWith(list);
+  else box.append(list);
+}
+
+function updateScheduleBotNote() {
+  const note = $("schedule-bot-note");
+  if (!note) return;
+  const running = Boolean(state && ((state.probe.components.bot || {}).running));
+  note.className = "status-line" + (running ? " ok" : " warn");
+  note.textContent = running
+    ? "bot 正在运行，到点后由后台线程发送。"
+    : "bot 未运行：可以先把提醒加进队列，但不会到点发送；启动 bot 后才会触发。";
+}
+
+function renderSchedule(data) {
+  const box = $("schedule");
+  if (!box) return;
+  if (!scheduleBuilt) {
+    buildScheduleForm();
+  }
+  updateScheduleBotNote();
+  renderScheduleList(data || { items: [], pending: 0 });
+}
+
+function renderMedia(media) {
+  const box = $("media");
+  const label = $("media-count");
+  if (!box) return;
+  box.replaceChildren();
+  if (!media) {
+    label.textContent = "读取失败";
+    box.append(el("div", { class: "status-line bad", text: "无法读取控制媒体目录。" }));
+    return;
+  }
+  label.className = "status-line" + (media.count ? " ok" : "");
+  label.textContent = media.count ? `${media.count} 个文件 · ${formatBytes(media.bytes)}` : "空";
+  const dir = el("div", { class: "media-dir mono" }, media.dir || "");
+  const copy = el("button", {
+    onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(media.dir || "");
+        toast("目录已复制");
+      } catch {
+        toast("复制失败，请手动选择目录", true);
+      }
+    },
+  }, "复制目录");
+  box.append(el("div", { class: "item-head" }, dir, el("span", { class: "spacer" }), copy));
+  box.append(el("div", {
+    class: "notice",
+    text: "把图片/文件放进这个目录，控制端只能发送目录内的相对路径，不接受绝对路径或目录外文件。"
+      + ` 图片上限 ${media.max_image_mb} MB，文件上限 ${media.max_file_mb} MB。这里只列第一层，不上传、不删除。`,
+  }));
+  if (media.error) {
+    box.append(el("div", { class: "status-line bad", text: "目录读取失败：" + media.error }));
+  }
+  if (!media.files.length) {
+    box.append(el("div", { class: "empty", text: "目录里还没有文件。放入后点右上角「刷新」。" }));
+    return;
+  }
+  const list = el("div");
+  for (const file of media.files) {
+    list.append(el("div", { class: "media-row" },
+      el("span", { class: "fname", title: file.name, text: file.name }),
+      el("span", { class: "fsize", text: formatBytes(file.bytes) })
+    ));
+  }
+  box.append(list);
+  if (media.limited) {
+    box.append(el("div", { class: "status-line warn", text: "文件过多，只显示前 200 个。" }));
+  }
+}
+
+async function loadSchedule() {
+  const data = await api("/api/schedule");
+  if (data && data.ok) renderSchedule(data);
+}
+
+async function loadMedia() {
+  const data = await api("/api/media");
+  renderMedia(data);
+}
+
+const TASK_STATES = {
+  queued: "排队中",
+  starting: "正在派发",
+  running: "运行中",
+  waiting_input: "等待输入",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  timed_out: "超时",
+  unknown: "结果待确认",
+  not_started: "未启动",
+};
+
+let taskDraft = { title: "", instructions: "" };
+let taskBuilt = false;
+let openTaskId = "";
+let taskItems = [];
+let taskSummary = null;
+
+function taskTime(ts) {
+  const value = Number(ts);
+  if (!value) return "";
+  const date = new Date(value);
+  if (isNaN(date.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function rememberTaskDraft() {
+  const title = $("task-title");
+  const instructions = $("task-instructions");
+  if (!title || !instructions) return;
+  taskDraft = { title: title.value, instructions: instructions.value };
+}
+
+function syncTaskDraft() {
+  const title = $("task-title");
+  const instructions = $("task-instructions");
+  if (!title || !instructions) return;
+  taskDraft = { title: title.value, instructions: instructions.value };
+}
+
+function buildTaskForm() {
+  const body = $("tasks");
+  const form = el("div", { class: "task-form" });
+  const title = el("input", {
+    id: "task-title", type: "text", maxlength: "80",
+    placeholder: "例如：整理本周群聊里的待办", autocomplete: "off",
+  });
+  const instructions = el("textarea", {
+    id: "task-instructions", rows: 5, maxlength: "24000",
+    placeholder: "写清目标、范围、产出位置和不要做的事。任务会交给 DSH 的后台会话执行。",
+  });
+  const status = el("span", { class: "status-line", id: "task-msg" });
+  const submit = el("button", {
+    class: "primary",
+    onclick: async () => {
+      const taskTitle = title.value.trim();
+      const taskInstructions = instructions.value.trim();
+      if (!taskTitle) { toast("先填任务标题", true); title.focus(); return; }
+      if (!taskInstructions) { toast("写一下任务要求", true); instructions.focus(); return; }
+      submit.disabled = true;
+      status.className = "status-line";
+      status.textContent = "加入队列…";
+      const result = await api("/api/tasks", {
+        method: "POST",
+        body: JSON.stringify({ action: "dispatch", title: taskTitle, instructions: taskInstructions }),
+      });
+      submit.disabled = false;
+      if (!result || !result.ok) {
+        status.className = "status-line bad";
+        status.textContent = (result && result.error) || "派发失败";
+        toast((result && result.error) || "派发失败", true);
+        return;
+      }
+      title.value = "";
+      instructions.value = "";
+      taskDraft = { title: "", instructions: "" };
+      status.className = "status-line ok";
+      status.textContent = "已排队，DSH 插件在线时自动执行";
+      toast("任务已加入共享队列");
+      await loadTasks();
+    },
+  }, "派发到 DSH");
+
+  title.value = taskDraft.title;
+  instructions.value = taskDraft.instructions;
+  title.addEventListener("input", rememberTaskDraft);
+  instructions.addEventListener("input", rememberTaskDraft);
+  form.append(
+    el("div", { class: "field" },
+      el("label", { for: "task-title", text: "标题" }), title),
+    el("div", { class: "field" },
+      el("label", { for: "task-instructions", text: "任务要求" }), instructions,
+      el("div", {
+        class: "help",
+        text: "GUI 只入队，不执行。DSH 插件启用后领取任务；产物最多 200 个、单个文本预览最多 64 KiB，这里不展示绝对路径。",
+      })),
+    el("div", { class: "actions" }, submit, status),
+  );
+  body.append(form, el("div", { class: "task-list", style: "display:grid;gap:8px" }));
+  taskBuilt = true;
+}
+
+function taskArtifactLine(task, artifact) {
+  return el("div", { class: "task-artifact" },
+    el("span", { title: artifact.name, style: "word-break:break-all", text: artifact.name }),
+    el("span", { class: "mono", style: "color:var(--muted);white-space:nowrap", text: formatBytes(artifact.bytes) }),
+  );
+}
+
+async function toggleTask(id) {
+  if (openTaskId === id) {
+    openTaskId = "";
+    renderTaskRows();
+    return;
+  }
+  openTaskId = id;
+  const result = await api("/api/tasks?id=" + encodeURIComponent(id));
+  if (!result || !result.ok) {
+    toast((result && result.error) || "读取任务失败", true);
+    openTaskId = "";
+    renderTaskRows();
+    return;
+  }
+  renderTaskRows(result.task);
+}
+
+async function cancelTask(id) {
+  if (!confirm("取消这项任务？正在执行的 DSH 会话也会被中止。")) return;
+  const result = await api("/api/tasks", {
+    method: "POST",
+    body: JSON.stringify({ action: "cancel", id }),
+  });
+  if (result && result.ok) {
+    toast("已请求取消");
+    await loadTasks();
+  } else {
+    toast((result && result.error) || "取消失败", true);
+  }
+}
+
+function renderTaskRows(openTask = null) {
+  const box = $("tasks");
+  if (!box) return;
+  if (!taskBuilt) buildTaskForm();
+  const data = taskSummary;
+  const items = taskItems;
+  const label = $("task-count");
+  label.className = "status-line" + ((data && data.active) ? " warn" : "");
+  label.textContent = data
+    ? ((data.active ? `${data.active} 个进行中` : "空闲") + ` · ${data.total} 条记录`)
+    : "已打开详情";
+  const oldList = box.querySelector(".task-list");
+  const list = el("div", { class: "task-list", style: "display:grid;gap:8px" });
+  if (!items.length && !openTask) {
+    list.append(el("div", { class: "empty", text: "还没有后台任务。派发后会出现在这里。" }));
+  }
+  for (const task of items) {
+    const state = TASK_STATES[task.state] || task.state || "";
+    const row = el("div", { class: "task-row" });
+    row.append(el("div", { class: "item-head" },
+      el("span", { class: "mono", text: "#" + task.id }),
+      el("span", { class: "task-title", text: task.title }),
+      el("span", {
+        class: "status-line" + (task.state === "completed" ? " ok" : task.state === "failed" ? " bad" : ""),
+        text: state,
+      }),
+    ));
+    row.append(el("div", {
+      class: "meta",
+      text: `创建 ${taskTime(task.createdAt)} · 来源 ${task.ownerKind || "未知"}`
+        + (task.finishedAt ? ` · 完成 ${taskTime(task.finishedAt)}` : ""),
+    }));
+    if (task.result) {
+      row.append(el("div", { class: "result", text: task.result }));
+    }
+    if (task.error) {
+      row.append(el("div", { class: "status-line bad", text: "错误：" + task.error }));
+    }
+    const actions = el("div", { class: "actions" });
+    actions.append(el("button", { onclick: () => toggleTask(task.id) }, openTaskId === task.id ? "收起" : "详情"));
+    if (!["completed", "failed", "cancelled", "timed_out", "unknown", "not_started"].includes(task.state)) {
+      actions.append(el("button", { class: "danger", onclick: () => cancelTask(task.id) }, "取消"));
+    }
+    row.append(actions);
+    if (openTask && openTask.id === task.id) {
+      if ((openTask.instructions || "").length) {
+        row.append(el("details", {}, el("summary", { text: "任务要求" }),
+          el("pre", { text: openTask.instructions })));
+      }
+      if ((openTask.logs || []).length) {
+        row.append(el("details", {}, el("summary", { text: `执行日志（${openTask.logs.length}）` }),
+          el("pre", { text: openTask.logs.map((item) => {
+            const seq = item.seq !== undefined ? `#${item.seq} ` : "";
+            return seq + (item.type || "") + (item.tool ? ` ${item.tool}` : "")
+              + (item.output ? `\n${item.output}` : "") + (item.error ? " [error]" : "");
+          }).join("\n\n") })));
+      }
+      if ((openTask.artifacts || []).length) {
+        const files = el("div", { style: "margin-top:4px" },
+          el("div", { class: "meta", text: `产物（${openTask.artifacts.length}）` }),
+          ...openTask.artifacts.map((artifact) => taskArtifactLine(openTask, artifact)));
+        row.append(files);
+      }
+    }
+    list.append(row);
+  }
+  if (openTask && !items.some((item) => item.id === openTask.id)) {
+    const row = el("div", { class: "task-row" });
+    row.append(el("div", { class: "item-head" },
+      el("span", { class: "mono", text: "#" + openTask.id }),
+      el("span", { class: "task-title", text: openTask.title })),
+      el("div", { class: "status-line", text: TASK_STATES[openTask.state] || openTask.state }));
+    list.append(row);
+  }
+  if (oldList) oldList.replaceWith(list);
+  else box.append(list);
+}
+
+function renderTasks(data, openTask = null) {
+  taskSummary = data;
+  taskItems = (data && data.items) || [];
+  renderTaskRows(openTask);
+}
+
+async function loadTasks() {
+  const data = await api("/api/tasks");
+  if (data && data.ok) {
+    syncTaskDraft();
+    taskSummary = data;
+    taskItems = data.items || [];
+    if (openTaskId) {
+      const result = await api("/api/tasks?id=" + encodeURIComponent(openTaskId));
+      renderTaskRows(result && result.ok ? result.task : null);
+    } else {
+      renderTaskRows();
+    }
+  } else {
+    taskSummary = null;
+    taskItems = [];
+    renderTaskRows();
+  }
+}
+
 function renderMemory(memory) {
   $("mem-count").textContent = memory.count ? `${memory.count} 条` : "空";
   const box = $("memory");
@@ -1275,6 +1872,9 @@ async function refresh({ keepForms = true } = {}) {
   if (data.names) renderNames(data.names);
   renderPrompts(data.prompts);
   renderStickers(data.stickers);
+  await loadSchedule();
+  await loadMedia();
+  await loadTasks();
   await loadChats();
   await loadLog();
 }

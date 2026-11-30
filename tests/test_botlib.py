@@ -28,7 +28,9 @@ from botlib import messages as messages_mod
 from botlib import names as names_mod
 from botlib import prompts as prompts_mod
 from botlib import recall as recall_mod
+from botlib import schedule as schedule_mod
 from botlib import speech as speech_mod
+from botlib import transcript as transcript_mod
 from botlib import vision as vision_mod
 from botlib import websearch as websearch_mod
 from botlib import wxcdn
@@ -39,7 +41,7 @@ from botlib.recent import RecentLog
 from botlib.session import SessionStore, Window, summarize_window
 from botlib import stickers
 from botlib.stickers import StickerBook, key_for, parse_emoji_xml
-from botlib.transport import EchoLedger, SendOutcome, _interpret
+from botlib.transport import EchoLedger, OneBotTransport, SendOutcome, _interpret
 
 
 class FakeClock:
@@ -101,17 +103,29 @@ class ControlSendTests(unittest.TestCase):
     class _Transport:
         def __init__(self):
             self.calls = []
+            self.media_calls = []
+            self.face_calls = []
             self.outcome = type("Outcome", (), {
                 "ok": True,
                 "as_dict": lambda self: {"ok": True, "state": "ok", "detail": "", "assumed": False},
             })()
 
-        def send(self, target, text, confirm_seconds=0.0):
-            self.calls.append((target, text, confirm_seconds))
+        def send(self, target, text, at_wxid="", at_list=None, confirm_seconds=0.0):
+            self.calls.append((target, text, at_list or [], confirm_seconds))
             return self.outcome
 
-    def _cfg(self, token=None):
-        cfg = config.normalize({"control_token": self.TOKEN if token is None else token})
+        def send_media(self, target, **kwargs):
+            self.media_calls.append((target, kwargs))
+            return self.outcome
+
+        def send_face(self, target, md5, confirm_seconds=0.0):
+            self.face_calls.append((target, md5, confirm_seconds))
+            return self.outcome
+
+    def _cfg(self, token=None, **extra):
+        payload = {"control_token": self.TOKEN if token is None else token}
+        payload.update(extra)
+        cfg = config.normalize(payload)
         cfg["echo_confirm_seconds"] = 5.0
         return cfg
 
@@ -151,7 +165,285 @@ class ControlSendTests(unittest.TestCase):
     def test_success_uses_transport_once(self):
         result, transport = self._send({"target": "123@chatroom", "text": "收到"})
         self.assertEqual(result["state"], "ok")
-        self.assertEqual(transport.calls, [("123@chatroom", "收到", 5.0)])
+        self.assertEqual(transport.calls, [("123@chatroom", "收到", [], 5.0)])
+
+    def test_bubbles_are_sent_one_at_a_time_in_order(self):
+        result, transport = self._send({
+            "target": "123@chatroom", "bubbles": ["第一条", "第二条"], "at": ["wxid_friend"],
+        })
+        self.assertEqual(result["state"], "sent")
+        self.assertEqual(
+            transport.calls,
+            [("123@chatroom", "第一条", ["wxid_friend"], 5.0),
+             ("123@chatroom", "第二条", [], 5.0)],
+        )
+
+    def test_at_is_group_only_and_limited(self):
+        for payload in (
+            {"target": "wxid_a", "text": "hi", "at": ["wxid_b"]},
+            {"target": "1@chatroom", "text": "hi",
+             "at": ["wxid_%d" % i for i in range(6)]},
+        ):
+            with self.assertRaises(control_mod.ControlError):
+                self._send(payload)
+
+    def test_text_and_media_cannot_share_one_message(self):
+        with self.assertRaises(control_mod.ControlError):
+            self._send({"target": "wxid_a", "text": "hi", "image": "a.png"})
+
+    def test_native_sticker_is_exclusive_and_has_no_at(self):
+        for payload in (
+            {"target": "wxid_a", "text": "hi", "native_sticker": "md5:" + "a" * 32},
+            {"target": "1@chatroom", "native_sticker": "md5:" + "a" * 32,
+             "at": ["wxid_b"]},
+        ):
+            with self.assertRaises(control_mod.ControlError):
+                self._send(payload)
+
+    def test_bubble_count_is_bounded(self):
+        with self.assertRaises(control_mod.ControlError):
+            self._send({"target": "wxid_a",
+                        "bubbles": ["a", "b", "c", "d", "e", "f"]})
+
+    def test_media_path_must_stay_inside_control_dir(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
+            cfg = self._cfg(state_dir=state, control_media_dir=root)
+            outside = os.path.join(tempfile.mkdtemp(), "secret.png")
+            with open(outside, "wb") as handle:
+                handle.write(b"\x89PNG\r\n\x1a\n")
+            for payload in (
+                {"target": "wxid_a", "image": outside},
+                {"target": "wxid_a", "image": "../escape.png"},
+            ):
+                with self.assertRaises(control_mod.ControlError):
+                    self._send(payload, cfg=cfg)
+            inside = os.path.join(root, "ok.png")
+            with open(inside, "wb") as handle:
+                handle.write(b"\x89PNG\r\n\x1a\n")
+            result, transport = self._send(
+                {"target": "wxid_a", "image": "ok.png"}, cfg=cfg
+            )
+            self.assertEqual(result["kind"], "image")
+            self.assertEqual(len(transport.media_calls), 1)
+            self.assertTrue(transport.media_calls[0][1]["image_base64"])
+
+    def test_file_extension_and_size_are_bounded(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
+            cfg = self._cfg(
+                state_dir=state, control_media_dir=root, control_max_file_mb=1
+            )
+            with open(os.path.join(root, "bad.exe"), "wb") as handle:
+                handle.write(b"x")
+            with self.assertRaises(control_mod.ControlError):
+                self._send({"target": "wxid_a", "file": "bad.exe"}, cfg=cfg)
+            with open(os.path.join(root, "big.pdf"), "wb") as handle:
+                handle.write(b"x" * (1024 * 1024 + 1))
+            with self.assertRaises(control_mod.ControlError):
+                self._send({"target": "wxid_a", "file": "big.pdf"}, cfg=cfg)
+
+    def test_native_sticker_requires_learned_md5_and_local_original(self):
+        with tempfile.TemporaryDirectory() as state:
+            cfg = self._cfg(state_dir=state)
+            book = StickerBook(os.path.join(state, "sticker_book.json"))
+            image = os.path.join(state, "sticker.gif")
+            with open(image, "wb") as handle:
+                handle.write(b"GIF89a")
+            book.put("md5:" + "a" * 32, description="奶龙气球", name="奶龙", path=image)
+            result, transport = self._send(
+                {"target": "1@chatroom", "native_sticker": "奶龙"}, cfg=cfg
+            )
+            self.assertEqual(result["kind"], "native_sticker")
+            self.assertEqual(result["md5"], "a" * 32)
+            self.assertEqual(result["name"], "奶龙")
+            self.assertEqual(transport.face_calls, [("1@chatroom", "a" * 32, 0)])
+            self.assertEqual(transport.media_calls, [])
+
+            book.put("sha:" + "b" * 40, description="没有原生 md5", name="旧表情", path=image)
+            with self.assertRaises(control_mod.ControlError):
+                self._send({"target": "wxid_a", "native_sticker": "旧表情"}, cfg=cfg)
+
+            os.unlink(image)
+            with self.assertRaises(control_mod.ControlError):
+                self._send({"target": "wxid_a", "native_sticker": "奶龙"}, cfg=cfg)
+
+    def test_native_sticker_not_ready_is_a_clear_failure(self):
+        with tempfile.TemporaryDirectory() as state:
+            cfg = self._cfg(state_dir=state)
+            book = StickerBook(os.path.join(state, "sticker_book.json"))
+            image = os.path.join(state, "sticker.gif")
+            with open(image, "wb") as handle:
+                handle.write(b"GIF89a")
+            book.put("md5:" + "c" * 32, description="测试", name="测试", path=image)
+
+            class NotReady:
+                @staticmethod
+                def as_dict():
+                    return {
+                        "ok": False,
+                        "state": "not-ready",
+                        "detail": "sendemoji seed missing",
+                        "assumed": False,
+                    }
+
+            transport = self._Transport()
+            transport.send_face = lambda *args, **kwargs: NotReady()
+            headers = {"Authorization": "Bearer " + self.TOKEN}
+            raw = json.dumps({
+                "target": "wxid_a",
+                "native_sticker": "md5:" + "c" * 32,
+            }).encode()
+            with self.assertRaises(control_mod.ControlError) as caught:
+                control_mod.send(cfg, headers, raw, transport)
+            self.assertEqual(caught.exception.status, 409)
+            self.assertIn("seed", str(caught.exception))
+
+
+class ControlReadTests(unittest.TestCase):
+    TOKEN = "c" * 24
+
+    def setUp(self):
+        self.state = tempfile.mkdtemp()
+        self.cfg = config.normalize(
+            {"control_token": self.TOKEN, "state_dir": self.state}
+        )
+
+    def _post(self, handler, payload, token=None):
+        headers = {"Authorization": "Bearer " + (self.TOKEN if token is None else token)}
+        return handler(self.cfg, headers, json.dumps(payload).encode())
+
+    def test_read_requires_token(self):
+        with self.assertRaises(control_mod.ControlError):
+            control_mod.read_conversations(
+                self.cfg, {"Authorization": "Bearer wrong"}, b'{"chat":"x"}'
+            )
+
+    def test_reads_only_the_requested_chat(self):
+        transcript_mod.append(
+            self.state, "group:1@chatroom",
+            {"role": "user", "sender": "张三", "text": "在吗", "source": "live"},
+        )
+        result = self._post(
+            control_mod.read_conversations, {"chat": "group:1@chatroom"}
+        )
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["items"][0]["text"], "在吗")
+        other = self._post(
+            control_mod.read_conversations, {"chat": "user:wxid_other"}
+        )
+        self.assertEqual(other["count"], 0)
+
+    def test_memory_can_be_filtered(self):
+        store = MemoryStore(os.path.join(self.state, "MEMORY.md"))
+        store.append("聊过 API 网关", when=1000)
+        store.append("聊过晚饭", when=2000)
+        result = self._post(control_mod.memory, {"query": "API"})
+        self.assertEqual(result["count"], 1)
+        self.assertIn("API", result["entries"][0]["body"])
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.clock = FakeClock(1000.0)
+        self.book = schedule_mod.ScheduleBook(
+            os.path.join(self.dir, "schedules.json"), clock=self.clock
+        )
+
+    def _future(self, seconds=86400):
+        return time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(self.clock.now + seconds)
+        )
+
+    def test_hhmm_rolls_to_tomorrow_when_passed(self):
+        epoch, label = schedule_mod.parse_when("12:00", now=1000.0)
+        self.assertGreater(epoch, 1000.0)
+        self.assertTrue(label)
+
+    def test_horizon_is_bounded_against_the_clock(self):
+        when = time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(self.clock.now + 400 * 86400)
+        )
+        with self.assertRaises(schedule_mod.ScheduleError):
+            self.book.add(["wxid_a"], "提醒", when)
+
+    def test_invalid_time_and_target_are_rejected(self):
+        for when, target in (("not-a-time", "wxid_a"), ("20:00", "someone")):
+            with self.assertRaises(schedule_mod.ScheduleError):
+                self.book.add([target], "提醒", when)
+
+    @unittest.skipIf(os.name == "nt", "POSIX mode bits are not enforced on Windows")
+    def test_schedule_file_is_private(self):
+        self.book.add(["wxid_a"], "提醒", self._future())
+        self.assertEqual(os.stat(self.book.path).st_mode & 0o777, 0o600)
+
+    def test_claim_is_exclusive_and_survives_restart(self):
+        item = self.book.add(["wxid_a"], "提醒", self._future())
+        self.assertTrue(self.book.claim(item["id"]))
+        restarted = schedule_mod.ScheduleBook(self.book.path, clock=self.clock)
+        self.assertEqual(restarted.due(), [])
+        self.assertIsNone(restarted.claim(item["id"]))
+
+    def test_sent_items_are_not_due_again(self):
+        item = self.book.add(["wxid_a"], "提醒", self._future())
+        self.assertTrue(self.book.claim(item["id"]))
+        self.book.finish(item["id"])
+        self.clock.advance(10 * 86400 * 365)
+        self.assertEqual(self.book.due(), [])
+
+    def test_not_ready_can_retry_without_duplicate(self):
+        item = self.book.add(["wxid_a"], "提醒", self._future(60))
+        self.book.claim(item["id"])
+        self.book.retry(item["id"], delay=60)
+        self.clock.advance(61)
+        self.assertEqual([row["id"] for row in self.book.due()], [item["id"]])
+
+    def test_retry_skips_targets_already_delivered(self):
+        item = self.book.add(["wxid_a", "wxid_b", "wxid_c"], "提醒", self._future(60))
+        self.book.claim(item["id"])
+        self.book.mark(item["id"], "ok", target="wxid_a")
+        self.book.mark(item["id"], "accepted-timeout", target="wxid_b")
+        self.book.mark(item["id"], "not-ready", target="wxid_c")
+        self.assertEqual(self.book.unfinished_targets(item["id"]), ["wxid_c"])
+        self.book.retry(item["id"], delay=60)
+        self.clock.advance(61)
+        self.assertEqual([row["id"] for row in self.book.due()], [item["id"]])
+
+    def test_permanent_failures_are_not_retried(self):
+        item = self.book.add(["wxid_a", "wxid_b"], "提醒", self._future(60))
+        self.book.claim(item["id"])
+        self.book.mark(item["id"], "ok", target="wxid_a")
+        self.book.mark(item["id"], "bad-request", target="wxid_b")
+        self.assertEqual(self.book.unfinished_targets(item["id"]), [])
+        finished = self.book.finish(item["id"], error="wxid_b: bad-request")
+        self.assertEqual(finished["status"], "partial")
+
+    def test_all_success_targets_finish_as_sent(self):
+        item = self.book.add(["wxid_a", "wxid_b"], "提醒", self._future(60))
+        self.book.claim(item["id"])
+        self.book.mark(item["id"], "ok", target="wxid_a")
+        self.book.mark(item["id"], "confirmed", target="wxid_b")
+        self.assertEqual(self.book.completed_targets(item["id"]), 2)
+        finished = self.book.finish(item["id"])
+        self.assertEqual(finished["status"], "sent")
+
+
+class TransportMediaTests(unittest.TestCase):
+    class _Sender(OneBotTransport):
+        def __init__(self):
+            super().__init__("http://127.0.0.1:1", "t")
+            self.posts = []
+
+        def _post(self, path, payload):
+            self.posts.append((path, payload))
+            return SendOutcome(True, "ok", "", False)
+
+    def test_media_uses_base64_segment_and_group_path(self):
+        sender = self._Sender()
+        sender.send_media("1@chatroom", image_base64="YWJj", at_list=["wxid_a"])
+        path, payload = sender.posts[0]
+        self.assertEqual(path, "/send_group_msg")
+        self.assertEqual(payload["message"][0]["type"], "at")
+        self.assertEqual(payload["message"][-1]["data"]["file"], "YWJj")
 
 
 class DedupeTests(unittest.TestCase):
@@ -595,6 +887,29 @@ class EmptyReplyTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_send_face_uses_the_native_emoji_text_trigger(self):
+        transport = OneBotTransport("http://127.0.0.1:58080", "t")
+        calls = []
+
+        def fake_post(path, payload):
+            calls.append((path, payload))
+            return SendOutcome(True, "ok", "")
+
+        transport._post = fake_post
+        outcome = transport.send_face("1@chatroom", "a" * 32)
+        self.assertTrue(outcome.ok)
+        self.assertEqual(calls, [(
+            "/send_group_msg",
+            {"group_id": "1@chatroom",
+             "message": [{"type": "text", "data": {"text": "#emoji:" + "a" * 32}}]},
+        )])
+
+    def test_send_face_rejects_non_md5_input(self):
+        transport = OneBotTransport("http://127.0.0.1:58080", "t")
+        for value in ("", "abc", "z" * 32, "a" * 31, "md5:" + "a" * 32):
+            with self.assertRaises(ValueError):
+                transport.send_face("wxid_a", value)
+
     def test_status_ok_is_success(self):
         self.assertTrue(_interpret('{"status":"ok"}').ok)
 

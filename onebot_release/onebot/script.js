@@ -4586,7 +4586,8 @@ function r3SendEmojiMessage(taskId, receiver, md5) {
             });
         }
         if (cfg.slot13Capture) setImmediate(function () { try { r3StartSlot13Capture(true); } catch (e) { } });
-        return "1";
+        // slot13 非 0 表示任务没有真正排上队；不能返回 "1" 让 Go 侧空等 15 秒。
+        return ret === 0 ? "1" : "fail";
     } catch (e) {
         console.error("[!] R3 emoji 发送失败: " + e.message + "\n" + (e.stack || ""));
         return "fail";

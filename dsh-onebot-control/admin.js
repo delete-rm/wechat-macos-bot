@@ -19,10 +19,15 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
 const MAX_BODY_BYTES = 8 * 1024
+const MAX_SCHEDULE_BODY_BYTES = 16 * 1024
 const LOGIN_TIMEOUT_MS = 8 * 60_000
 const QR_WAIT_MS = 45_000
 /** One login at a time: a second QR would invalidate the one already scanned. */
 let login = null
+
+// Exported for the contract tests. Keeping the rules in one place matters:
+// every new /plugins/onebot route must go through the same host/origin check.
+export { loopbackHost, localRequest, sameOriginRequest, cardRequest }
 
 function send(res, status, body) {
   const text = JSON.stringify(body)
@@ -33,18 +38,31 @@ function send(res, status, body) {
   res.end(text)
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   const chunks = []
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > MAX_BODY_BYTES) throw new Error(`body larger than ${MAX_BODY_BYTES} bytes`)
+    if (size > maxBytes) {
+      const error = new Error(`body larger than ${maxBytes} bytes`)
+      error.status = 413
+      throw error
+    }
     chunks.push(chunk)
   }
   if (size === 0) return {}
-  const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
+  let parsed
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
+  } catch {
+    const error = new Error('body is not valid JSON')
+    error.status = 400
+    throw error
+  }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('body must be a JSON object')
+    const error = new Error('body must be a JSON object')
+    error.status = 400
+    throw error
   }
   return parsed
 }
@@ -53,22 +71,62 @@ function loopbackHost(host) {
   if (host === undefined) return false
   try {
     const { hostname } = new URL(`http://${host}`)
-    return hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+    // Do not treat the whole 127.0.0.0/8 block as localhost. A malicious DNS
+    // name can resolve to 127.0.0.2 and still reach this server; only the
+    // canonical loopback names are accepted so DNS rebinding cannot borrow
+    // "it's a 127 address" as authorization.
+    return hostname === 'localhost' || hostname === '[::1]' || hostname === '127.0.0.1'
   } catch {
     return false
   }
 }
 
-function localRequest(req) {
-  return loopbackHost(req.headers.host) && req.headers['sec-fetch-site'] !== 'cross-site'
+function localRequest(req, { allowMissingSite = false } = {}) {
+  if (!loopbackHost(req.headers.host)) return false
+  const site = req.headers['sec-fetch-site']
+  if (site === 'same-origin' || site === 'none') return true
+  // A browser always sends Sec-Fetch-Site on fetch. Missing means a native
+  // client (curl, tests); only the routes that must support that opt in.
+  return allowMissingSite && site === undefined
+}
+
+function sameOriginRequest(req) {
+  const host = req.headers.host
+  if (!loopbackHost(host)) return false
+  const site = req.headers['sec-fetch-site']
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return false
+  const origin = req.headers.origin
+  if (typeof origin !== 'string' || !origin) {
+    // Non-browser clients have no Origin; a browser same-origin fetch does.
+    // Read routes still require the Sec-Fetch-Site signal above, so a page
+    // cannot use a missing Origin as a cross-site bypass.
+    return site === 'same-origin' || site === 'none'
+  }
+  try {
+    const parsed = new URL(origin)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && parsed.host === host
+      && loopbackHost(parsed.host)
+  } catch {
+    return false
+  }
 }
 
 function cardRequest(req) {
-  if (!localRequest(req)) return false
+  if (!localRequest(req, { allowMissingSite: true })) return false
   const type = String(req.headers['content-type'] || '')
   const origin = req.headers.origin
   const host = req.headers.host
-  const sameSite = origin === undefined || origin === `http://${host}` || origin === `https://${host}`
+  if (typeof origin !== 'string' || !origin) return false
+  let parsed
+  try {
+    parsed = new URL(origin)
+  } catch {
+    return false
+  }
+  const sameSite = (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+    && parsed.host === host
+    && loopbackHost(parsed.host)
   return type.startsWith('application/json') && sameSite
 }
 
@@ -269,14 +327,15 @@ export function registerAdminRoutes(ctx, deps) {
         kind: 'exact',
         path,
         async handler(req, res) {
-          if (!localRequest(req)) {
+          if (!sameOriginRequest(req)) {
             send(res, 403, { ok: false, message: '只接受运行 DSH 这台电脑上的页面请求' })
             return
           }
           try {
             await handler(req, res)
           } catch (error) {
-            send(res, 500, { ok: false, message: String(error?.message ?? error).slice(0, 300) })
+            const status = Number.isInteger(error?.status) ? error.status : 500
+            send(res, status, { ok: false, message: String(error?.message ?? error).slice(0, 300) })
           }
         },
       }), `dsh-onebot-control: ${path}`)
@@ -338,4 +397,197 @@ export function registerAdminRoutes(ctx, deps) {
     if (!cardRequest(req)) return send(res, 403, { ok: false, message: '只接受设置卡片发来的请求' })
     send(res, 200, await deps.stop())
   })
+
+  /**
+   * Reminder routes. Reads use the same plugin-side bearer token as the tools;
+   * writes additionally require a JSON same-origin loopback card request.
+   */
+  register('/plugins/onebot/schedules', async (req, res) => {
+    const method = req.method || 'GET'
+    if (method === 'GET') {
+      try {
+        const url = new URL(req.url || '/', 'http://127.0.0.1')
+        const all = url.searchParams.get('all') === '1'
+        const result = await deps.controlRequest('/control/schedule', { action: 'list', ...(all ? { all: true } : {}) })
+        send(res, 200, { ok: true, items: Array.isArray(result.data.items) ? result.data.items : [] })
+      } catch (error) {
+        sendControlFailure(res, error, '提醒列表暂时不可用')
+      }
+      return
+    }
+    if (method !== 'POST') return send(res, 405, { ok: false, message: 'use GET or POST' })
+    if (!cardRequest(req)) return send(res, 403, { ok: false, message: '只接受设置卡片发来的请求' })
+    const body = await readJsonBody(req, MAX_SCHEDULE_BODY_BYTES)
+    const action = String(body.action || '').trim().toLowerCase()
+    if (action !== 'add' && action !== 'cancel') {
+      return send(res, 400, { ok: false, message: 'action 只能是 add 或 cancel' })
+    }
+    let payload
+    try {
+      payload = schedulePayload(body, action)
+    } catch (error) {
+      return send(res, 400, { ok: false, message: error.message })
+    }
+    try {
+      const result = await deps.controlRequest('/control/schedule', payload)
+      send(res, 200, result.data)
+    } catch (error) {
+      if (action === 'cancel' && String(error?.message || '').includes('没有找到可取消的提醒')) {
+        return send(res, 404, { ok: false, message: '没有找到可取消的提醒' })
+      }
+      sendControlFailure(res, error, action === 'add' ? '提醒添加失败' : '提醒取消失败')
+    }
+  })
+
+  /** Expose only the configured media directory and limits, never the token. */
+  register('/plugins/onebot/media', async (req, res) => {
+    if ((req.method || 'GET') !== 'GET') return send(res, 405, { ok: false, message: 'use GET' })
+    try {
+      const status = await deps.status()
+      if (!status.ok) {
+        return send(res, 503, {
+          ok: false,
+          message: status.error || 'bot 状态不可用，无法读取控制媒体目录',
+        })
+      }
+      const media = (status.health && status.health.control_media) || null
+      if (!media || typeof media !== 'object') {
+        return send(res, 502, {
+          ok: false,
+          message: 'bot 没有返回 control_media；请更新 bot.py 或检查配置',
+        })
+      }
+      send(res, 200, {
+        ok: true,
+        control_media: {
+          dir: typeof media.dir === 'string' ? media.dir : '',
+          max_image_mb: Number(media.max_image_mb) || 0,
+          max_file_mb: Number(media.max_file_mb) || 0,
+        },
+      })
+    } catch (error) {
+      send(res, 502, {
+        ok: false,
+        message: `控制媒体目录读取失败：${String(error?.message ?? error).slice(0, 240)}`,
+      })
+    }
+  })
+
+  register('/plugins/onebot/memory', async (req, res) => {
+    const method = req.method || 'GET'
+    if (method !== 'GET') return send(res, 405, { ok: false, message: 'use GET' })
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    const query = String(url.searchParams.get('query') || '').trim()
+    if (query.length > 200) return send(res, 400, { ok: false, message: 'query 超过 200 字上限' })
+    const rawLimit = url.searchParams.get('limit')
+    const limit = rawLimit === null || rawLimit === '' ? 8 : Number(rawLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+      return send(res, 400, { ok: false, message: 'limit 必须是 1-20 的整数' })
+    }
+    const payload = { limit }
+    if (query) payload.query = query
+    try {
+      const result = await deps.controlRequest('/control/memory', payload)
+      send(res, 200, {
+        ok: true,
+        digest: typeof result.data.digest === 'string' ? result.data.digest : '',
+        entries: Array.isArray(result.data.entries) ? result.data.entries : [],
+        count: Number(result.data.count) || 0,
+        query,
+      })
+    } catch (error) {
+      sendControlFailure(res, error, '记忆查询失败')
+    }
+  })
+
+  /**
+   * Shared background-task panel used by the DSH card and the local GUI.
+   * Reads are loopback-only; writes additionally require a same-origin JSON
+   * card request. The executor is the plugin, never this HTTP route.
+   */
+  register('/plugins/onebot/tasks', async (req, res) => {
+    if (!deps.tasks) return send(res, 503, { ok: false, message: '任务服务未启用' })
+    const method = req.method || 'GET'
+    if (method === 'GET') {
+      const url = new URL(req.url || '/', 'http://127.0.0.1')
+      const id = String(url.searchParams.get('id') || '').trim()
+      try {
+        if (id) {
+          return send(res, 200, { ok: true, task: await deps.tasks.adminDetail(id) })
+        }
+        return send(res, 200, { ok: true, tasks: await deps.tasks.adminList(true) })
+      } catch (error) {
+        return send(res, 404, { ok: false, message: String(error?.message || error).slice(0, 300) })
+      }
+    }
+    if (method !== 'POST') return send(res, 405, { ok: false, message: 'use GET or POST' })
+    if (!cardRequest(req)) return send(res, 403, { ok: false, message: '只接受设置卡片发来的请求' })
+    const body = await readJsonBody(req, 32 * 1024)
+    const action = String(body.action || '').trim().toLowerCase()
+    try {
+      if (action === 'dispatch') return send(res, 200, {
+        ok: true,
+        task: await deps.tasks.dispatch(
+          { kind: 'gui', sessionId: 'gui' },
+          String(body.title || ''),
+          String(body.instructions || ''),
+        ),
+      })
+      if (action === 'cancel') return send(res, 200, {
+        ok: true,
+        task: await deps.tasks.adminCancel(String(body.id || '')),
+      })
+      return send(res, 400, { ok: false, message: 'action 只能是 dispatch 或 cancel' })
+    } catch (error) {
+      return send(res, 400, { ok: false, message: String(error?.message || error).slice(0, 300) })
+    }
+  })
+}
+
+function sendControlFailure(res, error, fallback) {
+  const status = error?.httpStatus === 404 || error?.httpStatus === 409 ? 503 : 502
+  const message = String(error?.message || fallback).slice(0, 300)
+  const hint = status === 503
+    ? '请检查 bot 是否启动，以及 bot_config.json 的 control_token、admin_target 和媒体上限。'
+    : '请确认 bot.py 正在监听 36060，且插件里的 controlToken 与 bot_config.json 一致。'
+  send(res, status, { ok: false, message: `${fallback}：${message}`, hint })
+}
+
+function scheduleTarget(value) {
+  let target = String(value || '').trim()
+  target = target.replace(/^(?:group|user):/, '').trim()
+  if (!target) throw new Error('提醒目标不能为空')
+  if (target.length > 128 || /\s/.test(target) || /[\u0000-\u001f\u007f]/.test(target)) {
+    throw new Error('提醒目标格式无效')
+  }
+  return target
+}
+
+function schedulePayload(body, action) {
+  if (action === 'cancel') {
+    const id = String(body.id || '').trim()
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error('提醒 id 格式无效')
+    return { action: 'cancel', id }
+  }
+  const text = String(body.text || '').trim()
+  if (!text) throw new Error('提醒内容不能为空')
+  if (text.length > 2000) throw new Error('提醒内容超过 2000 字上限')
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) {
+    throw new Error('提醒内容包含控制字符')
+  }
+  const when = String(body.when || '').trim()
+  if (!when || when.length > 64) throw new Error('请填写提醒时间（HH:MM 或完整日期时间）')
+  const clock = /^(\d{1,2}):(\d{2})$/.exec(when)
+  if (clock) {
+    const hour = Number(clock[1])
+    const minute = Number(clock[2])
+    if (hour > 23 || minute > 59) throw new Error('提醒时间应为 00:00–23:59')
+  } else if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?$/.test(when)) {
+    throw new Error('提醒时间应为 HH:MM 或 YYYY-MM-DD HH:MM')
+  }
+  const rawTargets = body.targets ?? body.target
+  const list = Array.isArray(rawTargets) ? rawTargets : [rawTargets]
+  if (list.length === 0 || list.length > 5) throw new Error('提醒目标需要 1-5 个')
+  const targets = [...new Set(list.map(scheduleTarget))]
+  return { action: 'add', targets, text, when }
 }

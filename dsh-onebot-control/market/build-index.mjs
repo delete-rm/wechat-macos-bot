@@ -30,6 +30,8 @@ const required = [
   'package.json',
   'index.js',
   'admin.js',
+  'control-client.js',
+  'tasks.js',
   'client.js',
   'cordis.patch.yml',
   'locale/zh.json',

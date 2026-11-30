@@ -49,6 +49,7 @@ from botlib import names as names_mod
 from botlib import contacts as contacts_mod
 from botlib import speech as speech_mod
 from botlib import transcript as transcript_mod
+from botlib import schedule as schedule_mod
 from botlib import vision as vision_mod
 from botlib.dedupe import SeenSet
 from botlib.memory import MemoryStore
@@ -126,6 +127,8 @@ PROFILE = profile_mod.ProfileBook(
 )
 # 晚安记录：每天一次，只存日期和说过的话。
 NIGHT = night_mod.NightBook(STATE_DIR)
+# 通用一次性提醒：控制端写入，bot 自己的线程发送。和晚安分开，互不影响。
+SCHEDULES = schedule_mod.ScheduleBook(os.path.join(STATE_DIR, "schedules.json"))
 # 谁是谁：微信 4.x 的入站事件只有 wxid，没有昵称。这里存学到的「wxid → 名字」。
 NAMES = names_mod.NameBook(STATE_DIR)
 # 表情原图缓存：onebot 不下载表情，我们按 XML 里的 cdnurl 自己拉。
@@ -208,6 +211,8 @@ def reload_config(force=False):
     TRANSPORT.base_url = str(CFG["onebot"]).rstrip("/")
     TRANSPORT.token = CFG["token"]
     TRANSPORT.timeout_seconds = int(CFG["send_timeout_seconds"])
+    SCHEDULES.path = os.path.join(CFG["state_dir"], "schedules.json")
+    control_mod.media_root(CFG)
     log("[cfg] 配置已热加载：模型=%s 联网=%s" % (CFG["model"], "开" if CFG.get("web_search") else "关"))
     return True
 
@@ -1030,6 +1035,92 @@ def outbox_loop():
             OUTBOX.end_flush()
 
 
+def schedule_loop():
+    """执行控制端创建的一次性提醒。
+
+    发送前先 claim，成功/失败都落状态。not-ready 放回队列稍后重试，
+    其它失败不再重试，避免参数错误变成刷屏。
+    """
+    while True:
+        time.sleep(max(5, int(CFG.get("schedule_poll_seconds") or 15)))
+        try:
+            for item in SCHEDULES.due():
+                claimed = SCHEDULES.claim(item["id"])
+                if not claimed:
+                    continue
+                errors = []
+                retried = False
+                # 重试只投递尚未成功、且不是永久失败的目标。否则第一个目标
+                # 已经发出去、第二个目标 not-ready 时，整条任务回队后会把
+                # 第一个目标再发一遍。
+                targets = SCHEDULES.unfinished_targets(claimed["id"])
+                for target in targets:
+                    try:
+                        outcome = TRANSPORT.send(
+                            target,
+                            claimed["text"],
+                            confirm_seconds=CFG["echo_confirm_seconds"],
+                        )
+                    except Exception as error:
+                        errors.append(f"{target}: {error}")
+                        SCHEDULES.mark(
+                            claimed["id"], "error", target=target, error=str(error)
+                        )
+                        continue
+                    if outcome.ok:
+                        SCHEDULES.mark(claimed["id"], outcome.state, target=target)
+                        key = (
+                            "group:" + target
+                            if target.endswith("@chatroom")
+                            else "user:" + target
+                        )
+                        _tlog(
+                            key,
+                            {
+                                "role": "bot",
+                                "key": key,
+                                "chat_type": (
+                                    "group" if target.endswith("@chatroom")
+                                    else "private"
+                                ),
+                                "chat_name": target,
+                                "sender": CFG.get("bot_name") or "bot",
+                                "text": claimed["text"],
+                                "state": outcome.state,
+                                "ok": True,
+                                "detail": "定时提醒",
+                            },
+                        )
+                        continue
+                    errors.append(f"{target}: {outcome.state} {outcome.detail}")
+                    SCHEDULES.mark(
+                        claimed["id"], outcome.state or "failed", target=target,
+                        error=f"{outcome.state} {outcome.detail}",
+                    )
+                    if outcome.state == "not-ready":
+                        # 整条任务放回 pending；已经发出去的目标仍保留 delivered，
+                        # 下一轮 unfinished_targets() 会跳过它。
+                        SCHEDULES.retry(
+                            claimed["id"], delay=60, error=outcome.detail
+                        )
+                        retried = True
+                        break
+                if not retried:
+                    remaining = SCHEDULES.unfinished_targets(claimed["id"])
+                    if remaining:
+                        # 中途有永久失败时不要把任务标成 sent；保留明确失败态，
+                        # 但也不能再反复重试这些目标。
+                        SCHEDULES.finish(
+                            claimed["id"],
+                            error="；".join(errors) or "部分目标未送达",
+                            status="partial",
+                        )
+                    else:
+                        SCHEDULES.finish(claimed["id"], error="；".join(errors))
+        except Exception:
+            log("[schedule] 巡检异常:", traceback.format_exc(limit=2))
+
+
 # ---------------------------------------------------------------- HTTP
 
 
@@ -1038,6 +1129,22 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/control/send":
             self._control_send()
+            return
+        if path == "/control/read":
+            self._control_call(control_mod.read_conversations)
+            return
+        if path == "/control/memory":
+            self._control_call(control_mod.memory)
+            return
+        if path == "/control/schedule":
+            self._control_call(control_mod.schedule)
+            return
+        if path == "/control/notify":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.notify_admin(
+                    cfg, headers, raw, TRANSPORT
+                )
+            )
             return
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
@@ -1064,11 +1171,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _control_send(self):
-        """本机控制端发送入口：独立令牌 + 只发单条文本。
-
-        不碰 onebot 回调入口，也不接受图片、@ 或任意路径。复用 TRANSPORT.send，
-        所以回声确认、not-ready 判定和发送超时语义和其它回复完全一致。
-        """
+        """本机控制端发送入口：独立令牌 + 受控文本/媒体。"""
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
         try:
@@ -1080,15 +1183,28 @@ class Handler(BaseHTTPRequestHandler):
             detail = json.loads(raw.decode("utf-8"))
         except Exception:
             detail = {}
+        preview = detail.get("text") or detail.get("sticker") or detail.get("file") or ""
+        if isinstance(preview, dict):
+            preview = preview.get("path") or preview.get("name") or ""
         log(
             "[control] send %s [%s] %s"
             % (
                 str(detail.get("target") or "")[:24],
                 result.get("state"),
-                str(detail.get("text") or "")[:60],
+                str(preview)[:60],
             )
         )
         self._json(result, 200 if result.get("ok") else 502)
+
+    def _control_call(self, handler):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            result = handler(CFG, self.headers, raw)
+        except control_mod.ControlError as error:
+            self._json({"ok": False, "error": str(error)}, error.status)
+            return
+        self._json(result, 200 if result.get("ok", True) else 400)
 
     def _json(self, payload, status=200):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1326,6 +1442,15 @@ def status():
         "archive_after_seconds": CFG["archive_after_seconds"],
         "recall": dict(RECALL_STATS),
         "night": night_status(),
+        "schedule": {
+            "pending": SCHEDULES.pending_count(),
+            "items": SCHEDULES.list(include_done=False)[:10],
+        },
+        "control_media": {
+            "dir": control_mod.media_root(CFG),
+            "max_image_mb": CFG["control_max_image_mb"],
+            "max_file_mb": CFG["control_max_file_mb"],
+        },
         "image_store": _image_store_status(),
         "outbox": OUTBOX.status(),
         "inbound": {
@@ -1403,6 +1528,7 @@ def main():
         threading.Thread(target=profile_loop, daemon=True).start()
     # 线程常驻：night_targets 支持热加载，启动时为空也要能等到后来填上。
     threading.Thread(target=night_loop, daemon=True).start()
+    threading.Thread(target=schedule_loop, daemon=True).start()
     night_targets = night_mod.target_list(CFG.get("night_targets"))[0]
     if night_targets:
         log(

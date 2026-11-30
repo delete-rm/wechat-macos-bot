@@ -30,6 +30,9 @@ window.__ModuleLoader__.load({
     const CANCEL_URL = '/plugins/onebot/login-cancel'
     const START_URL = '/plugins/onebot/start'
     const STOP_URL = '/plugins/onebot/stop'
+    const SCHEDULES_URL = '/plugins/onebot/schedules'
+    const MEDIA_URL = '/plugins/onebot/media'
+    const TASKS_URL = '/plugins/onebot/tasks'
 
     const pageStyle = `
 .onebot-card { border: 1px solid var(--dsw-alias-border-l2);
@@ -67,6 +70,23 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-layer-3); height: 32px; font: inherit;
   color: var(--dsw-alias-label-primary); border-radius: 8px; padding: 0 10px;
   font-size: 13px; width: 320px; max-width: 100%; box-sizing: border-box; }
+.onebot-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px; padding: 2px 0 12px; }
+.onebot-form .wide { grid-column: 1 / -1; }
+.onebot-form .onebot-input { width: 100%; }
+.onebot-list { border-top: 1px solid var(--dsw-alias-border-l2); }
+.onebot-reminder { display: flex; align-items: flex-start; gap: 12px;
+  padding: 10px 0; border-top: 1px dashed var(--dsw-alias-border-l2); }
+.onebot-reminder:first-child { border-top: 0; }
+.onebot-reminder-main { flex: 1; min-width: 0; }
+.onebot-reminder-text { color: var(--dsw-alias-label-primary); font-size: 13px;
+  line-height: 1.55; word-break: break-word; }
+.onebot-reminder-meta { color: var(--dsw-alias-label-tertiary); font-size: 12px;
+  line-height: 1.6; margin-top: 2px; word-break: break-word; }
+.onebot-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; word-break: break-all; }
+.onebot-empty { color: var(--dsw-alias-label-tertiary); font-size: 12px;
+  line-height: 1.6; padding: 8px 0 12px; }
 .onebot-switch { position: relative; width: 38px; height: 22px; padding: 0;
   border: 0; border-radius: 999px; cursor: pointer; flex: none;
   background: var(--dsw-alias-border-l2); transition: background .16s; }
@@ -223,6 +243,394 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function formatDue(item) {
+      if (item && typeof item.due_label === 'string' && item.due_label) return item.due_label
+      if (item && Number.isFinite(Number(item.due))) {
+        return new Date(Number(item.due) * 1000).toLocaleString('zh-CN', {
+          month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+        })
+      }
+      return '时间未知'
+    }
+
+    function statusLabel(item) {
+      const status = String((item && item.status) || '')
+      return {
+        pending: '待发送',
+        claimed: '发送中',
+        sent: '已发送',
+        failed: '失败',
+        cancelled: '已取消',
+      }[status] || status || '未知'
+    }
+
+    function ReminderSection({ busy, run }) {
+      const [items, setItems] = useState([])
+      const [loaded, setLoaded] = useState(false)
+      const [loadError, setLoadError] = useState('')
+      const [target, setTarget] = useState('')
+      const [when, setWhen] = useState('')
+      const [text, setText] = useState('')
+      const [showAll, setShowAll] = useState(false)
+
+      useEffect(() => {
+        let stopped = false
+        let timer = null
+        const tick = () => {
+          getJson(`${SCHEDULES_URL}${showAll ? '?all=1' : ''}`)
+            .then((data) => {
+              if (stopped) return
+              setItems(Array.isArray(data.items) ? data.items : [])
+              setLoadError('')
+              setLoaded(true)
+            })
+            .catch((failure) => {
+              if (stopped) return
+              setLoadError(failure.message)
+              setLoaded(true)
+            })
+            .finally(() => {
+              if (!stopped) timer = setTimeout(tick, 10000)
+            })
+        }
+        tick()
+        return () => {
+          stopped = true
+          if (timer !== null) clearTimeout(timer)
+        }
+      }, [showAll])
+
+      const refresh = async () => {
+        const data = await getJson(`${SCHEDULES_URL}${showAll ? '?all=1' : ''}`)
+        setItems(Array.isArray(data.items) ? data.items : [])
+        setLoadError('')
+      }
+
+      const add = () => void run(async () => {
+        await postJson(SCHEDULES_URL, {
+          action: 'add', target, text, when,
+        })
+        setText('')
+        setWhen('')
+        await refresh()
+      })
+
+      const cancel = (id) => void run(async () => {
+        await postJson(SCHEDULES_URL, { action: 'cancel', id })
+        await refresh()
+      })
+
+      return h(
+        'div',
+        null,
+        h('div', { className: 'onebot-row' },
+          h('div', { className: 'onebot-row-main' },
+            h('div', { className: 'onebot-title' }, '提醒'),
+            h('div', { className: 'onebot-sub' },
+              '由 bot 持久化并按时发送；时间填 HH:MM，或 2026-12-02 20:30。每 10 秒刷新，不会重置输入。'),
+          ),
+          h(Badge, { tone: items.some((item) => item.status === 'pending') ? 'good' : '' },
+            `${items.filter((item) => item.status === 'pending').length} 条待发送`),
+        ),
+        h('div', { className: 'onebot-form' },
+          h('input', {
+            className: 'onebot-input wide', type: 'text',
+            'aria-label': '提醒目标', placeholder: '目标 wxid_... 或 ...@chatroom',
+            value: target, onChange: (event) => setTarget(event.target.value),
+          }),
+          h('input', {
+            className: 'onebot-input', type: 'text',
+            'aria-label': '提醒时间', placeholder: '20:30 或 2026-12-02 20:30',
+            value: when, onChange: (event) => setWhen(event.target.value),
+          }),
+          h('input', {
+            className: 'onebot-input', type: 'text',
+            'aria-label': '提醒内容', placeholder: '要提醒的事',
+            value: text, onChange: (event) => setText(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && !busy && target.trim() && text.trim() && when.trim()) add()
+            },
+          }),
+          h('div', { className: 'onebot-actions wide' },
+            h('button', {
+              type: 'button', className: 'onebot-button primary',
+              disabled: busy || !target.trim() || !text.trim() || !when.trim(),
+              onClick: add,
+            }, '添加提醒'),
+            h('button', {
+              type: 'button', className: 'onebot-button',
+              disabled: busy || !loaded,
+              onClick: () => void run(refresh),
+            }, '刷新'),
+            h('button', {
+              type: 'button', className: 'onebot-button',
+              onClick: () => setShowAll((value) => !value),
+            }, showAll ? '只看待发送' : '显示已完成'),
+          ),
+        ),
+        loadError ? h('div', { className: 'onebot-error' }, loadError) : null,
+        loaded && items.length === 0 && !loadError
+          ? h('div', { className: 'onebot-empty' }, '暂无提醒。')
+          : null,
+        items.length > 0
+          ? h('div', { className: 'onebot-list' },
+              items.map((item) => h('div', { className: 'onebot-reminder', key: item.id || `${item.due}-${item.text}` },
+                h('div', { className: 'onebot-reminder-main' },
+                  h('div', { className: 'onebot-reminder-text' }, item.text || '(无内容)'),
+                  h('div', { className: 'onebot-reminder-meta' },
+                    `${formatDue(item)} · ${statusLabel(item)}`,
+                    Array.isArray(item.targets) && item.targets.length
+                      ? ` · ${item.targets.join(', ')}`
+                      : '',
+                  ),
+                  item.error ? h('div', { className: 'onebot-error' }, item.error) : null,
+                ),
+                item.status === 'pending' || item.status === 'claimed'
+                  ? h('button', {
+                      type: 'button', className: 'onebot-button', disabled: busy,
+                      onClick: () => cancel(item.id),
+                    }, '取消')
+                  : null,
+              )),
+            )
+          : null,
+      )
+    }
+
+    function MediaSection() {
+      const [media, setMedia] = useState(null)
+      const [mediaError, setMediaError] = useState('')
+
+      useEffect(() => {
+        let stopped = false
+        let timer = null
+        const tick = () => {
+          getJson(MEDIA_URL)
+            .then((data) => {
+              if (stopped) return
+              setMedia(data.control_media || null)
+              setMediaError('')
+            })
+            .catch((failure) => {
+              if (!stopped) {
+                // A stale directory on the card is worse than a blank one:
+                // after the bot stops, "已开放" must not outlive the service.
+                setMedia(null)
+                setMediaError(failure.message)
+              }
+            })
+            .finally(() => {
+              if (!stopped) timer = setTimeout(tick, 30000)
+            })
+        }
+        tick()
+        return () => {
+          stopped = true
+          if (timer !== null) clearTimeout(timer)
+        }
+      }, [])
+
+      return h(Row, {
+        title: '控制媒体目录',
+        badge: media ? '已开放' : '不可用',
+        tone: media ? 'good' : '',
+        subtitle: media
+          ? `${media.dir} · 图片 ≤ ${media.max_image_mb || 10}MB · 文件 ≤ ${media.max_file_mb || 25}MB`
+          : mediaError || '正在读取 bot 的 control_media…',
+      },
+      h('div', { className: 'onebot-note', style: { maxWidth: '360px' } },
+        '发送媒体时只能填这个目录内的相对路径；卡片不做任意文件上传。'),
+      )
+    }
+
+    const TASK_LABELS = {
+      queued: '排队中',
+      starting: '正在派发',
+      running: '运行中',
+      waiting_input: '等待输入',
+      completed: '已完成',
+      failed: '失败',
+      cancelled: '已取消',
+      timed_out: '超时',
+      unknown: '结果待确认',
+      not_started: '未启动',
+    }
+
+    function taskTime(ts) {
+      const value = Number(ts)
+      if (!value) return ''
+      return new Date(value).toLocaleString('zh-CN', {
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+      })
+    }
+
+    function TaskSection({ busy, run }) {
+      const [items, setItems] = useState([])
+      const [loaded, setLoaded] = useState(false)
+      const [loadError, setLoadError] = useState('')
+      const [title, setTitle] = useState('')
+      const [instructions, setInstructions] = useState('')
+      const [openId, setOpenId] = useState('')
+      const [detail, setDetail] = useState(null)
+
+      useEffect(() => {
+        let stopped = false
+        let timer = null
+        const tick = () => {
+          getJson(TASKS_URL)
+            .then((data) => {
+              if (stopped) return
+              setItems(Array.isArray(data.tasks) ? data.tasks : [])
+              setLoadError('')
+              setLoaded(true)
+            })
+            .catch((failure) => {
+              if (stopped) return
+              setLoadError(failure.message)
+              setLoaded(true)
+            })
+            .finally(() => {
+              if (!stopped) timer = setTimeout(tick, 8000)
+            })
+        }
+        tick()
+        return () => {
+          stopped = true
+          if (timer !== null) clearTimeout(timer)
+        }
+      }, [])
+
+      useEffect(() => {
+        if (!openId) {
+          setDetail(null)
+          return undefined
+        }
+        let stopped = false
+        const tick = () => {
+          getJson(`${TASKS_URL}?id=${encodeURIComponent(openId)}`)
+            .then((data) => { if (!stopped) setDetail(data.task || null) })
+            .catch(() => { if (!stopped) setDetail(null) })
+        }
+        tick()
+        const timer = setInterval(tick, 8000)
+        return () => {
+          stopped = true
+          clearInterval(timer)
+        }
+      }, [openId])
+
+      const refresh = async () => {
+        const data = await getJson(TASKS_URL)
+        setItems(Array.isArray(data.tasks) ? data.tasks : [])
+        setLoadError('')
+      }
+
+      const dispatch = () => void run(async () => {
+        await postJson(TASKS_URL, { action: 'dispatch', title, instructions })
+        setTitle('')
+        setInstructions('')
+        await refresh()
+      })
+
+      const cancel = (id) => void run(async () => {
+        await postJson(TASKS_URL, { action: 'cancel', id })
+        await refresh()
+        if (openId === id) setDetail(null)
+      })
+
+      return h(
+        'div',
+        null,
+        h('div', { className: 'onebot-row' },
+          h('div', { className: 'onebot-row-main' },
+            h('div', { className: 'onebot-title' }, '后台任务'),
+            h('div', { className: 'onebot-sub' },
+              '与本地管理界面共用一条队列。这里只入队，DSH 插件领取后在新会话执行，完成后通知管理员。'),
+          ),
+          h(Badge, { tone: items.some((item) => ['queued', 'starting', 'running'].includes(item.state)) ? 'good' : '' },
+            `${items.filter((item) => ['queued', 'starting', 'running'].includes(item.state)).length} 个进行中`),
+        ),
+        h('div', { className: 'onebot-form' },
+          h('input', {
+            className: 'onebot-input wide', type: 'text', maxLength: 80,
+            'aria-label': '任务标题', placeholder: '任务标题（最多 80 字）',
+            value: title, onChange: (event) => setTitle(event.target.value),
+          }),
+          h('textarea', {
+            className: 'onebot-input wide', rows: 4, maxLength: 24000,
+            'aria-label': '任务要求', placeholder: '写清目标、范围、产物位置和约束（最多 24000 字）',
+            style: { height: 'auto', padding: '8px 10px', resize: 'vertical' },
+            value: instructions, onChange: (event) => setInstructions(event.target.value),
+          }),
+          h('div', { className: 'onebot-actions wide' },
+            h('button', {
+              type: 'button', className: 'onebot-button primary',
+              disabled: busy || !title.trim() || !instructions.trim(),
+              onClick: dispatch,
+            }, '派发任务'),
+            h('button', {
+              type: 'button', className: 'onebot-button',
+              disabled: !loaded, onClick: () => void run(refresh),
+            }, '刷新'),
+          ),
+        ),
+        loadError ? h('div', { className: 'onebot-error' }, loadError) : null,
+        loaded && items.length === 0 && !loadError
+          ? h('div', { className: 'onebot-empty' }, '暂无后台任务。')
+          : null,
+        items.length > 0
+          ? h('div', { className: 'onebot-list' },
+              items.slice(0, 20).map((item) => {
+                const detailOpen = openId === item.id
+                return h('div', { className: 'onebot-reminder', key: item.id },
+                  h('div', { className: 'onebot-reminder-main' },
+                    h('div', { className: 'onebot-reminder-text' },
+                      `#${item.id} ${item.title}`),
+                    h('div', { className: 'onebot-reminder-meta' },
+                      `${TASK_LABELS[item.state] || item.state || '未知'}`
+                      + ` · ${item.ownerKind === 'gui' ? '本地界面' : 'DSH'}`
+                      + ` · 创建 ${taskTime(item.createdAt)}`
+                      + (item.result ? ` · ${item.result.slice(0, 120)}` : '')),
+                    item.error ? h('div', { className: 'onebot-error' }, item.error) : null,
+                    detailOpen && detail
+                      ? h('div', { style: { marginTop: '6px' } },
+                          detail.instructions
+                            ? h('details', {},
+                                h('summary', {}, '任务要求'),
+                                h('div', { className: 'onebot-reminder-meta', style: { whiteSpace: 'pre-wrap' } }, detail.instructions))
+                            : null,
+                          Array.isArray(detail.logs) && detail.logs.length
+                            ? h('details', {},
+                                h('summary', {}, `执行日志（${detail.logs.length}）`),
+                                h('div', { className: 'onebot-reminder-meta', style: { whiteSpace: 'pre-wrap' } },
+                                  detail.logs.map((row) => `${row.seq !== undefined ? `#${row.seq} ` : ''}${row.type || ''}${row.tool ? ` ${row.tool}` : ''}${row.output ? `\n${row.output}` : ''}`).join('\n\n')))
+                            : null,
+                          Array.isArray(detail.artifacts) && detail.artifacts.length
+                            ? h('div', { className: 'onebot-reminder-meta' },
+                                `产物：${detail.artifacts.map((file) => `${file.name} (${file.bytes} B)`).join('、')}`)
+                            : null,
+                        )
+                      : null,
+                  ),
+                  h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+                    h('button', {
+                      type: 'button', className: 'onebot-button',
+                      onClick: () => setOpenId(detailOpen ? '' : item.id),
+                    }, detailOpen ? '收起' : '详情'),
+                    ['queued', 'starting', 'running', 'waiting_input'].includes(item.state)
+                      ? h('button', {
+                          type: 'button', className: 'onebot-button', disabled: busy,
+                          onClick: () => cancel(item.id),
+                        }, '取消')
+                      : null,
+                  ),
+                )
+              }),
+            )
+          : null,
+      )
+    }
+
     function Card() {
       const [status, setStatus] = useState(null)
       const [login, setLogin] = useState(null)
@@ -347,6 +755,9 @@ window.__ModuleLoader__.load({
             onLogin, onCancel, onVerify,
           }),
           h(BotSection, { status, busy, onStart, onStop, error: '' }),
+          h(TaskSection, { busy, run }),
+          h(ReminderSection, { busy, run }),
+          h(MediaSection),
           h('div', { className: 'onebot-row' },
             h('div', { className: 'onebot-row-main' },
               h('div', { className: 'onebot-title' }, '本机配置'),
@@ -476,11 +887,24 @@ window.__ModuleLoader__.load({
         input('控制令牌', 'controlToken', '与 bot_config.json 的 control_token 相同', 'password'),
         h('div', { className: 'onebot-row' },
           h('div', { className: 'onebot-row-main' },
-            h('div', { className: 'onebot-title' }, '单条字数上限'),
-            h('div', { className: 'onebot-sub' }, '1–2000'),
+            h('div', { className: 'onebot-title' }, '控制接口超时'),
+            h('div', { className: 'onebot-sub' }, '毫秒，2000–120000；含读取响应时间'),
           ),
           h('input', {
-            className: 'onebot-input', type: 'number', min: 1, max: 2000,
+            className: 'onebot-input', type: 'number', min: 2000, max: 120000,
+            'aria-label': '控制接口超时',
+            defaultValue: value.controlTimeoutMs === undefined ? 30000 : value.controlTimeoutMs,
+            disabled: !writable,
+            onBlur: (event) => numeric('controlTimeoutMs', event.target.value),
+          }),
+        ),
+        h('div', { className: 'onebot-row' },
+          h('div', { className: 'onebot-row-main' },
+            h('div', { className: 'onebot-title' }, '单条字数上限'),
+              h('div', { className: 'onebot-sub' }, '1–500；后端每个气泡硬上限为 500'),
+          ),
+          h('input', {
+            className: 'onebot-input', type: 'number', min: 1, max: 500,
             'aria-label': '单条字数上限',
             defaultValue: value.maxSendChars === undefined ? 500 : value.maxSendChars,
             disabled: !writable,

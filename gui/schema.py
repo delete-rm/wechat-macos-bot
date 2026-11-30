@@ -398,6 +398,59 @@ GROUPS = [
                 "max": 120,
                 "help": "onebot 接口的 HTTP 超时。",
             },
+            {
+                "key": "control_token",
+                "label": "控制端令牌",
+                "type": "password",
+                "help": "本机 DSH/控制端调用 /control/* 的独立令牌，和 onebot 令牌分开；"
+                        "至少 24 个字符，留空表示不修改。只保存在本地配置里，面板只显示掩码。",
+            },
+            {
+                "key": "control_media_dir",
+                "label": "控制媒体目录",
+                "type": "text",
+                "help": "控制端唯一允许读取的图片/文件根目录。模型只能传这个目录内的相对路径；"
+                        "留空 = 数据目录下的 control_inbox。不要指向整个主目录或含私密文件的目录。",
+            },
+            {
+                "key": "control_max_image_mb",
+                "label": "控制图片上限（MB）",
+                "type": "number",
+                "min": 1,
+                "max": 25,
+                "help": "单张图片的上限，1–25 MB。超过会被控制端拒绝，不会读取或发送。",
+            },
+            {
+                "key": "control_max_file_mb",
+                "label": "控制文件上限（MB）",
+                "type": "number",
+                "min": 1,
+                "max": 25,
+                "help": "单个普通文件的上限，1–25 MB。只允许发送登记过的扩展名。",
+            },
+            {
+                "key": "control_max_bubbles",
+                "label": "单次最多气泡数",
+                "type": "number",
+                "min": 1,
+                "max": 10,
+                "help": "一次控制发送最多拆成几个气泡，1–10。防止一次工具调用刷屏。",
+            },
+            {
+                "key": "admin_target",
+                "label": "管理员通知目标",
+                "type": "text",
+                "help": "管理员通知的固定目标：wxid_xxx 或 xxx@chatroom。留空 = 关闭通知；"
+                        "浏览器不能指定任意目标。",
+            },
+            {
+                "key": "schedule_poll_seconds",
+                "label": "提醒巡检间隔（秒）",
+                "type": "number",
+                "min": 5,
+                "max": 300,
+                "help": "bot 后台检查一次到期提醒的间隔，5–300 秒；改后重启 bot 生效。",
+            },
         ],
     },
     {
@@ -420,7 +473,7 @@ GROUPS = [
     },
 ]
 
-SECRET_KEYS = {"api_key", "token"}
+SECRET_KEYS = {"api_key", "token", "control_token"}
 
 
 def all_fields():

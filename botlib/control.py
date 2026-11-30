@@ -1,16 +1,40 @@
-"""本机控制端发送入口的校验与执行。
+"""本机控制端：有边界的读取、发送、记忆查询与定时提醒。
 
-和 onebot 回调入口分开：这里只接受单条纯文本，令牌独立，且复用调用方传入的
-transport，保证回声确认、not-ready 和超时语义与正常回复一致。
+这里不是微信数据库的通用代理。读取只碰 bot 自己写的 transcript；发送只接受
+目标、纯文本、登记过的表情，以及 control_media_dir 内的图片/文件。令牌和
+onebot 的分开，任何一个泄露都不会顺带暴露另一个。
+
+为什么媒体不直接传本地绝对路径：模型可能被聊天内容诱导去发 ~/.ssh/id_rsa。
+路径必须先落在专用目录里，再由这里做 realpath 越界检查、大小与扩展名校验。
 """
 
 from __future__ import annotations
 
+import base64
 import hmac
 import json
+import os
+import re
+
+from botlib import transcript as transcript_mod
+from botlib.memory import MemoryStore
+from botlib.schedule import ScheduleBook, ScheduleError
+from botlib.stickers import StickerBook
 
 MAX_TEXT_CHARS = 500
-MAX_BODY_BYTES = 8192
+MAX_BODY_BYTES = 16 * 1024
+MAX_READ_CHAT = 200
+MAX_READ_LIST = 50
+MAX_MEMORY_ENTRIES = 20
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+FILE_EXTENSIONS = {
+    ".pdf", ".txt", ".md", ".csv", ".json", ".zip",
+    ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ".mp3", ".m4a", ".wav", ".mp4", ".mov",
+}
+_SAFE_NAME = re.compile(r"[^\w.\-（）()\u4e00-\u9fff ]+")
 
 
 class ControlError(ValueError):
@@ -26,17 +50,15 @@ def _bearer(headers):
     return value[7:].strip()
 
 
-def send(cfg, headers, raw, transport):
-    """Validate one control request and send it.
-
-    Returns the transport outcome as a dict. Raises ControlError for every
-    rejection so the HTTP layer cannot accidentally send on a bad request.
-    """
+def _authorize(cfg, headers):
     expected = str(cfg.get("control_token") or "")
     if not expected:
         raise ControlError("control_token 未配置", 404)
     if not hmac.compare_digest(_bearer(headers), expected):
         raise ControlError("unauthorized", 401)
+
+
+def _json_body(raw):
     if not raw or len(raw) > MAX_BODY_BYTES:
         raise ControlError("请求体大小无效")
     try:
@@ -45,20 +67,481 @@ def send(cfg, headers, raw, transport):
         raise ControlError("请求体不是合法 JSON")
     if not isinstance(payload, dict):
         raise ControlError("请求体必须是 JSON 对象")
-    target = str(payload.get("target") or "").strip()
-    text = str(payload.get("text") or "").strip()
+    return payload
+
+
+def _target(value):
+    target = str(value or "").strip()
     if not target:
         raise ControlError("target 不能为空")
-    if not text:
-        raise ControlError("text 不能为空")
-    if "\n" in text or "\r" in text:
-        raise ControlError("一次只发一条，text 不能包含换行")
-    if len(text) > MAX_TEXT_CHARS:
-        raise ControlError(f"text 超过 {MAX_TEXT_CHARS} 字上限")
+    if len(target) > 128 or any(ch.isspace() or ord(ch) < 32 for ch in target):
+        raise ControlError("target 格式无效")
+    return target
 
-    outcome = transport.send(
+
+def _state_dir(cfg):
+    return str(cfg.get("state_dir") or "")
+
+
+def media_root(cfg):
+    """控制端可读取的媒体目录。GUI 用它展示投放位置。"""
+    root = str(cfg.get("control_media_dir") or "").strip()
+    if not root:
+        root = os.path.join(_state_dir(cfg), "control_inbox")
+    root = os.path.realpath(os.path.abspath(root))
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+def _inside(root, path):
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:
+        return False
+
+
+def _read_media(cfg, ref, *, image):
+    """读取并编码 media_root 内的一个文件。"""
+    if isinstance(ref, dict):
+        relative = str(ref.get("path") or "").strip()
+        display_name = str(ref.get("name") or "").strip()
+    else:
+        relative = str(ref or "").strip()
+        display_name = ""
+    if not relative:
+        raise ControlError("媒体路径不能为空")
+    if os.path.isabs(relative):
+        raise ControlError("媒体路径必须是 control_media_dir 内的相对路径")
+    root = media_root(cfg)
+    path = os.path.realpath(os.path.join(root, relative))
+    if not _inside(root, path) or path == root:
+        raise ControlError("媒体路径越界")
+    if not os.path.isfile(path):
+        raise ControlError("找不到媒体文件")
+    ext = os.path.splitext(path)[1].lower()
+    allowed = IMAGE_EXTENSIONS if image else FILE_EXTENSIONS
+    if ext not in allowed:
+        raise ControlError(f"不允许发送 {ext or '无扩展名'} 文件")
+    limit_mb = int(cfg.get("control_max_image_mb" if image else "control_max_file_mb") or 0)
+    if limit_mb <= 0:
+        raise ControlError("控制端媒体发送已关闭")
+    size = os.path.getsize(path)
+    if size <= 0:
+        raise ControlError("媒体文件为空")
+    if size > limit_mb * 1024 * 1024:
+        raise ControlError(f"媒体超过 {limit_mb}MB 上限")
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if not display_name:
+        display_name = os.path.basename(path)
+    display_name = _SAFE_NAME.sub("_", display_name).strip(" .")[:96] or os.path.basename(path)
+    return {
+        "path": path,
+        "name": display_name,
+        "size": size,
+        "base64": base64.b64encode(data).decode("ascii"),
+    }
+
+
+def _read_sticker(cfg, query):
+    """按 key、名字或描述找一张本地表情。只允许 state_dir 内的文件。"""
+    wanted = str(query or "").strip()
+    if not wanted:
+        raise ControlError("缺少表情 key 或名字")
+    state = os.path.realpath(_state_dir(cfg))
+    book = StickerBook(os.path.join(state, "sticker_book.json"))
+    rows = book.entries(limit=1000)
+    exact = [row for row in rows if row.get("key") == wanted]
+    matches = exact or [
+        row for row in rows
+        if wanted.lower() in str(row.get("name") or "").lower()
+        or wanted in str(row.get("description") or "")
+    ]
+    if not matches:
+        raise ControlError("没有找到这张表情，先从聊天里学过或换个名字")
+    if len(matches) > 1:
+        names = [str(row.get("name") or row.get("key"))[:24] for row in matches[:5]]
+        raise ControlError("有多张表情匹配，请用 key 指定：" + "、".join(names))
+    row = matches[0]
+    path = os.path.realpath(str(row.get("path") or ""))
+    if not path or not os.path.isfile(path) or not _inside(state, path):
+        raise ControlError("这张表情没有可用的本地原图")
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in IMAGE_EXTENSIONS:
+        raise ControlError("表情原图格式不支持")
+    limit_mb = int(cfg.get("control_max_image_mb") or 10)
+    if os.path.getsize(path) > limit_mb * 1024 * 1024:
+        raise ControlError(f"表情超过 {limit_mb}MB 上限")
+    with open(path, "rb") as handle:
+        data = handle.read()
+    return {
+        "key": row.get("key") or "",
+        "name": row.get("name") or "",
+        "base64": base64.b64encode(data).decode("ascii"),
+        "size": len(data),
+    }
+
+
+def _read_native_sticker(cfg, query):
+    """找一张已学习、且带微信原生 md5 的表情。
+
+    原生收藏表情只能由 sendemoji 发，不能把本地图片当替身；所以这里要求
+    StickerBook 的 key 是 md5:<32位>，sha: 回退键直接拒绝。原图只用于证明
+    bot 确实见过这张表情，不需要读取内容或传输。
+    """
+    wanted = str(query or "").strip()
+    if not wanted:
+        raise ControlError("缺少表情 key 或名字")
+    state = os.path.realpath(_state_dir(cfg))
+    book = StickerBook(os.path.join(state, "sticker_book.json"))
+    rows = book.entries(limit=1000)
+    exact = [row for row in rows if row.get("key") == wanted]
+    matches = exact or [
+        row for row in rows
+        if wanted.lower() in str(row.get("name") or "").lower()
+        or wanted in str(row.get("description") or "")
+    ]
+    if not matches:
+        raise ControlError("没有找到这张表情，先从聊天里学过或换个名字")
+    if len(matches) > 1:
+        names = [str(row.get("name") or row.get("key"))[:24] for row in matches[:5]]
+        raise ControlError("有多张表情匹配，请用 key 指定：" + "、".join(names))
+    row = matches[0]
+    key = str(row.get("key") or "")
+    md5 = key[4:].lower() if key.startswith("md5:") else ""
+    if len(md5) != 32 or any(ch not in "0123456789abcdef" for ch in md5):
+        raise ControlError("这张表情没有微信原生 md5，只能按图片表情发送")
+    path = os.path.realpath(str(row.get("path") or ""))
+    if not path or not os.path.isfile(path) or not _inside(state, path):
+        raise ControlError("这张表情没有可用的本地原图")
+    return {
+        "md5": md5,
+        "key": key,
+        "name": row.get("name") or "",
+        "path": path,
+        "size": os.path.getsize(path),
+    }
+
+
+def _at_list(payload, target):
+    raw = payload.get("at")
+    if raw is None and payload.get("at_wxid"):
+        raw = [payload.get("at_wxid")]
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ControlError("at 必须是 wxid 数组")
+    values = []
+    for item in raw:
+        value = str(item or "").strip()
+        if not value:
+            continue
+        if len(value) > 80 or any(ch.isspace() for ch in value):
+            raise ControlError("at 里有无效 wxid")
+        values.append(value)
+    if len(values) > 5:
+        raise ControlError("一次最多 @ 5 个人")
+    if values and not str(target).endswith("@chatroom"):
+        raise ControlError("@ 只能用于群聊")
+    return values
+
+
+def _bubbles(payload, cfg):
+    raw = payload.get("bubbles")
+    if raw is None:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            raise ControlError("text 或 bubbles 不能为空")
+        raw = [text]
+    if not isinstance(raw, list):
+        raise ControlError("bubbles 必须是字符串数组")
+    limit = int(cfg.get("control_max_bubbles") or 5)
+    if len(raw) > limit:
+        raise ControlError(f"一次最多 {limit} 个气泡")
+    out = []
+    for item in raw:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if "\n" in text or "\r" in text:
+            raise ControlError("每个气泡不能包含换行")
+        if len(text) > MAX_TEXT_CHARS:
+            raise ControlError(f"单条 message 超过 {MAX_TEXT_CHARS} 字上限")
+        out.append(text)
+    if not out:
+        raise ControlError("bubbles 不能全为空")
+    return out
+
+
+def _send_text(cfg, transport, target, texts, at):
+    items = []
+    for position, text in enumerate(texts):
+        outcome = transport.send(
+            target,
+            text,
+            # 只让第一条带 @：每条都带会在群里重复提醒，看起来像刷屏。
+            at_list=at if position == 0 else [],
+            confirm_seconds=cfg["echo_confirm_seconds"],
+        )
+        row = outcome.as_dict()
+        row["text"] = text[:80]
+        items.append(row)
+        if not outcome.ok and not row.get("assumed"):
+            break
+    ok = bool(items) and len(items) == len(texts) and all(item.get("ok") for item in items)
+    first = items[0] if items else {"state": "failed", "detail": "没有发送"}
+    return {
+        "ok": ok,
+        "state": first.get("state") if len(items) == 1 else ("sent" if ok else "partial"),
+        "detail": first.get("detail") or "",
+        "assumed": any(item.get("assumed") for item in items),
+        "items": items,
+        "sent": sum(1 for item in items if item.get("ok")),
+        "total": len(texts),
+    }
+
+
+def send(cfg, headers, raw, transport):
+    """发送纯文本、多气泡、图片、文件、本地图片表情或原生收藏表情。
+
+    一条微信消息里不会同时有图片和文字，所以这里也拒绝把 image/file 与
+    text/bubbles 混在一次请求里。原生收藏表情同样独占一条消息。
+    """
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    target = _target(payload.get("target"))
+    at = _at_list(payload, target)
+    has_text = bool(payload.get("text") or payload.get("bubbles"))
+    has_image = bool(payload.get("image") or payload.get("sticker"))
+    has_file = bool(payload.get("file"))
+    has_native = bool(payload.get("native_sticker"))
+    if sum((has_text, has_image, has_file, has_native)) != 1:
+        raise ControlError("text/bubbles、image/sticker、file、native_sticker 每次只能选一种")
+
+    if has_text:
+        return _send_text(cfg, transport, target, _bubbles(payload, cfg), at)
+
+    if has_native:
+        if at:
+            raise ControlError("原生收藏表情不能带 @")
+        sticker = _read_native_sticker(cfg, payload.get("native_sticker"))
+        if not hasattr(transport, "send_face"):
+            raise ControlError("发送器不支持原生表情", 500)
+        outcome = transport.send_face(target, sticker["md5"], confirm_seconds=0)
+        result = outcome.as_dict()
+        if result.get("state") == "not-ready":
+            raise ControlError(
+                "原生表情通道未就绪：请先在补丁版微信里手动发一条文字或表情，"
+                "捕获 sendemoji seed/envelope 后再试",
+                409,
+            )
+        result.update({
+            "kind": "native_sticker",
+            "md5": sticker["md5"],
+            "key": sticker["key"],
+            "name": sticker["name"] or sticker["key"],
+            "bytes": sticker["size"],
+        })
+        return result
+
+    if has_image:
+        if payload.get("image") and payload.get("sticker"):
+            raise ControlError("image 和 sticker 只能选一个")
+        media = (
+            _read_media(cfg, payload.get("image"), image=True)
+            if payload.get("image")
+            else _read_sticker(cfg, payload.get("sticker"))
+        )
+        if not hasattr(transport, "send_media"):
+            raise ControlError("发送器不支持媒体", 500)
+        outcome = transport.send_media(
+            target,
+            image_base64=media["base64"],
+            at_list=at,
+            confirm_seconds=cfg["echo_confirm_seconds"],
+        )
+        result = outcome.as_dict()
+        result.update({"kind": "sticker" if payload.get("sticker") else "image",
+                       "name": media.get("name") or media.get("key") or "",
+                       "bytes": media.get("size") or 0})
+        return result
+
+    media = _read_media(cfg, payload.get("file"), image=False)
+    if not hasattr(transport, "send_media"):
+        raise ControlError("发送器不支持媒体", 500)
+    requested_name = str(payload.get("file_name") or "").strip()
+    if requested_name:
+        requested_name = _SAFE_NAME.sub("_", requested_name).strip(" .")[:96]
+        if requested_name:
+            media["name"] = requested_name
+    outcome = transport.send_media(
         target,
-        text,
+        file_base64=media["base64"],
+        file_name=media["name"],
+        at_list=at,
         confirm_seconds=cfg["echo_confirm_seconds"],
     )
-    return outcome.as_dict()
+    result = outcome.as_dict()
+    result.update({"kind": "file", "name": media["name"], "bytes": media["size"]})
+    return result
+
+
+def read_conversations(cfg, headers, raw):
+    """读会话清单或某个会话的尾部。只读 transcript，不碰微信数据库。"""
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    state = _state_dir(cfg)
+    key = str(payload.get("chat") or payload.get("key") or "").strip()
+    if not key:
+        query = str(payload.get("query") or "").strip().lower()
+        items = transcript_mod.index(state)
+        if query:
+            items = [
+                item for item in items
+                if query in str(item.get("name") or "").lower()
+                or query in str(item.get("key") or "").lower()
+                or query in str(item.get("last_text") or "").lower()
+            ]
+        return {"ok": True, "chats": items[:MAX_READ_LIST], "state_dir": state}
+    try:
+        limit = int(payload.get("limit") or 50)
+    except (TypeError, ValueError):
+        limit = 50
+    limit = max(1, min(MAX_READ_CHAT, limit))
+    rows = transcript_mod.read(state, key, limit)
+    out = []
+    for row in rows:
+        entry = {
+            "ts": row.get("ts"),
+            "role": row.get("role"),
+            "sender": str(row.get("sender") or "")[:40],
+            "text": str(row.get("text") or "")[:4000],
+            "state": row.get("state") or "",
+            "ok": row.get("ok"),
+            "source": transcript_mod.source_of(row),
+        }
+        if row.get("at"):
+            entry["at"] = row.get("at")
+        out.append(entry)
+    return {"ok": True, "chat": key, "items": out, "count": len(out)}
+
+
+def memory(cfg, headers, raw):
+    """只读查询 MEMORY.md；给了 person 时附带这个人的画像。"""
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    query = str(payload.get("query") or "").strip()
+    try:
+        limit = int(payload.get("limit") or 8)
+    except (TypeError, ValueError):
+        limit = 8
+    limit = max(1, min(MAX_MEMORY_ENTRIES, limit))
+    state = _state_dir(cfg)
+    store = MemoryStore(os.path.join(state, "MEMORY.md"))
+    digest, entries = store.parse()
+    if query:
+        lowered = query.lower()
+        entries = [
+            item for item in entries
+            if lowered in str(item.get("body") or "").lower()
+            or lowered in str(item.get("stamp") or "").lower()
+        ]
+        if lowered not in digest.lower():
+            digest = ""
+    result = {
+        "ok": True,
+        "query": query,
+        "digest": digest[:4000],
+        "entries": entries[:limit],
+        "count": len(entries),
+    }
+    person = str(payload.get("person") or "").strip()
+    if person:
+        result["profile"] = _profile(state, person)
+    return result
+
+
+def _profile(state, person):
+    """读 profile.json 中某个人的结论，不做聊天内容检索。"""
+    try:
+        with open(os.path.join(state, "names.json"), encoding="utf-8") as handle:
+            names = json.load(handle)
+    except (OSError, ValueError):
+        names = {}
+    hit = ""
+    lowered = person.lower()
+    for wxid, item in names.items():
+        display = str((item or {}).get("name") or "")
+        if wxid == person or display == person or (display and lowered in display.lower()):
+            hit = wxid
+            break
+    if not hit and person.startswith("wxid_"):
+        hit = person
+    if not hit:
+        return {"found": False, "hint": "名字还没学到；请用 wxid 查询"}
+    try:
+        with open(os.path.join(state, "profile.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = {}
+    entry = (data or {}).get("user:" + hit) or {}
+    return {
+        "found": bool(entry),
+        "wxid": hit,
+        "name": str((names.get(hit) or {}).get("name") or ""),
+        "statements": [
+            {"text": str(item.get("text") or "")[:240], "key": item.get("key") or ""}
+            for item in (entry.get("statements") or [])[:10]
+        ],
+        "note": str(entry.get("note") or "")[:240],
+    }
+
+
+def schedule(cfg, headers, raw):
+    """创建、列出或取消本地提醒。真正发送由 bot 的后台线程负责。"""
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "list").strip().lower()
+    book = ScheduleBook(os.path.join(_state_dir(cfg), "schedules.json"))
+    if action == "list":
+        return {"ok": True, "items": book.list(include_done=bool(payload.get("all")))[-100:]}
+    if action == "cancel":
+        removed = book.cancel(str(payload.get("id") or ""))
+        return {"ok": removed, "id": str(payload.get("id") or ""),
+                "error": "" if removed else "没有找到可取消的提醒"}
+    if action != "add":
+        raise ControlError("action 只能是 add、list 或 cancel")
+    raw_targets = payload.get("targets") or payload.get("target")
+    if isinstance(raw_targets, str):
+        raw_targets = [raw_targets]
+    if not isinstance(raw_targets, list):
+        raise ControlError("targets 必须是数组")
+    try:
+        item = book.add(
+            raw_targets,
+            payload.get("text"),
+            payload.get("when"),
+            source="control",
+        )
+    except ScheduleError as error:
+        raise ControlError(str(error))
+    return {"ok": True, "item": item}
+
+
+def notify_admin(cfg, headers, raw, transport):
+    """显式配置的管理员通知；不接受调用方指定目标。"""
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise ControlError("text 不能为空")
+    if len(text) > MAX_TEXT_CHARS or "\n" in text or "\r" in text:
+        raise ControlError(f"通知必须是一行，且不超过 {MAX_TEXT_CHARS} 字")
+    target = str(cfg.get("admin_target") or "").strip()
+    if target.startswith(("group:", "user:")):
+        target = target.split(":", 1)[1].strip()
+    if not target:
+        raise ControlError("管理员目标未配置（admin_target）", 409)
+    payload = {"target": target, "text": text}
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return send(cfg, headers, raw, transport)

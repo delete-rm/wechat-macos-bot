@@ -1,0 +1,319 @@
+"""GUI 控制端接口测试：提醒、媒体目录、写保护与令牌掩码。
+
+只使用临时目录和进程内 HTTP 服务，不启动微信、不写正式 state_dir。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from gui import schema, server
+
+
+class GuiControlTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.state = os.path.join(self._tmp.name, "state")
+        self.media = os.path.join(self._tmp.name, "media")
+        os.makedirs(self.state)
+        os.makedirs(self.media)
+        self._old_env = os.environ.get("WXBOT_STATE_DIR")
+        self._old_config = server.CONFIG_PATH
+        os.environ["WXBOT_STATE_DIR"] = self.state
+        self.config_path = os.path.join(self._tmp.name, "bot_config.json")
+        server.CONFIG_PATH = self.config_path
+        token = "c" * 24
+        with open(self.config_path, "w", encoding="utf-8") as handle:
+            json.dump({
+                "control_token": token,
+                "control_media_dir": self.media,
+                "state_dir": self.state,
+            }, handle)
+        self.addCleanup(self.restore)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop_server)
+
+    def restore(self):
+        server.CONFIG_PATH = self._old_config
+        if self._old_env is None:
+            os.environ.pop("WXBOT_STATE_DIR", None)
+        else:
+            os.environ["WXBOT_STATE_DIR"] = self._old_env
+
+    def stop_server(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+
+    def request(self, path, payload=None, *, origin=None, host=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if origin is not None:
+            headers["Origin"] = origin
+        if host is not None:
+            headers["Host"] = host
+        request = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read().decode("utf-8"))
+
+    def future(self):
+        import time
+        return time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(time.time() + 3600)
+        )
+
+    def test_schema_has_control_fields_and_token_is_secret(self):
+        keys = schema.keys()
+        for key in (
+            "control_token", "control_media_dir", "control_max_image_mb",
+            "control_max_file_mb", "control_max_bubbles", "admin_target",
+            "schedule_poll_seconds",
+        ):
+            self.assertIn(key, keys)
+        self.assertIn("control_token", schema.SECRET_KEYS)
+        fields = {field["key"]: field for field in schema.all_fields()}
+        self.assertEqual(fields["control_token"]["type"], "password")
+        self.assertIn("24", fields["control_token"]["help"])
+
+    def test_state_masks_control_token(self):
+        status, data = self.request("/api/state")
+        self.assertEqual(status, 200)
+        view = data["config"]["values"]
+        self.assertNotIn("c" * 24, json.dumps(data, ensure_ascii=False))
+        self.assertTrue(view["control_token__set"])
+        self.assertIn("\u2026", view["control_token"])
+        self.assertEqual(data["schedule"]["pending"], 0)
+        self.assertEqual(os.path.realpath(data["media"]["dir"]), os.path.realpath(self.media))
+
+    def test_masked_secret_is_not_written_back(self):
+        status, data = self.request("/api/state")
+        self.assertEqual(status, 200)
+        masked = data["config"]["values"]["control_token"]
+        self.assertEqual(masked, "cccc\u2026cccc")
+        status, result = self.request(
+            "/api/config", {"control_token": masked, "bot_name": "改名测试"}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+        with open(self.config_path, encoding="utf-8") as handle:
+            saved = json.load(handle)
+        self.assertEqual(saved["control_token"], "c" * 24)
+        self.assertEqual(saved["bot_name"], "改名测试")
+
+    def test_isolated_state_applies_to_every_runtime_file(self):
+        """WXBOT_STATE_DIR 必须隔离记忆、表情、日志和启动输出。"""
+        self.assertEqual(server.memory_path(), os.path.join(self.state, "MEMORY.md"))
+        self.assertEqual(
+            server.sticker_book_path(), os.path.join(self.state, "sticker_book.json")
+        )
+        log = server.read_log()
+        self.assertEqual(log["path"], os.path.join(self.state, "bot.test.log"))
+        self.assertEqual(
+            server.stdout_path(), os.path.join(self.state, "bot.out")
+        )
+
+    def test_schedule_add_list_and_cancel(self):
+        payload = {
+            "action": "add",
+            "targets": ["wxid_alice"],
+            "text": "喝水",
+            "when": self.future(),
+        }
+        status, data = self.request("/api/schedule", payload)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        item = data["item"]
+        self.assertEqual(item["targets"], ["wxid_alice"])
+        self.assertEqual(item["source"], "gui")
+
+        status, listed = self.request("/api/schedule")
+        self.assertEqual(status, 200)
+        self.assertEqual(listed["pending"], 1)
+        self.assertEqual(listed["items"][0]["id"], item["id"])
+
+        status, cancelled = self.request(
+            "/api/schedule", {"action": "cancel", "id": item["id"]}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(cancelled["ok"])
+        self.assertEqual(cancelled["pending"], 0)
+        status, listed = self.request("/api/schedule")
+        self.assertEqual(listed["items"][0]["status"], "cancelled")
+
+    def test_schedule_rejects_bad_target_and_bad_time(self):
+        for payload in (
+            {"action": "add", "targets": ["alice"], "text": "x", "when": self.future()},
+            {"action": "add", "targets": ["wxid_a"], "text": "x", "when": "tomorrow"},
+        ):
+            status, data = self.request("/api/schedule", payload)
+            self.assertEqual(status, 400)
+            self.assertFalse(data["ok"])
+
+    def test_schedule_post_checks_host_and_origin(self):
+        payload = {"action": "list"}
+        status, _ = self.request("/api/schedule", payload, origin="http://evil.example")
+        self.assertEqual(status, 403)
+        status, _ = self.request(
+            "/api/schedule", payload, host=f"evil.example:{self.port}"
+        )
+        self.assertEqual(status, 403)
+
+    def test_schedule_get_is_limited(self):
+        from botlib.schedule import ScheduleBook
+
+        book = ScheduleBook(os.path.join(self.state, "schedules.json"))
+        for index in range(server.MAX_SCHEDULE_ITEMS + 2):
+            book.add(["wxid_a"], "提醒 %d" % index, self.future())
+        data = server.read_schedule()
+        self.assertEqual(len(data["items"]), server.MAX_SCHEDULE_ITEMS)
+        self.assertTrue(data["limited"])
+        self.assertEqual(data["total"], server.MAX_SCHEDULE_ITEMS + 2)
+        self.assertLessEqual(data["pending"], server.MAX_SCHEDULE_ITEMS + 2)
+
+    def test_notify_requires_admin_target(self):
+        status, data = self.request(
+            "/api/notify", {"text": "微信机器人管理员通知连通测试"}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["ok"])
+        self.assertIn("admin_target", data["error"])
+
+    def test_notify_rejects_multiline_and_oversized_text(self):
+        with open(self.config_path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+        raw["admin_target"] = "wxid_admin"
+        with open(self.config_path, "w", encoding="utf-8") as handle:
+            json.dump(raw, handle)
+        for text in ("第一行\n第二行", "x" * 501):
+            status, data = self.request("/api/notify", {"text": text})
+            self.assertEqual(status, 400)
+            self.assertFalse(data["ok"])
+
+    def test_notify_uses_configured_target_once(self):
+        with open(self.config_path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+        raw["admin_target"] = "user:wxid_admin"
+        with open(self.config_path, "w", encoding="utf-8") as handle:
+            json.dump(raw, handle)
+
+        calls = []
+
+        class FakeOutcome:
+            ok = True
+            assumed = False
+
+            @staticmethod
+            def as_dict():
+                return {"ok": True, "state": "ok", "detail": "", "assumed": False}
+
+        class FakeTransport:
+            def send(self, target, text, at_wxid="", at_list=None, confirm_seconds=0.0):
+                calls.append((target, text, at_list or [], confirm_seconds))
+                return FakeOutcome()
+
+        original = server._admin_transport
+        server._admin_transport = lambda: FakeTransport()
+        try:
+            status, data = self.request(
+                "/api/notify", {"text": "微信机器人管理员通知连通测试"}
+            )
+        finally:
+            server._admin_transport = original
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(calls[0][0], "wxid_admin")
+        self.assertEqual(calls[0][1], "微信机器人管理员通知连通测试")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("control_token", json.dumps(data, ensure_ascii=False))
+
+    def test_media_lists_only_direct_files_inside_root(self):
+        with open(os.path.join(self.media, "photo.png"), "wb") as handle:
+            handle.write(b"abc")
+        nested = os.path.join(self.media, "nested")
+        os.makedirs(nested)
+        with open(os.path.join(nested, "secret.txt"), "w", encoding="utf-8") as handle:
+            handle.write("secret")
+        outside = os.path.join(self._tmp.name, "outside.txt")
+        with open(outside, "w", encoding="utf-8") as handle:
+            handle.write("outside")
+        os.symlink(outside, os.path.join(self.media, "escape.txt"))
+        os.symlink(nested, os.path.join(self.media, "nested-link"))
+
+        status, data = self.request("/api/media")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        names = [item["name"] for item in data["files"]]
+        self.assertEqual(names, ["photo.png"])
+        self.assertEqual(data["files"][0]["bytes"], 3)
+        self.assertEqual(data["files"][0]["ext"], ".png")
+        self.assertNotIn("secret.txt", names)
+        self.assertNotIn("escape.txt", names)
+        self.assertEqual(os.path.realpath(data["dir"]), os.path.realpath(self.media))
+
+    def test_media_uses_state_dir_override_for_default_root(self):
+        with open(self.config_path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+        raw.pop("control_media_dir")
+        with open(self.config_path, "w", encoding="utf-8") as handle:
+            json.dump(raw, handle)
+        inbox = os.path.join(self.state, "control_inbox")
+        os.makedirs(inbox)
+        with open(os.path.join(inbox, "note.txt"), "w", encoding="utf-8") as handle:
+            handle.write("hi")
+        status, data = self.request("/api/media")
+        self.assertEqual(status, 200)
+        self.assertEqual(os.path.realpath(data["dir"]), os.path.realpath(inbox))
+        self.assertEqual([item["name"] for item in data["files"]], ["note.txt"])
+
+    def test_media_get_is_read_only_and_unknown_post_rejected(self):
+        status, data = self.request("/api/media", {})
+        self.assertEqual(status, 404)
+        self.assertFalse(data["ok"])
+
+    def test_index_contains_schedule_and_media_cards_with_draft_preservation(self):
+        index = server.INDEX_PATH
+        with open(index, encoding="utf-8") as handle:
+            html = handle.read()
+        for text in (
+            'id="schedule"', 'id="media"', 'schedule-when', 'schedule-targets',
+            'schedule-text', 'scheduleBuilt', '控制媒体',
+            "文字与图片/文件在微信里是不同消息",
+            'key === "control_token"',
+            'id="tasks"', "renderTaskRows", "syncTaskDraft", "loadTasks()",
+        ):
+            self.assertIn(text, html)
+        self.assertNotIn("type=\"file\"", html)
+
+    def test_tasks_get_has_ok_contract_for_frontend(self):
+        status, data = self.request("/api/tasks")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["items"], [])
+        self.assertEqual(data["active"], 0)
+        self.assertEqual(data["total"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

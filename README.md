@@ -195,7 +195,12 @@ GUI 的「签名 / 沙盒」一项也会同时校验主程序与子 app；不通
 | `web_search` / `web_search_honest` | 查黑话/热梗，查不到就承认 |
 | `max_images_per_turn` | 每轮最多几张图，直接控制 token |
 | `night_targets` / `night_time` | 定时晚安的目标与时间 |
-| `control_token` | 可选。启用本机 `/control/send`；留空即关闭 |
+| `control_token` | 可选。启用本机 `/control/*`；至少 24 字符，留空即关闭 |
+| `control_media_dir` | 控制端可发送的图片/文件目录；留空用 `<state_dir>/control_inbox` |
+| `control_max_image_mb` / `control_max_file_mb` | 控制端图片/文件大小上限，默认 10 / 25 MiB |
+| `control_max_bubbles` | 一次控制发送最多几个气泡，默认 5 |
+| `admin_target` | `wechat_notify_admin` 的唯一目标；留空则禁用管理员通知 |
+| `schedule_poll_seconds` | 一次性提醒的巡检间隔，默认 15 秒 |
 
 > `bot_config.json` 含 API Key 和账号信息，已被 `.gitignore` 忽略。
 > 不要提交、不要打包分享。
@@ -206,8 +211,9 @@ GUI 的「签名 / 沙盒」一项也会同时校验主程序与子 app；不通
 插件页会出现一张「微信机器人」卡片，同时管理两件事：
 
 - **微信 ClawBot 通道**：扫码绑定官方「微信ClawBot」，在微信里直接和 DSH 对话；
-- **本机 onebot**：读取 `GET /health`、调 `wxbot.sh start|stop`，
-  并通过 `POST /control/send` 发一条受控纯文本。
+- **本机 onebot**：读取 `http://127.0.0.1:36060/health`、调 `wxbot.sh start|stop`，
+  并通过 `POST /control/*` 读取会话尾部、发送文字/多气泡/图片/文件/本地表情、
+  查询记忆、创建一次性提醒和通知管理员。
 
 它不会注入微信、操作 Frida 或读取聊天数据库。卡片里的「本机配置」可以填
 `projectRoot` 和 `controlToken`；`controlToken` 必须与 `bot_config.json` 的
@@ -235,9 +241,33 @@ GUI 的「签名 / 沙盒」一项也会同时校验主程序与子 app；不通
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-`/control/send` 只监听本机回环地址，要求 Bearer 令牌，拒绝换行和超过 500 字的内容，
-并复用正常回复的回声确认与 outbox 语义。`control_token` 与 onebot 自己的 `token`
-是两把独立的钥匙。
+控制接口只监听本机回环地址，要求 Bearer 令牌，并复用正常回复的回声确认与
+outbox 语义。`control_token` 与 onebot 自己的 `token` 是两把独立的钥匙。
+
+第一批控制能力包括：
+
+- `POST /control/read`：只读 bot 自己写的 transcript，按会话读尾部或列会话；
+- `POST /control/send`：单条文字、最多 5 个气泡（仅第一条 @）、群内最多 @ 5 人、
+  控制目录内的图片/文件、本地表情词典里的图片表情，以及已学习表情的原生收藏表情
+  （`native_sticker`，需补丁版先捕获到 sendemoji seed/envelope）；
+- `POST /control/memory`：只读查询 `MEMORY.md` 和某人的画像结论；
+- `POST /control/schedule`：列出、创建、取消持久化的一次性提醒；
+- `POST /control/notify`：只发给配置好的 `admin_target`，调用方不能改目标。
+
+发送媒体前，把文件放进 `control_media_dir`（默认 `<state_dir>/control_inbox`），
+工具只接受该目录内的相对路径。这样模型即使被聊天内容诱导，也读不到目录外的
+`~/.ssh` 之类文件。图片默认 10 MiB，文件默认 25 MiB；微信里文字和图片/文件
+是不同消息，不能在一次请求里混发。
+
+微信原生「收藏表情」走补丁版 `script.js` 的 `#emoji:<md5>` 触发器，不需要重建
+onebot。它要求 `StickerBook` 里已有 `md5:` 键、原图仍在 `state_dir` 内，并且
+补丁版微信至少捕获过一次真实发送（seed/envelope）。首次直接调用会返回 409 和
+“请先手动发一条文字或表情”，不会伪装成成功；成功回执只代表 slot13 已提交，
+原生表情没有可靠的文本回声。`sha:` 键只能作为普通图片表情发送，不能走原生通道。
+
+`wechat_task` 会在新的 DSH 会话里执行较长的后台任务，结果、工具日志和文本产物
+都会写进共享队列；GUI 的「后台任务」和 DSH 卡片看到的是同一份队列。GUI 只负责
+入队，DSH 插件是唯一执行器，因此浏览器请求不会拿到启动 agent 的能力。
 
 插件自身的安装、配置和边界说明见
 [`dsh-onebot-control/README.md`](dsh-onebot-control/README.md)。
@@ -248,9 +278,11 @@ GUI 只绑定 `127.0.0.1:36061`，并校验请求来源。可以：
 
 - 编辑并热加载配置；
 - 查看会话、撤回记录、图片仓库、待补发队列、记忆、画像、名字、表情词典；
+- 管理一次性提醒、查看控制媒体目录，并测试管理员通知；
 - 检查环境、生成补丁版、打包分享；
 - 启动 / 重启 / 停止整条链路，测试模型与发送通道；
-- 查看日志。
+- 查看日志；
+- 在「后台任务」里派发、查看、取消与 DSH 共享的后台任务。
 
 ## 常见问题
 
@@ -290,7 +322,7 @@ onebot_release/       onebot 脚本与各版本微信偏移表（二进制不进
 wechat_chatter/       上游 wechat_chatter 的逆向工程与 Go 源码（GPL-3.0）
 dsh-onebot-control/   可选 DSH 插件：一张卡片管理 ClawBot 通道与本机 onebot
 tools/check_release.py 发布前检查：链接、大件、隐私、许可证
-tests/                307 项单测，不依赖微信和网络
+tests/                单测，不依赖微信和网络
 patch_wechat.sh       打补丁 / 注入 / 重签 / 安装
 sign_bot.sh           校验或修复签名与 entitlements
 wxbot.sh              命令行启停整条链路

@@ -35,7 +35,17 @@
         # Same loopback server, separate bearer token. Keep this equal to
         # control_token in bot_config.json; empty disables onebot_send.
         controlToken: ''
+        # Timeout for loopback control calls, including reading the response.
+        controlTimeoutMs: 30000
         # Refuse a send above this length so a model cannot flood a chat.
         maxSendChars: 500
         # Stop and start can take a while when WeChat and onebot reconnect.
         commandTimeoutSeconds: 45
+        # Background tasks run in fresh DSH sessions. The GUI only enqueues;
+        # this plugin is the sole executor for the shared queue.
+        agentPreset: standard
+        # Empty means <bot state_dir>/.wechatbot-tasks. A relative path is
+        # resolved against projectRoot.
+        taskRoot: ''
+        taskPollSeconds: 3
+        taskMaxConcurrent: 1
