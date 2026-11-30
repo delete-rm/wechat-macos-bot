@@ -40,7 +40,7 @@
 在 DSH 的「发现」页添加索引：
 
 ```text
-https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/main/dsh-onebot-control/market/index.json
+https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/refs/heads/main/dsh-onebot-control/market/index.json
 ```
 
 然后点安装。市场插件默认关闭：先在「设置 → 插件」启用

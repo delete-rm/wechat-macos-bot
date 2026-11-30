@@ -45,6 +45,11 @@ REQUIRED_LINKS = {
     "https://frida.re",
 }
 
+MARKET_INDEX_URL = (
+    "https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/"
+    "refs/heads/main/dsh-onebot-control/market/index.json"
+)
+
 
 def tracked_files():
     result = subprocess.run(
@@ -156,6 +161,34 @@ def check_docs():
     return bad or ok("文档中的脚本名与上游链接一致")
 
 
+def check_market_index_url():
+    """市场地址必须绕过 raw 的 ``main`` 缓存。
+
+    GitHub 的 ``/main/`` raw 路径在部分区域会继续回旧文件；同一个索引用
+    ``/refs/heads/main/`` 就能读到当前分支。这里把两种 README 都检查一遍，
+    避免新用户照着文档装到旧版插件。
+    """
+    print("[DSH 市场索引]")
+    bad = 0
+    for rel in ("README.md", "dsh-onebot-control/README.md"):
+        path = os.path.join(ROOT, rel)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        except OSError:
+            bad += fail("读不到 %s" % rel)
+            continue
+        if MARKET_INDEX_URL not in text:
+            bad += fail("%s 缺少稳定的市场索引地址" % rel)
+        stale = (
+            "raw.githubusercontent.com/delete-rm/wechat-macos-bot/"
+            "main/dsh-onebot-control/market/index.json"
+        )
+        if stale in text:
+            bad += fail("%s 仍使用会命中旧缓存的 /main/ 索引" % rel)
+    return bad or ok("市场索引地址使用 refs/heads/main")
+
+
 def online_check():
     print("[链接]")
     bad = 0
@@ -181,6 +214,7 @@ def main():
     failures += check_license()
     failures += check_readme()
     failures += check_docs()
+    failures += check_market_index_url()
     if "--online" in sys.argv[1:]:
         failures += online_check()
     print()

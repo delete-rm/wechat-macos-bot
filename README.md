@@ -224,7 +224,7 @@ GUI 的「签名 / 沙盒」一项也会同时校验主程序与子 app；不通
 1. 打开「插件 → 发现」，添加索引：
 
    ```text
-   https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/main/dsh-onebot-control/market/index.json
+   https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/refs/heads/main/dsh-onebot-control/market/index.json
    ```
 
 2. 安装「微信机器人」，在「插件 → 已安装」里启用；
