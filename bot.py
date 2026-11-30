@@ -34,6 +34,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler
 
 from botlib import config as config_mod
+from botlib import control as control_mod
 from botlib import gate, llm, media
 from botlib import imgcache as imgcache_mod
 from botlib import imageindex as imageindex_mod
@@ -1034,6 +1035,10 @@ def outbox_loop():
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/control/send":
+            self._control_send()
+            return
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
         self.send_response(200)
@@ -1057,6 +1062,41 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(404)
         self.end_headers()
+
+    def _control_send(self):
+        """本机控制端发送入口：独立令牌 + 只发单条文本。
+
+        不碰 onebot 回调入口，也不接受图片、@ 或任意路径。复用 TRANSPORT.send，
+        所以回声确认、not-ready 判定和发送超时语义和其它回复完全一致。
+        """
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            result = control_mod.send(CFG, self.headers, raw, TRANSPORT)
+        except control_mod.ControlError as error:
+            self._json({"ok": False, "error": str(error)}, error.status)
+            return
+        try:
+            detail = json.loads(raw.decode("utf-8"))
+        except Exception:
+            detail = {}
+        log(
+            "[control] send %s [%s] %s"
+            % (
+                str(detail.get("target") or "")[:24],
+                result.get("state"),
+                str(detail.get("text") or "")[:60],
+            )
+        )
+        self._json(result, 200 if result.get("ok") else 502)
+
+    def _json(self, payload, status=200):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass

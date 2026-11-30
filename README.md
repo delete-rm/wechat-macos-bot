@@ -195,9 +195,33 @@ GUI 的「签名 / 沙盒」一项也会同时校验主程序与子 app；不通
 | `web_search` / `web_search_honest` | 查黑话/热梗，查不到就承认 |
 | `max_images_per_turn` | 每轮最多几张图，直接控制 token |
 | `night_targets` / `night_time` | 定时晚安的目标与时间 |
+| `control_token` | 可选。启用本机 `/control/send`；留空即关闭 |
 
 > `bot_config.json` 含 API Key 和账号信息，已被 `.gitignore` 忽略。
 > 不要提交、不要打包分享。
+
+### 让 DSH 通过 ClawBot 管理这个 bot
+
+仓库附带的 `dsh-onebot-control/` 是一个独立 DSH 本地插件，只做四件事：
+
+- 读 `GET /health`
+- 调 `wxbot.sh start` / `stop`
+- 调 `POST /control/send` 发一条纯文本
+
+它不会注入微信、操作 Frida 或读取聊天数据库。启用发送功能需要两步：
+
+1. 在 `bot_config.json` 写入至少 24 字符的随机 `control_token`
+2. 在 DSH 插件配置里填入同一把 `controlToken`
+
+生成示例：
+
+```bash
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+```
+
+`/control/send` 只监听本机回环地址，要求 Bearer 令牌，拒绝换行和超过 500 字的内容，
+并复用正常回复的回声确认与 outbox 语义。`control_token` 与 onebot 自己的 `token`
+是两把独立的钥匙。
 
 ## 管理界面
 
@@ -245,8 +269,9 @@ botlib/               解析、媒体、记忆、画像、提示词、传输、�
 gui/                  本地 HTTP 服务、单页管理界面、部署与打包
 onebot_release/       onebot 脚本与各版本微信偏移表（二进制不进仓库）
 wechat_chatter/       上游 wechat_chatter 的逆向工程与 Go 源码（GPL-3.0）
+dsh-onebot-control/   可选 DSH 插件：在 ClawBot 会话里读取/启停/发送
 tools/check_release.py 发布前检查：链接、大件、隐私、许可证
-tests/                301 项单测，不依赖微信和网络
+tests/                307 项单测，不依赖微信和网络
 patch_wechat.sh       打补丁 / 注入 / 重签 / 安装
 sign_bot.sh           校验或修复签名与 entitlements
 wxbot.sh              命令行启停整条链路

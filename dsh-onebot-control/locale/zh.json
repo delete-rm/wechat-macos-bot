@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OneBot 微信机器人控制",
+    "description": "在 DSH 会话里读取、启动、停止本机 onebot 微信机器人，并通过受控接口发一条纯文本。",
+    "detail": "README.md"
+  }
+}

@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import botlib
 from botlib import config, gate, llm
+from botlib import control as control_mod
 from botlib import contacts as contacts_mod
 from botlib import profile as profile_mod
 from botlib import night as night_mod
@@ -85,6 +86,72 @@ class ConfigTests(unittest.TestCase):
     def test_web_search_timeout_is_clamped(self):
         self.assertEqual(config.normalize({"web_search_timeout": 0})["web_search_timeout"], 3)
         self.assertEqual(config.normalize({"web_search_timeout": 999})["web_search_timeout"], 30)
+
+    def test_control_token_is_optional_but_short_values_are_rejected(self):
+        self.assertEqual(config.normalize({})["control_token"], "")
+        with self.assertRaises(ValueError):
+            config.normalize({"control_token": "too-short"})
+        token = "c" * 24
+        self.assertEqual(config.normalize({"control_token": token})["control_token"], token)
+
+
+class ControlSendTests(unittest.TestCase):
+    TOKEN = "c" * 24
+
+    class _Transport:
+        def __init__(self):
+            self.calls = []
+            self.outcome = type("Outcome", (), {
+                "ok": True,
+                "as_dict": lambda self: {"ok": True, "state": "ok", "detail": "", "assumed": False},
+            })()
+
+        def send(self, target, text, confirm_seconds=0.0):
+            self.calls.append((target, text, confirm_seconds))
+            return self.outcome
+
+    def _cfg(self, token=None):
+        cfg = config.normalize({"control_token": self.TOKEN if token is None else token})
+        cfg["echo_confirm_seconds"] = 5.0
+        return cfg
+
+    def _send(self, payload, token=None, cfg=None):
+        headers = {"Authorization": "Bearer " + (self.TOKEN if token is None else token)}
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        transport = self._Transport()
+        result = control_mod.send(cfg or self._cfg(), headers, raw, transport)
+        return result, transport
+
+    def test_disabled_without_token(self):
+        with self.assertRaises(control_mod.ControlError) as caught:
+            control_mod.send(self._cfg(""), {"Authorization": "Bearer x"}, b"{}", self._Transport())
+        self.assertEqual(caught.exception.status, 404)
+
+    def test_rejects_wrong_and_missing_bearer(self):
+        for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": self.TOKEN}):
+            with self.assertRaises(control_mod.ControlError) as caught:
+                control_mod.send(self._cfg(), headers, b'{"target":"wxid_a","text":"hi"}', self._Transport())
+            self.assertEqual(caught.exception.status, 401)
+
+    def test_rejects_bad_json_and_non_object(self):
+        for raw in (b"not json", b"[]", b"null"):
+            with self.assertRaises(control_mod.ControlError):
+                _, _ = self._send(raw)
+
+    def test_rejects_empty_newline_and_oversized_text(self):
+        for payload in (
+            {"target": "", "text": "hi"},
+            {"target": "wxid_a", "text": ""},
+            {"target": "wxid_a", "text": "line1\nline2"},
+            {"target": "wxid_a", "text": "x" * (control_mod.MAX_TEXT_CHARS + 1)},
+        ):
+            with self.assertRaises(control_mod.ControlError):
+                self._send(payload)
+
+    def test_success_uses_transport_once(self):
+        result, transport = self._send({"target": "123@chatroom", "text": "收到"})
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(transport.calls, [("123@chatroom", "收到", 5.0)])
 
 
 class DedupeTests(unittest.TestCase):

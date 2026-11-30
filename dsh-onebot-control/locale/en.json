@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OneBot WeChat Control",
+    "description": "Inspect, start, and stop a local onebot WeChat bot from DSH, and send one guarded text message.",
+    "detail": "README.md"
+  }
+}

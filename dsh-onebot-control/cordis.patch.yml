@@ -1,0 +1,17 @@
+# dsh-onebot-control: expose narrow, local-only controls for the onebot WeChat bot.
+- insert:
+    - id: dsh-onebot-control
+      name: 'dsh-onebot-control'
+      config:
+        # Absolute path to the WeChat bot checkout containing wxbot.sh and
+        # bot.py. Leave empty to use the parent of this plugin package.
+        projectRoot: ''
+        # The bot's loopback health endpoint.
+        healthUrl: 'http://127.0.0.1:36060/health'
+        # Same loopback server, separate bearer token. Keep this equal to
+        # control_token in bot_config.json; empty disables onebot_send.
+        controlToken: ''
+        # Refuse a send above this length so a model cannot flood a chat.
+        maxSendChars: 500
+        # Stop and start can take a while when WeChat and onebot reconnect.
+        commandTimeoutSeconds: 45
