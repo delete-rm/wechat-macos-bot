@@ -51,6 +51,8 @@ REQUIRED_POLICY_FILES = ("PRIVACY.md", "SECURITY.md", "CONTRIBUTING.md")
 PRIVATE_IGNORES = (
     "bot_config.json",
     "schedules.json",
+    "schedules.json.lock",
+    "schedules.json.*.tmp",
     "control_inbox/",
     ".env",
     "state/",

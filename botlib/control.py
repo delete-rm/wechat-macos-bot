@@ -58,6 +58,11 @@ def _authorize(cfg, headers):
         raise ControlError("unauthorized", 401)
 
 
+def authorize(cfg, headers):
+    """Public authorization check for callers that must reject before reading."""
+    _authorize(cfg, headers)
+
+
 def _json_body(raw):
     if not raw or len(raw) > MAX_BODY_BYTES:
         raise ControlError("请求体大小无效")

@@ -22,10 +22,12 @@ hook、第三方 onebot 构建不在支持范围内。
 ## 安全边界
 
 - 控制接口只监听 `127.0.0.1`，要求 Bearer `control_token`；
+- onebot 回调要求 `X-Signature: sha1=HMAC-SHA1(body, token)`；`event_token` 留空时继承 `token`，缺失或篡改一律拒绝；
 - 媒体只能来自 `control_media_dir` 的相对路径，拒绝越界、符号链接和超限文件；
 - 管理员通知固定发往 `admin_target`，模型不能改目标；
 - 不提供任意 shell、任意路径读取或任意上传；
-- GUI 校验 Host/Origin，不把令牌回传给页面或日志。
+- GUI 的所有 `/api/*`（含 GET）校验 Host/Origin/Sec-Fetch-Site，不把令牌回传给页面或日志；
+- 配置文件以 `0600` 原子落盘，提醒文件使用跨进程锁和随机临时文件，损坏时拒绝覆盖。
 
 这些边界不能替代操作系统账户隔离。不要把 GUI 端口转发到公网，不要在不信任
 的机器上保存长期有效的模型密钥。

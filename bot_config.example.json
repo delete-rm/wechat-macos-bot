@@ -4,6 +4,7 @@
   "model": "your-model-name",
   "onebot": "http://127.0.0.1:58080",
   "token": "MuseBot",
+  "event_token": "",
   "control_token": "",
   "control_media_dir": "",
   "control_max_image_mb": 10,

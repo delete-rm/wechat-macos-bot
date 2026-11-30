@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -82,11 +83,32 @@ def read_config():
 
 
 def write_config(raw):
-    tmp = CONFIG_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(raw, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
-    os.replace(tmp, CONFIG_PATH)
+    directory = os.path.dirname(os.path.abspath(CONFIG_PATH))
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    tmp = os.path.join(
+        directory, f".{os.path.basename(CONFIG_PATH)}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    )
+    descriptor = None
+    try:
+        descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            descriptor = None
+            json.dump(raw, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, CONFIG_PATH)
+        try:
+            os.chmod(CONFIG_PATH, 0o600)
+        except OSError:
+            pass
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
 
 
 def mask(value):
@@ -890,6 +912,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path in ("/", "/index.html"):
             self._send_file(INDEX_PATH, "text/html; charset=utf-8")
+        elif path.startswith("/api/") and not self._trusted():
+            self._json({"ok": False, "error": "forbidden origin"}, 403)
         elif path == "/api/state":
             self._json(
                 {
@@ -1076,6 +1100,11 @@ class Handler(BaseHTTPRequestHandler):
     def _trusted(self):
         host = str(self.headers.get("Host") or "")
         if not re.match(r"^(127\.0\.0\.1|localhost)(:\d+)?$", host):
+            return False
+        # Browsers send Sec-Fetch-Site on cross-origin requests.  Reject the
+        # browser-generated cross-site values even when Origin is stripped.
+        fetch_site = str(self.headers.get("Sec-Fetch-Site") or "").lower()
+        if fetch_site in ("cross-site", "same-site"):
             return False
         origin = self.headers.get("Origin")
         if origin and not re.match(

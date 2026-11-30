@@ -22,6 +22,10 @@ DEFAULTS = {
     # 给本机 DSH/GUI 之类的控制端用的独立令牌。和 onebot 的 token 分开：
     # 泄露一个不会顺带暴露另一个，也方便单独轮换。留空 = 关闭 /control/send。
     "control_token": "",
+    # onebot posts events with X-Signature: sha1=HMAC_SHA1(body, token).
+    # Empty = inherit the onebot ``token`` below.  This keeps old configs
+    # protected and still rejects unsigned or tampered events.
+    "event_token": "",
     # 控制端的媒体目录。只允许从这里读取要发送的图片/文件，
     # 不接受任意绝对路径，避免模型被诱导去发 ~/.ssh 之类的文件。
     "control_media_dir": "",
@@ -175,6 +179,7 @@ def normalize(raw, base_dir="."):
     cfg["control_token"] = str(cfg.get("control_token") or "").strip()
     if cfg["control_token"] and len(cfg["control_token"]) < 24:
         raise ValueError("control_token 至少 24 个字符；留空表示关闭 /control/send")
+    cfg["event_token"] = str(cfg.get("event_token") or cfg.get("token") or "").strip()
     cfg["control_media_dir"] = str(cfg.get("control_media_dir") or "").strip()
     cfg["control_max_image_mb"] = _clamp(
         _as_int(cfg.get("control_max_image_mb"), 10), 1, 25

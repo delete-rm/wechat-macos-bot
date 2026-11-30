@@ -382,6 +382,13 @@ GROUPS = [
                 "help": "启动 onebot 时用的 token。留空表示不修改。",
             },
             {
+                "key": "event_token",
+                "label": "入站事件签名令牌",
+                "type": "password",
+                "help": "onebot 回调事件用 HMAC-SHA1 签名；留空自动继承上面的 onebot 令牌。"
+                        "只有上游改成另一个密钥时才需要单独填写。",
+            },
+            {
                 "key": "echo_confirm_seconds",
                 "label": "回声确认（秒）",
                 "type": "number",
@@ -473,7 +480,7 @@ GROUPS = [
     },
 ]
 
-SECRET_KEYS = {"api_key", "token", "control_token"}
+SECRET_KEYS = {"api_key", "token", "event_token", "control_token"}
 
 
 def all_fields():

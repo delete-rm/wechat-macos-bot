@@ -14,12 +14,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 MAX_TARGETS = 5
 MAX_TEXT = 2000
@@ -104,26 +106,66 @@ class ScheduleBook:
         self._clock = clock or time.time
         self._lock = threading.Lock()
 
+    @contextmanager
+    def _file_lock(self, exclusive=True):
+        """Cross-process transaction lock for the JSON file.
+
+        A thread lock alone is not enough: bot.py, the GUI and the control
+        process each build their own ``ScheduleBook`` around the same file.
+        Without an OS lock the last writer silently discards concurrent
+        additions and status changes.
+        """
+        directory = os.path.dirname(self.path)
+        if directory:
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+        descriptor = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(
+                descriptor,
+                fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH,
+            )
+            yield
+        finally:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+
     def _load(self):
         try:
             with open(self.path, encoding="utf-8") as handle:
                 data = json.load(handle)
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError) as error:
+            raise ScheduleError(f"提醒文件损坏，拒绝覆盖：{error}") from error
+        if not isinstance(data, dict):
+            raise ScheduleError("提醒文件格式无效，拒绝覆盖")
+        items = data.get("items", [])
+        if items is None:
+            items = []
+        if not isinstance(items, list):
+            raise ScheduleError("提醒文件 items 字段无效，拒绝覆盖")
+        return {"items": items}
 
     def _save(self, items):
         directory = os.path.dirname(self.path)
         if directory:
-            os.makedirs(directory, exist_ok=True)
-        tmp = self.path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump({"items": items}, handle, ensure_ascii=False, indent=1)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, self.path)
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+        tmp = f"{self.path}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"items": items}, handle, ensure_ascii=False, indent=1)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, self.path)
+        finally:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
 
     def add(self, targets, text, when, source="control"):
         body = str(text or "").strip()
@@ -156,7 +198,7 @@ class ScheduleBook:
             "delivered": {},
             "error": "",
         }
-        with self._lock:
+        with self._lock, self._file_lock():
             data = self._load()
             items = list(data.get("items") or [])
             pending = [row for row in items if row.get("status") in ("pending", "claimed")]
@@ -167,7 +209,8 @@ class ScheduleBook:
         return item
 
     def list(self, include_done=True):
-        items = list(self._load().get("items") or [])
+        with self._lock, self._file_lock(exclusive=False):
+            items = list(self._load().get("items") or [])
         if not include_done:
             items = [row for row in items if row.get("status") in ("pending", "claimed")]
         items.sort(key=lambda row: row.get("due") or 0)
@@ -177,7 +220,7 @@ class ScheduleBook:
         wanted = str(task_id or "").strip()
         if not wanted:
             raise ScheduleError("缺少任务 id")
-        with self._lock:
+        with self._lock, self._file_lock():
             items = list(self._load().get("items") or [])
             hit = None
             for row in items:
@@ -194,7 +237,7 @@ class ScheduleBook:
     def due(self):
         """到期且尚未被任何进程占用的任务。"""
         now = self._clock()
-        with self._lock:
+        with self._lock, self._file_lock():
             items = list(self._load().get("items") or [])
             rows = []
             changed = False
@@ -217,7 +260,7 @@ class ScheduleBook:
 
     def claim(self, task_id):
         """原子地把 pending 改成 claimed；多实例也只有一个能拿到。"""
-        with self._lock:
+        with self._lock, self._file_lock():
             items = list(self._load().get("items") or [])
             for row in items:
                 if row.get("id") != task_id or row.get("status") != "pending":
@@ -230,7 +273,7 @@ class ScheduleBook:
         return None
 
     def mark(self, task_id, status, *, target="", error=""):
-        with self._lock:
+        with self._lock, self._file_lock():
             items = list(self._load().get("items") or [])
             for row in items:
                 if row.get("id") != task_id:
@@ -253,7 +296,7 @@ class ScheduleBook:
 
     def target_states(self, task_id):
         """返回某个提醒的各目标送达状态，供重试前判断哪些还没完成。"""
-        with self._lock:
+        with self._lock, self._file_lock(exclusive=False):
             items = list(self._load().get("items") or [])
             for row in items:
                 if row.get("id") != task_id:
@@ -271,7 +314,7 @@ class ScheduleBook:
         已经成功的目标不再返回，永久失败的目标也不返回：前者会重复发送，
         后者重试也没有意义。未尝试和 not-ready 的目标保留顺序返回。
         """
-        with self._lock:
+        with self._lock, self._file_lock(exclusive=False):
             items = list(self._load().get("items") or [])
             for row in items:
                 if row.get("id") != task_id:
@@ -303,7 +346,7 @@ class ScheduleBook:
 
     def retry(self, task_id, delay=60, error=""):
         """not-ready：放回 pending，稍后再试，不覆盖用户填写的 due。"""
-        with self._lock:
+        with self._lock, self._file_lock():
             items = list(self._load().get("items") or [])
             for row in items:
                 if row.get("id") != task_id:

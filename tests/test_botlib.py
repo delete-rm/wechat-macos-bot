@@ -21,6 +21,7 @@ from botlib import control as control_mod
 from botlib import contacts as contacts_mod
 from botlib import profile as profile_mod
 from botlib import night as night_mod
+from botlib import eventsig
 from botlib import imgcache as imgcache_mod
 from botlib import imageindex as imageindex_mod
 from botlib import media as media_mod
@@ -95,6 +96,28 @@ class ConfigTests(unittest.TestCase):
             config.normalize({"control_token": "too-short"})
         token = "c" * 24
         self.assertEqual(config.normalize({"control_token": token})["control_token"], token)
+
+    def test_event_token_inherits_onebot_token_by_default(self):
+        cfg = config.normalize({"token": "onebot-secret"})
+        self.assertEqual(cfg["event_token"], "onebot-secret")
+        cfg = config.normalize({"token": "onebot-secret", "event_token": "separate"})
+        self.assertEqual(cfg["event_token"], "separate")
+
+
+class EventSignatureTests(unittest.TestCase):
+    def test_accepts_valid_signature_and_rejects_tampering(self):
+        import hashlib
+        import hmac
+
+        body = b'{"post_type":"message","message_id":1}'
+        signature = hmac.new(b"secret", body, hashlib.sha1).hexdigest()
+        self.assertTrue(eventsig.verify(body, "sha1=" + signature, "secret"))
+        self.assertFalse(eventsig.verify(body + b" ", "sha1=" + signature, "secret"))
+
+    def test_rejects_missing_signature_or_empty_secret(self):
+        self.assertFalse(eventsig.verify(b"{}", "", "secret"))
+        self.assertFalse(eventsig.verify(b"{}", "sha1=deadbeef", ""))
+        self.assertFalse(eventsig.verify(b"{}", "sha256=deadbeef", "secret"))
 
 
 class ControlSendTests(unittest.TestCase):
@@ -425,6 +448,39 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.book.completed_targets(item["id"]), 2)
         finished = self.book.finish(item["id"])
         self.assertEqual(finished["status"], "sent")
+
+    @unittest.skipIf(os.name == "nt", "fcntl is unavailable on Windows")
+    def test_concurrent_books_do_not_lose_reminders(self):
+        import threading
+
+        errors = []
+
+        def add(index):
+            try:
+                schedule_mod.ScheduleBook(self.book.path, clock=self.clock).add(
+                    ["wxid_a"], "并发提醒 %d" % index, self._future(3600 + index)
+                )
+            except Exception as error:  # noqa: BLE001 - test records failures
+                errors.append(error)
+
+        threads = [threading.Thread(target=add, args=(index,)) for index in range(24)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(errors, [])
+        rows = self.book.list()
+        self.assertEqual(len(rows), 24)
+        self.assertEqual(len({row["id"] for row in rows}), 24)
+        self.assertTrue(os.path.isfile(self.book.path + ".lock"))
+
+    def test_corrupt_schedule_is_not_overwritten(self):
+        with open(self.book.path, "w", encoding="utf-8") as handle:
+            handle.write("{broken")
+        with self.assertRaises(schedule_mod.ScheduleError):
+            self.book.add(["wxid_a"], "提醒", self._future())
+        with open(self.book.path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "{broken")
 
 
 class TransportMediaTests(unittest.TestCase):

@@ -201,6 +201,36 @@ class GuiControlTests(unittest.TestCase):
         )
         self.assertEqual(status, 403)
 
+    def test_all_get_apis_check_host_and_origin(self):
+        for path in (
+            "/api/state", "/api/chats", "/api/schedule", "/api/media",
+            "/api/tasks", "/api/log", "/api/deploy",
+        ):
+            status, data = self.request(path, host=f"evil.example:{self.port}")
+            self.assertEqual(status, 403, path)
+            self.assertFalse(data["ok"], path)
+        status, _ = self.request("/api/state", origin="http://evil.example")
+        self.assertEqual(status, 403)
+
+    def test_get_rejects_cross_site_fetch_metadata(self):
+        url = f"http://127.0.0.1:{self.port}/api/state"
+        request = urllib.request.Request(url, headers={"Sec-Fetch-Site": "cross-site"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(caught.exception.code, 403)
+
+    @unittest.skipIf(os.name == "nt", "POSIX mode bits are not enforced on Windows")
+    def test_write_config_is_private_and_atomic(self):
+        server.write_config({"state_dir": self.state, "bot_name": "安全测试"})
+        self.assertEqual(os.stat(self.config_path).st_mode & 0o777, 0o600)
+        leftovers = [
+            name for name in os.listdir(os.path.dirname(self.config_path))
+            if name.startswith(".bot_config.json.") and name.endswith(".tmp")
+        ]
+        self.assertEqual(leftovers, [])
+        with open(self.config_path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["bot_name"], "安全测试")
+
     def test_schedule_get_is_limited(self):
         from botlib.schedule import ScheduleBook
 

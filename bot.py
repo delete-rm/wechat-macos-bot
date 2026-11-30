@@ -35,6 +35,7 @@ from http.server import BaseHTTPRequestHandler
 
 from botlib import config as config_mod
 from botlib import control as control_mod
+from botlib import eventsig
 from botlib import gate, llm, media
 from botlib import imgcache as imgcache_mod
 from botlib import imageindex as imageindex_mod
@@ -1125,6 +1126,37 @@ def schedule_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
+    MAX_EVENT_BYTES = 256 * 1024
+    MAX_CONTROL_BYTES = 16 * 1024
+
+    def _body(self, limit):
+        """Read a bounded body without trusting an arbitrary Content-Length."""
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            return b""
+        try:
+            length = int(raw_length)
+        except ValueError:
+            raise ValueError("Content-Length 无效")
+        if length < 0:
+            raise ValueError("Content-Length 无效")
+        if length > limit:
+            raise OverflowError(f"请求体超过 {limit} 字节")
+        return self.rfile.read(length) if length else b""
+
+    def _signed_event(self, raw):
+        """Verify onebot's HMAC-SHA1 event signature.
+
+        Upstream sends ``sha1=`` + HMAC_SHA1(raw_body, onebot_token).  The
+        effective secret defaults to the onebot ``token`` so old configs gain
+        protection without a migration step.
+        """
+        return eventsig.verify(
+            raw,
+            str(self.headers.get("X-Signature") or ""),
+            CFG.get("event_token") or CFG.get("token"),
+        )
+
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         if path == "/control/send":
@@ -1146,8 +1178,17 @@ class Handler(BaseHTTPRequestHandler):
                 )
             )
             return
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b""
+        try:
+            raw = self._body(self.MAX_EVENT_BYTES)
+        except ValueError as error:
+            self._json({"ok": False, "error": str(error)}, 400)
+            return
+        except OverflowError as error:
+            self._json({"ok": False, "error": str(error)}, 413)
+            return
+        if not self._signed_event(raw):
+            self._json({"ok": False, "error": "invalid event signature"}, 401)
+            return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"ok")
@@ -1172,8 +1213,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _control_send(self):
         """本机控制端发送入口：独立令牌 + 受控文本/媒体。"""
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b""
+        try:
+            control_mod.authorize(CFG, self.headers)
+        except control_mod.ControlError as error:
+            self._json({"ok": False, "error": str(error)}, error.status)
+            return
+        try:
+            raw = self._body(self.MAX_CONTROL_BYTES)
+        except ValueError as error:
+            self._json({"ok": False, "error": str(error)}, 400)
+            return
+        except OverflowError as error:
+            self._json({"ok": False, "error": str(error)}, 413)
+            return
         try:
             result = control_mod.send(CFG, self.headers, raw, TRANSPORT)
         except control_mod.ControlError as error:
@@ -1197,8 +1249,19 @@ class Handler(BaseHTTPRequestHandler):
         self._json(result, 200 if result.get("ok") else 502)
 
     def _control_call(self, handler):
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b""
+        try:
+            control_mod.authorize(CFG, self.headers)
+        except control_mod.ControlError as error:
+            self._json({"ok": False, "error": str(error)}, error.status)
+            return
+        try:
+            raw = self._body(self.MAX_CONTROL_BYTES)
+        except ValueError as error:
+            self._json({"ok": False, "error": str(error)}, 400)
+            return
+        except OverflowError as error:
+            self._json({"ok": False, "error": str(error)}, 413)
+            return
         try:
             result = handler(CFG, self.headers, raw)
         except control_mod.ControlError as error:
@@ -1216,9 +1279,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
-
-
-# ---------------------------------------------------------------- 撤回
 
 
 def chat_key_for(message):

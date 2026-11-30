@@ -107,6 +107,25 @@ class TaskBookTests(unittest.TestCase):
             ["nested/inside.md", "note.txt"],
         )
 
+    def test_detail_does_not_write_artifacts_back(self):
+        row = tasks.dispatch(self.state, "只读详情", "body")
+        root = tasks.task_root(self.state)
+        folder = os.path.join(root, "artifacts", row["id"])
+        os.makedirs(folder)
+        with open(os.path.join(folder, "new.txt"), "w", encoding="utf-8") as handle:
+            handle.write("new")
+        queue_path = os.path.join(root, "tasks.json")
+        before = os.stat(queue_path)
+        with open(queue_path, encoding="utf-8") as handle:
+            before_body = json.load(handle)
+        detail = tasks.detail(self.state, row["id"])
+        after = os.stat(queue_path)
+        with open(queue_path, encoding="utf-8") as handle:
+            after_body = json.load(handle)
+        self.assertEqual([item["name"] for item in detail["artifacts"]], ["new.txt"])
+        self.assertEqual(before.st_mtime_ns, after.st_mtime_ns)
+        self.assertEqual(before_body, after_body)
+
     def test_corrupt_queue_reports_error(self):
         root = tasks.task_root(self.state)
         os.makedirs(root)

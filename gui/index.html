@@ -603,7 +603,7 @@ async function save() {
   const patch = {};
   for (const [key, getter] of formEls) {
     const value = getter();
-    if (key === "api_key" || key === "token" || key === "control_token") {
+    if (key === "api_key" || key === "token" || key === "event_token" || key === "control_token") {
       // 留空 = 不修改；值等于后端下发的掩码 = 用户没有改。不能只判断
       // 圆点或省略号，用户新令牌里也可能包含这些字符。
       if (!value || (state && state.config && state.config.values[key + "__masked"] === value)) continue;

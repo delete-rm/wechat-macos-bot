@@ -242,11 +242,13 @@ def detail(state, task_id):
     row = next((item for item in rows if item.get("id") == wanted), None)
     if row is None:
         raise TaskNotFound("找不到这项任务")
+    # Read endpoints must stay side-effect free.  Overlay the current artifact
+    # listing onto the response without mutating tasks.json; the executor owns
+    # persistence so a GET can never take the queue lock or race a worker.
     files = _artifact_files(root, wanted)
-    if files != (row.get("artifacts") or [])[:MAX_ARTIFACTS]:
-        _mutate(root, lambda current: _update_artifacts(current, wanted, files))
-        row = next((item for item in _read_rows(root) if item.get("id") == wanted), row)
-    return _public(row, detail=True)
+    visible = dict(row)
+    visible["artifacts"] = files
+    return _public(visible, detail=True)
 
 
 def _update_artifacts(rows, task_id, files):
