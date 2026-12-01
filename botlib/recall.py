@@ -18,6 +18,8 @@ from __future__ import annotations
 import html
 import re
 
+from .timeutil import to_seconds
+
 _SYSMSG = re.compile(r"<sysmsg[^>]*>(.*)</sysmsg>", re.S)
 _REVOKE_CONTENT = re.compile(r"<content>(.*?)</content>", re.S)
 _REVOKER = re.compile(r'"?([^"<]{1,40}?)"?\s*撤回了一条消息')
@@ -89,11 +91,13 @@ def find_target(recall, history, window_seconds=120.0):
                 return {"entry": item, "confidence": "exact", "reason": "newmsgid 命中"}
 
     revoker = str(recall.get("revoker") or "").strip()
-    anchor = recall.get("ts")
+    # anchor 和历史的 ts 都可能是毫秒（事件原样传下来的），统一成秒再比。
+    anchor = to_seconds(recall.get("ts"), default=0.0) or None
     near = [
         item
         for item in entries
-        if anchor is None or (anchor - float(item.get("ts") or 0)) <= window_seconds
+        if anchor is None
+        or (anchor - to_seconds(item.get("ts"), default=0.0)) <= window_seconds
     ]
     near = near or entries
 

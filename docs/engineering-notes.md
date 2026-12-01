@@ -717,8 +717,133 @@ WXBOT_STATE_DIR=/tmp/wxbot-verify python3 gui/server.py
 单测不 import Frida、不 import PIL、不连微信、不发网络请求。CI 里故意不装
 原生依赖，验证「没有运行环境也能跑测试」。
 
-目前全库 301 项通过。新增功能时，优先把「判定规则、解析、限流、状态机」
-做成可单测的纯函数。
+目前全库 486 项通过（含 1 条跨进程端到端链路），另有一组 Node 契约测试。
+新增功能时，优先把
+「判定规则、解析、限流、状态机」做成可单测的纯函数。
+
+### 11.4 Windows 移植检查
+
+Windows 上没有 `fcntl`、`pwd`、`grp`、`resource`、`termios`。这些模块一旦
+出现在顶层 import，bot 和 GUI 在 Windows 上会连启动都失败，而且报错信息
+（`ModuleNotFoundError`）看起来像缺依赖，很容易误判。
+
+改完跨平台相关代码后，在 macOS/Linux 上跑一遍「屏蔽 POSIX 模块再导入」：
+
+```python
+import builtins, importlib
+BLOCK = {"fcntl", "termios", "pwd", "grp", "resource", "tty", "pty"}
+real = builtins.__import__
+def fake(name, *args, **kwargs):
+    if name.split(".")[0] in BLOCK:
+        raise ImportError(name)
+    return real(name, *args, **kwargs)
+builtins.__import__ = fake
+for mod in ("bot", "wcferry_bridge", "gui.server", "gui.deploy", "gui.probe"):
+    importlib.import_module(mod)
+```
+
+注意 `bot.py` 会起监听线程，实际只在需要验证导入时用 `--check` 那类语句，
+不要真的跑 `main()`。
+
+`file://` 路径也要按平台解析：Windows 的 `file:///C:/x` 砍掉前缀会变成
+`/C:/x`，`os.path.exists` 永远为假。统一走 `botlib/uri.py`，收发两侧共用。
+
+### 11.5 端口不能靠 `allow_reuse_address` 防重
+
+Windows 的 `SO_REUSEADDR` 语义和 POSIX 相反：两个进程都能绑上
+`127.0.0.1:36060` 并监听成功，内核把连接分给谁看运气。表现是「第二个实例
+起来了，但消息随机丢一半」，很难联想到端口。
+
+`allow_reuse_address = False` 也不够——对端只要自己开了 `SO_REUSEADDR`
+照样能绑上来。真正生效的是 `SO_EXCLUSIVEADDRUSE`，且必须在 `bind()` **之前**
+设置。`socketserver` 在 `__init__` 里就 bind 了，所以 `botlib/netutil.py`
+用 `WindowsExclusiveBind` 覆盖 `server_bind()`，三个入口（bot / 桥 / GUI）
+都混入这个类。
+
+POSIX 保持 `SO_REUSEADDR = True`，否则重启会撞上 TIME_WAIT。这两种语义
+只能按平台分开，不能统一。
+
+### 11.6 Windows 上 `os.kill(pid, 0)` 会杀进程
+
+这是最容易在真机上踩到、但本地永远测不出来的坑。POSIX 里
+`os.kill(pid, 0)` 是「发 0 号信号、只检查进程是否存在」；Python 在
+Windows 上把 `os.kill` 实现成 `TerminateProcess`，信号值被当作**退出码**，
+于是 `os.kill(pid, 0)` 等于「以退出码 0 强杀该进程」。
+
+表现极其迷惑：点一次「状态」面板，守护进程就消失，界面还显示「运行中」
+（因为状态是刷新前读的），下一次刷新才变成「未运行」。用户会怀疑是守护
+自己崩了。
+
+现在统一走 `botlib/procutil.py::pid_alive`：Windows 用
+`OpenProcess + GetExitCodeProcess` 判断 `STILL_ACTIVE`，POSIX 才用信号 0。
+`tests/test_procutil.py` 里有一条静态检查，禁止业务代码再出现
+`os.kill(..., 0)` 这种写法。
+
+### 11.7 一实例一套端口与状态目录
+
+双开最容易出错的地方不是端口，而是**状态目录共用**：端口改开了，两份实例
+仍然写同一份 `schedules.json`、`memory.md`、台账，结果是提醒发两遍、记忆互相
+覆盖。`botlib/instance.py` 把「一个实例」定义成一组端口加一个目录，并从
+profile 名稳定推导：
+
+```
+bot 36060 + offset*3 / onebot 58080 + offset*3 / GUI 36061 + offset*3
+state_dir = repo/state/<profile>
+```
+
+偏移来自名字的稳定哈希（1–40），所以同一个 profile 每次拿到的端口一致。
+同一目录再用一把文件锁（POSIX `flock` / Windows `msvcrt.locking`）挡住
+误开第二份。
+
+注意配置里的 `onebot` 地址优先级高于 profile 推导。写死 `58080` 时第二个
+实例会去连主实例的桥。`instance.describe()` 会检测这种冲突并在 `botctl status`
+与 GUI 实例概览里提示该改成什么。
+
+### 11.8 装的和跑的不是同一个解释器
+
+`install.sh` 把依赖装进 `.venv`，而 `wxbot-gui.sh` / `wxbot.sh` 拉起子进程
+时写的是系统 `python3`。结果：用户按文档装完、`doctor` 的依赖检查也通过，
+一启动却报 `No module named PIL`。这类问题在开发机上永远不会出现，因为
+开发机通常早就全局装过依赖。
+
+现在分三层兜住：
+
+1. `botlib/pythonenv.py` 统一决定子进程用哪个解释器：仓库根有 `.venv` 就用它；
+2. 两个 shell 入口在顶部解析 `PYTHON`，不再散落 `python3`；
+3. `botctl doctor` 发现「有 .venv 但当前不是它」时直接判失败，并给出用哪个
+   解释器重跑。
+
+开机自启同样要跟这个解释器保持一致，否则开机后第一秒就会缺包退出。
+
+### 11.9 「端口能通」不等于「跑的是这一份」
+
+升级时很常见的操作是：把新版解压到 `wxbot-v2/`，旧目录还在跑。两份都监听
+36060/36061，`doctor` 的 `/health` 和 `/api/state` 都能返回 200，于是新目录
+显示「已有实例在跑，装好了」——用户接着改配置，改的却是旧目录里那份。
+
+修法不是简单地「端口被占就报错」（那会把「本实例正在正常服务」也判成错），
+而是让进程自报身份：
+
+- `bot.py` 的 `/health` 增加 `root`；
+- `gui/server.py` 的 `runtime` 增加 `root`；
+- `wcferry_bridge.py` 的 `/get_status` 在 `data` 里增加 `root`；
+- `botctl` / `gui/probe.py` 比较 `realpath`，分出「本目录」「另一份副本」
+  「不相干程序」三种情况。
+
+同样的原则用在进程管理上：`pgrep -f bot.py` 会命中所有副本，所以 `stop`
+必须先确认命令行或 cwd 属于本仓库；多个候选都对不上时宁可不杀。
+
+兼容性：老版本的接口没有 `root`，此时退回「能响应就算」，不制造误报。
+
+### 11.10 Windows GUI 也会踩解释器的坑
+
+`install.bat` 建了 `.venv`，但 `wxbot-gui.bat` 直接 `start "" /b python gui\server.py`，
+用的是 PATH 里的系统 Python。表现和 macOS 的 11.8 一模一样：界面一起来就报
+`No module named PIL`，而 `botctl doctor` 是过的。
+
+现在 `.bat` 优先 `.venv\Scripts\python.exe`，失败信息里也打印实际用的解释器。
+`stop` 另外加了按端口兜底：命令行匹配不到时（路径带引号、被别的方式拉起），
+仍能通过 `Get-NetTCPConnection -LocalPort` 找到监听进程并结束。
 
 ---
 

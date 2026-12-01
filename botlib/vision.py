@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import base64
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -52,22 +54,75 @@ def prepare(path, max_width=DEFAULT_MAX_WIDTH):
         return None, "图片是空文件"
 
     ext = os.path.splitext(path)[1].lower().lstrip(".")
-    if ext in ("gif", "webp", "heic"):
+    # wcferry 下载的图片不保证扩展名（常见是 .dat / 无后缀），所以不能只看
+    # 扩展名判断"是不是模型能直读的格式"——按文件头判断，再决定要不要转码。
+    kind = _sniff(path)
+    if ext in ("gif", "webp", "heic") or kind in ("gif", "webp", "heic", "unknown"):
         # 模型对这几类支持不稳，统一转成 jpeg。
-        converted = _sips(path, "jpeg", max_width)
+        converted = _convert(path, "jpeg", max_width)
         if converted:
             return converted, "image/jpeg"
-        return None, f"无法转换 {ext} 格式"
+        return None, f"无法转换 {ext or kind} 格式"
 
     if size <= MAX_INLINE_BYTES:
         with open(path, "rb") as handle:
             data = handle.read()
-        return data, "image/png" if ext == "png" else "image/jpeg"
+        return data, "image/png" if (ext == "png" or kind == "png") else "image/jpeg"
 
-    converted = _sips(path, "jpeg", max_width)
+    converted = _convert(path, "jpeg", max_width)
     if converted:
         return converted, "image/jpeg"
     return None, "图片过大且无法压缩"
+
+
+def _sniff(path):
+    """按文件头认格式。认不出返回 "unknown"。"""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(16)
+    except OSError:
+        return "unknown"
+    if head.startswith(b"\x89PNG"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1"):
+        return "heic"
+    if head[:2] == b"BM":
+        return "bmp"
+    return "unknown"
+
+
+def _convert(path, fmt, max_width):
+    """按平台选缩放工具：macOS 用 sips，其余用 Pillow。
+
+    Windows 没有 sips。Pillow 是本项目的运行依赖（requirements.txt），
+    所以这里不需要额外安装；Pillow 也缺失时如实返回失败。
+    """
+    if sys.platform == "darwin" and shutil.which("sips"):
+        return _sips(path, fmt, max_width)
+    return _pillow_convert(path, fmt, max_width)
+
+
+def _pillow_convert(path, fmt, max_width):
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            image.load()
+            if max(image.size) > int(max_width):
+                image.thumbnail((int(max_width), int(max_width)), Image.LANCZOS)
+            if image.mode not in ("RGB", "L"):
+                image = image.convert("RGB")
+            buffer = __import__("io").BytesIO()
+            image.save(buffer, format="JPEG" if fmt == "jpeg" else fmt.upper(), quality=85)
+            return buffer.getvalue()
+    except Exception:
+        return None
 
 
 def _sips(path, fmt, max_width):
@@ -127,6 +182,10 @@ if let d = try? JSONEncoder().encode(out), let s = String(data: d, encoding: .ut
 def _ensure_ocr_binary():
     """编译一次 Vision OCR 小工具，失败就退化为 swift 解释执行。"""
     global _OCR_BIN, _OCR_FAILED
+    if sys.platform != "darwin" or not shutil.which("swiftc"):
+        # 非 macOS 直接跳过，别每次 OCR 都去试一次编译。
+        _OCR_FAILED = True
+        return None
     if _OCR_BIN is not None:
         return _OCR_BIN
     if _OCR_FAILED:
@@ -158,7 +217,7 @@ def ocr(path):
     """返回 (lines, error)。lines 是 [{"text":..., "confidence":...}]。"""
     binary = _ensure_ocr_binary()
     if not binary:
-        return [], "Vision OCR 不可用（swiftc 缺失）"
+        return _tesseract_ocr(path)
     try:
         result = subprocess.run([binary, path], capture_output=True, timeout=30)
     except (subprocess.SubprocessError, OSError) as error:
@@ -173,6 +232,35 @@ def ocr(path):
     except (ValueError, UnicodeDecodeError):
         return [], "OCR 输出无法解析"
     return [{"text": r.get("text", ""), "confidence": r.get("confidence", 0)} for r in rows], None
+
+
+def _tesseract_ocr(path):
+    """非 macOS 的 OCR 回退。
+
+    Windows 上优先用微信自带 OCR（由 wcferry_bridge 注入到事件里），这里是
+    用户自己装了 tesseract 时的兜底。没装也不算错误：图片理解本身不依赖 OCR。
+    """
+    binary = shutil.which("tesseract")
+    if not binary:
+        return [], "本机没有可用的 OCR（macOS Vision / tesseract 均缺失）"
+    try:
+        result = subprocess.run(
+            [binary, path, "stdout", "-l", "chi_sim+eng"],
+            capture_output=True,
+            timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError) as error:
+        return [], f"OCR 执行失败：{error}"
+    if result.returncode != 0:
+        detail = (result.stderr or b"").decode("utf-8", "ignore").strip()
+        return [], detail[:160] or "OCR 返回非零"
+    text = (result.stdout or b"").decode("utf-8", "ignore")
+    rows = [
+        {"text": line.strip(), "confidence": 1.0}
+        for line in text.splitlines()
+        if line.strip()
+    ]
+    return rows, None
 
 
 def ocr_text(path, min_confidence=0.3):
@@ -284,6 +372,9 @@ def _ensure_frame_binary():
     global _FRAME_BIN, _FRAME_FAILED
     if _FRAME_BIN is not None:
         return _FRAME_BIN
+    if sys.platform != "darwin" or not shutil.which("swiftc"):
+        _FRAME_FAILED = True
+        return None
     if _FRAME_FAILED:
         return None
     with _OCR_LOCK:
@@ -317,7 +408,7 @@ def video_frame(video_path, frac=0.25):
     """
     binary = _ensure_frame_binary()
     if not binary:
-        return None, "抽帧工具不可用（swiftc 缺失）"
+        return _ffmpeg_frame(video_path, frac)
     if not video_path or not os.path.exists(video_path):
         return None, "视频文件不存在"
 
@@ -333,6 +424,40 @@ def video_frame(video_path, frac=0.25):
         meta = (result.stdout or b"").decode("utf-8", "ignore").strip()
         with open(out, "rb") as handle:
             return {"bytes": handle.read(), "meta": meta}, None
+    except (subprocess.SubprocessError, OSError) as error:
+        return None, f"{type(error).__name__}: {error}"
+    finally:
+        try:
+            os.unlink(out)
+        except OSError:
+            pass
+
+
+def _ffmpeg_frame(video_path, frac):
+    """Windows / 没装 Xcode 时用 ffmpeg 抽帧。
+
+    没有 ffprobe 就不去猜总时长，直接用 thumbnail 过滤器挑一帧代表画面——
+    对聊天里的短视频足够，且失败时如实返回错误，不编造画面。
+    """
+    if not video_path or not os.path.exists(video_path):
+        return None, "视频文件不存在"
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        return None, "抽帧工具不可用（需要 ffmpeg）"
+    workdir = tempfile.mkdtemp(prefix="wxbot-frame-")
+    out = os.path.join(workdir, "frame.jpg")
+    try:
+        result = subprocess.run(
+            [binary, "-y", "-i", video_path, "-vf", "thumbnail=30",
+             "-frames:v", "1", out],
+            capture_output=True,
+            timeout=60,
+        )
+        if result.returncode != 0 or not os.path.exists(out):
+            detail = (result.stderr or b"").decode("utf-8", "ignore").strip()
+            return None, detail[-160:] or "抽帧失败"
+        with open(out, "rb") as handle:
+            return {"bytes": handle.read(), "meta": "ffmpeg thumbnail"}, None
     except (subprocess.SubprocessError, OSError) as error:
         return None, f"{type(error).__name__}: {error}"
     finally:

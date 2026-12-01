@@ -27,6 +27,7 @@ import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IS_WINDOWS = sys.platform.startswith("win")
 
 ORIGINAL_APP = "/Applications/WeChat.app"
 PATCH_SCRIPT = os.path.join(ROOT, "patch_wechat.sh")
@@ -68,13 +69,13 @@ LARGE_ALLOWED = {
 }
 
 
-def _run(args, timeout=30, cwd=None):
+def _run(args, timeout=30, cwd=None, **extra):
     try:
         result = subprocess.run(
-            args, capture_output=True, text=True, timeout=timeout, cwd=cwd
+            args, capture_output=True, text=True, timeout=timeout, cwd=cwd, **extra
         )
         return result.returncode, (result.stdout or "") + (result.stderr or "")
-    except (subprocess.SubprocessError, FileNotFoundError, OSError) as error:
+    except (subprocess.SubprocessError, FileNotFoundError, OSError, ValueError) as error:
         return 127, "%s: %s" % (type(error).__name__, error)
 
 
@@ -143,6 +144,8 @@ def _child_sandbox_ok(app):
 
 
 def _which(name):
+    if IS_WINDOWS:
+        return shutil.which(name) or ""
     for base in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"):
         path = os.path.join(base, name)
         if os.path.isfile(path) and os.access(path, os.X_OK):
@@ -164,6 +167,14 @@ def environment():
     original_build = _plist(ORIGINAL_APP, "CFBundleVersion") or ""
     original_version = _plist(ORIGINAL_APP, "CFBundleShortVersionString") or ""
     original_supported = original_build == SUPPORTED_BUILD
+
+    # codesign --deep --verify 在完整 app 上要 3 秒以上。下面几个字段都要看它，
+    # 缓存一次就够：每打开一次面板多等 10 秒纯属浪费。
+    patched_has_gadget = bool(patched) and _has_gadget(patched)
+    patched_signed = bool(patched) and _codesign_ok(patched)
+    patched_main_ok = bool(patched) and _main_entitlements_ok(patched)
+    patched_child_ok = bool(patched) and _child_sandbox_ok(patched)
+    patched_complete = patched_signed and patched_main_ok and patched_child_ok
 
     return {
         "macos": {"ok": bool(mac_version), "detail": mac_version or "读不到版本"},
@@ -192,24 +203,22 @@ def environment():
             "ok": bool(patched),
             "detail": (
                 "%s · gadget %s · 签名 %s · 沙盒 %s" % (
-                    os.path.basename(patched), "有" if _has_gadget(patched) else "无",
-                    "通过" if _codesign_ok(patched) else "不通过",
-                    "按实测关闭" if _main_entitlements_ok(patched) else "不匹配",
+                    os.path.basename(patched), "有" if patched_has_gadget else "无",
+                    "通过" if patched_signed else "不通过",
+                    "按实测关闭" if patched_main_ok else "不匹配",
                 ) if patched else "还没生成补丁版（点「生成补丁版微信」）"
             ),
             "path": patched or "",
             "bundle_id": _plist(patched, "CFBundleIdentifier") if patched else "",
             "sandbox": False,
-            "main_entitlements": bool(patched) and _main_entitlements_ok(patched),
-            "child_sandbox": bool(patched) and _child_sandbox_ok(patched),
+            "main_entitlements": patched_main_ok,
+            "child_sandbox": patched_child_ok,
         },
         "signing": {
-            "ok": bool(patched) and _codesign_ok(patched) and _main_entitlements_ok(patched)
-                  and _child_sandbox_ok(patched),
+            "ok": patched_complete,
             "detail": (
                 "签名与 entitlements 完整"
-                if patched and _codesign_ok(patched) and _main_entitlements_ok(patched)
-                and _child_sandbox_ok(patched)
+                if patched_complete
                 else ("补丁版签名或 entitlements 不匹配，运行 ./sign_bot.sh repair 修复"
                       if patched else "生成补丁版后再检查")
             ),
@@ -330,15 +339,165 @@ def _source_info():
 
 
 def patch_status():
+    if IS_WINDOWS:
+        return _patch_status_windows()
     env = environment()
     required = [key for key, item in env.items() if not item.get("optional")]
     missing = [key for key in required if not env[key]["ok"]]
     return {
         "ok": not missing,
+        # 前端按这个字段切换「补丁版 / wcferry」两套文案。缺省曾经被当成
+        # macOS 兜底，显式给出来免得以后再加平台时又要改前端。
+        "platform": "macos",
         "missing": missing,
         "components": env,
         "can_patch": env["wechat"]["ok"] and env["gadget"]["ok"] and env["insert_dylib"]["ok"],
         "patched": env["patched"]["path"],
+    }
+
+
+WINDOWS_WECHAT_VERSIONS = ("3.9.12.51",)
+
+
+def _windows_wechat():
+    """找 Windows 微信并读出文件版本。
+
+    wcferry 只能注入 3.9.12.51（32 位）。装成 4.x 时它能启动、能登录，
+    但一条消息都收不到，看起来像"桥坏了"。这里提前把版本摆出来。
+    """
+    candidates = []
+    for env in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if not base:
+            continue
+        candidates.append(os.path.join(base, "Tencent", "WeChat", "WeChat.exe"))
+        candidates.append(os.path.join(base, "Tencent", "Weixin", "Weixin.exe"))
+    found = next((path for path in candidates if os.path.isfile(path)), "")
+    if not found:
+        return {
+            "found": False,
+            "path": "",
+            "version": "",
+            "supported": False,
+            "detail": "没找到微信。需要 3.9.12.51（32 位），装之前先退出微信",
+        }
+    version = _windows_file_version(found)
+    supported = any(version.startswith(item) for item in WINDOWS_WECHAT_VERSIONS)
+    if not version:
+        detail = "%s · 读不到版本，确认是不是 3.9.12.51" % found
+    elif supported:
+        detail = "%s · %s ✓" % (os.path.basename(found), version)
+    else:
+        detail = "%s · %s（wcferry 只支持 3.9.12.51）" % (os.path.basename(found), version)
+    return {
+        "found": True,
+        "path": found,
+        "version": version,
+        "supported": supported,
+        "detail": detail,
+    }
+
+
+def _windows_file_version(path):
+    """用 PowerShell 读 exe 的文件版本；读不到返回空串。"""
+    script = (
+        "(Get-Item -LiteralPath '%s').VersionInfo.FileVersion"
+        % str(path).replace("'", "''")
+    )
+    try:
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = 0
+        code, out = _run(
+            ["powershell", "-NoProfile", "-Command", script], timeout=8,
+            startupinfo=info,
+        )
+    except (AttributeError, ValueError):
+        return ""
+    if code != 0:
+        return ""
+    return (out or "").strip().splitlines()[0].strip() if out.strip() else ""
+
+
+def _patch_status_windows():
+    """Windows 不需要打补丁：wcferry 直接注入官方微信 3.9.12.51。
+
+    所以这里的「部署」变成检查依赖，而不是复制/重签微信。组件名保持与 macOS
+    一致（python/wechat/frida/...），前端那套渲染逻辑继续可用。
+    """
+    python_ok = sys.version_info >= (3, 9)
+    wcf_ok = _has_module("wcferry")
+    wechat = _windows_wechat()
+    bridge_ok = os.path.isfile(os.path.join(ROOT, "wcferry_bridge.py"))
+    components = {
+        "macos": {
+            "ok": True,
+            "detail": "Windows（wcferry 后端）",
+            "optional": True,
+        },
+        "python": {
+            "ok": python_ok,
+            "detail": "%d.%d.%d" % sys.version_info[:3],
+            "path": sys.executable,
+        },
+        "wechat": {
+            # 装没装微信是环境事实，能不能用是另一回事（4.x 装了也白装）。
+            "ok": wechat["found"],
+            "detail": wechat["detail"],
+            "path": wechat["path"],
+            "version": wechat["version"],
+            "build": wechat["version"],
+            "supported": wechat["supported"],
+        },
+        "patched": {
+            "ok": bridge_ok,
+            "detail": "wcferry 不修改微信本体，无需补丁版" if bridge_ok
+            else "缺 wcferry_bridge.py",
+            "path": os.path.join(ROOT, "wcferry_bridge.py") if bridge_ok else "",
+        },
+        "signing": {"ok": True, "detail": "Windows 无需重签"},
+        "gadget": {
+            "ok": wcf_ok,
+            "detail": "wcferry 注入器（wcf.exe + spy.dll）" if wcf_ok
+            else "pip install wcferry",
+        },
+        "insert_dylib": {"ok": True, "detail": "macOS 专用，Windows 不适用", "optional": True},
+        "onebot": {
+            "ok": bridge_ok,
+            "detail": "wcferry_bridge.py 提供 OneBot 兼容接口",
+        },
+        "codesign": {"ok": True, "detail": "macOS 专用，Windows 不适用", "optional": True},
+        "frida": {"ok": True, "detail": "macOS 专用，Windows 用 wcferry", "optional": True},
+        "pillow": {"ok": _has_module("PIL"), "detail": "python -m pip install pillow"},
+        "numpy": {
+            "ok": _has_module("numpy"),
+            "detail": "语音理解可选；没有时只影响语音",
+            "optional": True,
+        },
+        "asr": {
+            "ok": os.path.isdir(os.path.join(VENDOR, "python", "sherpa_onnx"))
+            and os.path.isfile(os.path.join(
+                VENDOR, "models",
+                "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+                "model.int8.onnx")),
+            "detail": "语音转文字可选；分享包里不含模型权重",
+            "optional": True,
+        },
+        "ffmpeg": {
+            "ok": bool(_which("ffmpeg")),
+            "detail": "语音转码与视频取帧需要；winget install Gyan.FFmpeg",
+            "optional": True,
+        },
+    }
+    required = [key for key, item in components.items() if not item.get("optional")]
+    missing = [key for key in required if not components[key]["ok"]]
+    return {
+        "ok": not missing,
+        "missing": missing,
+        "components": components,
+        "can_patch": False,
+        "patched": components["patched"]["path"],
+        "platform": "windows",
     }
 
 

@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -22,6 +21,20 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+
+# Windows 没有 fcntl。提醒文件是本机多进程共享的（bot / GUI / 控制进程），
+# 锁不能省；用 msvcrt.locking 提供同样的排他语义。导入失败时只降级成线程锁，
+# 至少不让整个 bot 起不来。
+try:  # POSIX
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    try:
+        import msvcrt
+    except ImportError:
+        msvcrt = None
+else:
+    msvcrt = None
 
 MAX_TARGETS = 5
 MAX_TEXT = 2000
@@ -120,14 +133,27 @@ class ScheduleBook:
             os.makedirs(directory, mode=0o700, exist_ok=True)
         descriptor = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(
-                descriptor,
-                fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH,
-            )
+            if fcntl is not None:
+                fcntl.flock(
+                    descriptor,
+                    fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH,
+                )
+            elif msvcrt is not None:
+                # msvcrt 没有共享锁：统一取排他锁，语义只会更严，不会丢写。
+                # 锁一个字节就够，调用方本来就是整文件读改写。空文件先补一个
+                # 字节：某些 Windows 版本对超出 EOF 的区间锁会直接报错。
+                if os.fstat(descriptor).st_size == 0:
+                    os.write(descriptor, b"\0")
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
             yield
         finally:
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                elif msvcrt is not None:
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
             finally:
                 os.close(descriptor)
 

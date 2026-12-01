@@ -1,16 +1,46 @@
-"""检查微信 / Gadget / OneBot / bot 四个组件是否在跑。"""
+"""检查微信 / Gadget(或 wcferry 桥) / OneBot / bot 四个组件是否在跑。"""
 
 from __future__ import annotations
 
 import json
 import os
 import subprocess
+import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from botlib import logpath as logpath_mod  # noqa: E402
+from botlib import instance as instance_mod  # noqa: E402
 
 BOT_URL = "http://127.0.0.1:36060"
 ONEBOT_URL = "http://127.0.0.1:58080"
+IS_WINDOWS = sys.platform.startswith("win")
+
+
+def _onebot_url(cfg=None):
+    """配置里的 onebot 地址；解析不出就用默认值。
+
+    桥的监听端口由 `gui/server.py` 按同一个配置拼出来，两边必须一致，
+    否则界面上永远是「58080 未响应」，而桥其实在别的端口跑得好好的。
+    """
+    raw = str((cfg or {}).get("onebot") or "").strip()
+    if not raw:
+        return ONEBOT_URL
+    if "//" not in raw:
+        raw = "//" + raw
+    parsed = urllib.parse.urlsplit(raw)
+    host = parsed.hostname or "127.0.0.1"
+    try:
+        port = int(parsed.port or 58080)
+    except ValueError:
+        port = 58080
+    return "http://%s:%d" % (host, port)
 
 
 def _run(args, timeout=3):
@@ -23,7 +53,55 @@ def _run(args, timeout=3):
         return False, ""
 
 
+def _run_hidden(args, timeout=3):
+    """Windows 上不要把 PowerShell 窗口闪到用户脸上。"""
+    extra = {}
+    if IS_WINDOWS:
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = 0  # SW_HIDE
+        extra["startupinfo"] = info
+        extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        result = subprocess.run(
+            args, capture_output=True, text=True, timeout=timeout, **extra
+        )
+        return result.returncode == 0, (result.stdout or "").strip()
+    except (subprocess.SubprocessError, FileNotFoundError, OSError, ValueError):
+        return False, ""
+
+
 def _pid(field, pattern):
+    """按关键字找 PID，优先认出「本目录」的那一个。
+
+    `pgrep -f bot.py` 会命中同机所有副本；升级后新旧两份同时在跑时，界面会
+    把旧副本的 PID 显示成自己的。三种情况：
+      * 命令行里有本仓库绝对路径 → 就是它（botctl / 守护都是绝对路径启动）；
+      * 只有一个候选 → 用它（用户手动 `cd 仓库 && python bot.py` 时是相对路径）；
+      * 多个候选且都对不上路径 → 返回 None，宁可显示未运行也不张冠李戴。
+    """
+    candidates = _pids(field, pattern)
+    if not candidates:
+        return None
+    for pid in candidates:
+        if _command_has_root(pid):
+            return pid
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _pids(field, pattern):
+    if IS_WINDOWS:
+        found = _windows_pid(pattern)
+        return [found] if found else []
+    ok, out = _run(["/usr/bin/pgrep", field, pattern])
+    if not ok or not out:
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _pid_any(field, pattern):
+    if IS_WINDOWS:
+        return _windows_pid(pattern)
     ok, out = _run(["/usr/bin/pgrep", field, pattern])
     if not ok or not out:
         return None
@@ -31,8 +109,62 @@ def _pid(field, pattern):
     return first or None
 
 
+def _command_has_root(pid):
+    ok, out = _run(["/bin/ps", "-o", "command=", "-p", str(pid)])
+    if not ok or not out:
+        return False
+    root = os.path.realpath(ROOT)
+    if root in out:
+        return True
+    # 用户手动 `cd 仓库 && python bot.py` 时命令行里只有脚本名或相对路径。
+    # 用进程的 cwd 兜底，避免把「本目录的实例」误判成别人的。
+    ok, cwd = _run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"])
+    if ok:
+        for line in cwd.splitlines():
+            if line.startswith("n"):
+                try:
+                    if os.path.realpath(line[1:]) == root:
+                        return True
+                except OSError:
+                    pass
+    try:
+        return False
+    except OSError:
+        return False
+
+
 def _port_listening(port):
+    if IS_WINDOWS:
+        return _windows_port_listening(port)
     ok, out = _run(["/usr/sbin/lsof", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN"])
+    return ok and bool(out.strip())
+
+
+def _windows_pid(pattern):
+    """Windows 没有 pgrep；用 PowerShell 查命令行里包含关键字的进程。
+
+    要排除 powershell/pwsh 自身：查询脚本的 CommandLine 里就含目标关键字，
+    不排除会把「探针自己」当成在跑的 bot。
+    """
+    script = (
+        "Get-CimInstance Win32_Process | "
+        "Where-Object { $_.Name -notmatch '^(powershell|pwsh)' "
+        "-and $_.CommandLine -like '*%s*' } | "
+        "Select-Object -First 1 -ExpandProperty ProcessId"
+    ) % str(pattern).replace("'", "''")
+    ok, out = _run_hidden(["powershell", "-NoProfile", "-Command", script], timeout=6)
+    if not ok or not out.strip():
+        return None
+    first = out.splitlines()[-1].strip()
+    return first or None
+
+
+def _windows_port_listening(port):
+    script = (
+        "Get-NetTCPConnection -State Listen -LocalPort %d "
+        "-ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess"
+    ) % int(port)
+    ok, out = _run_hidden(["powershell", "-NoProfile", "-Command", script], timeout=6)
     return ok and bool(out.strip())
 
 
@@ -147,10 +279,27 @@ def _pid_for_binary(binary):
 
 
 def bot_health():
-    data = _http_json(BOT_URL + "/health")
+    data = _http_json(_bot_url() + "/health")
     if isinstance(data, dict) and data.get("ok"):
+        # 端口能通不代表是本目录起的：同机可能有旧副本还在跑。
+        reported = str(data.get("root") or "")
+        if reported:
+            try:
+                if os.path.realpath(reported) != os.path.realpath(ROOT):
+                    return None
+            except OSError:
+                return None
         return data
     return None
+
+
+def _bot_url():
+    """bot 的健康接口地址。端口可被 WXBOT_PORT 覆盖，写死会在换端口后失灵。"""
+    return "http://127.0.0.1:%s" % _bot_port()
+
+
+def _bot_port():
+    return str(instance_mod.bot_port())
 
 
 def asr_status(root):
@@ -181,7 +330,7 @@ def send_status(root, limit=400):
     `not-ready` / `send text failed`（缺 newsendmsg 闭包 seed）。
     没有这个探针时，界面会一直显示一切正常，而实际上一条都发不出去。
     """
-    path = os.path.join(root, "bot.log")
+    path = _send_log_path(root)
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as handle:
@@ -210,10 +359,19 @@ def send_status(root, limit=400):
     return {"ready": None, "detail": "还没有发送记录"}
 
 
+def _send_log_path(root):
+    """bot 的日志在哪——和 bot.py、日志面板共用一个函数，别各写一套。"""
+    return logpath_mod.log_path(root)
+
+
 def collect(cfg):
+    if IS_WINDOWS:
+        return _collect_windows(cfg)
     gadget = _port_listening(27042)
     onebot_pid = _pid("-f", "onebot -type=gadget")
-    onebot_port = _port_listening(58080)
+    onebot_parsed = urllib.parse.urlsplit(_onebot_url(cfg))
+    onebot_port_no = onebot_parsed.port or 58080
+    onebot_port = _port_listening(onebot_port_no)
     bot_pid = _pid("-f", "bot.py")
     health = bot_health()
     apps = patched_apps()
@@ -238,6 +396,8 @@ def collect(cfg):
 
     return {
         "ts": time.time(),
+        # 前端按这个字段切平台文案（Windows 隐藏「生成补丁版」等按钮）。
+        "platform": "macos",
         "components": {
             "wechat": {
                 "label": "微信",
@@ -256,15 +416,16 @@ def collect(cfg):
                 "label": "OneBot",
                 "running": bool(onebot_pid) and onebot_port,
                 "degraded": bool(onebot_pid) and not onebot_port,
-                "detail": ("PID %s · 58080" % onebot_pid)
+                "detail": ("PID %s · %d" % (onebot_pid, onebot_port_no))
                 if onebot_pid
-                else ("58080 有监听但没看到进程" if onebot_port else "未运行"),
+                else ("%d 有监听但没看到进程" % onebot_port_no if onebot_port else "未运行"),
             },
             "bot": {
                 "label": "bot",
                 "running": bool(bot_pid),
                 "detail": (
-                    ("PID %s · 36060" % bot_pid) if health else ("PID %s · 健康接口无响应" % bot_pid)
+                    ("PID %s · %s" % (bot_pid, _bot_port())) if health
+                    else ("PID %s · 健康接口无响应" % bot_pid)
                 )
                 if bot_pid
                 else "未运行",
@@ -309,6 +470,110 @@ def collect(cfg):
                 )
                 or "没找到带 Gadget 的微信",
                 "apps": apps,
+                "optional": True,
+            },
+        },
+        "health": health,
+    }
+
+
+def _collect_windows(cfg):
+    """Windows：没有 Frida/Gadget，链路是 wcferry_bridge ↔ bot。
+
+    前端沿用同一套组件结构，只是把 gadget/onebot 换成 wcferry 桥的状态，
+    这样界面不用为两个平台写两套渲染。
+    """
+    bridge_pid = _pid("", "wcferry_bridge.py")
+    onebot_url = _onebot_url(cfg)
+    parsed = urllib.parse.urlsplit(onebot_url)
+    bridge_port = parsed.port or 58080
+    bridge_status = _http_json(onebot_url + "/get_status", timeout=2.0) or {}
+    bridge_data = bridge_status.get("data") or {}
+    bridge_up = bool(bridge_pid) and bool(bridge_status.get("status") == "ok")
+    bridge_online = bool(bridge_data.get("online"))
+    bot_pid = _pid("", "bot.py")
+    health = bot_health()
+    model = _http_json(
+        str(cfg.get("api_base") or "").rstrip("/") + "/models", timeout=1.5
+    )
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    send = send_status(root)
+    asr = asr_status(root)
+    return {
+        "ts": time.time(),
+        "platform": "windows",
+        "components": {
+            "wechat": {
+                "label": "微信 3.9",
+                "running": bridge_online,
+                "degraded": bridge_up and not bridge_online,
+                "detail": ("已登录 · %s" % (bridge_data.get("self_wxid") or "?"))
+                if bridge_online
+                else ("wcferry 桥在运行，但微信未登录（需 3.9.12.51）"
+                      if bridge_up else "未登录 / 桥未运行"),
+                "binary": "",
+            },
+            "gadget": {
+                "label": "wcferry 注入",
+                "running": bridge_up,
+                "detail": ("PID %s · wcf.exe" % bridge_pid) if bridge_up
+                else "wcferry_bridge.py 未运行",
+            },
+            "onebot": {
+                "label": "OneBot 桥",
+                "running": bool(bridge_status.get("status") == "ok"),
+                "detail": (
+                    "%d · 已转发 %s 条%s" % (
+                        bridge_port,
+                        bridge_data.get("events", 0),
+                        ("· 丢 %s 条" % bridge_data["dropped"])
+                        if bridge_data.get("dropped") else "",
+                    )
+                )
+                if bridge_status else "%d 未响应" % bridge_port,
+                "dropped": int(bridge_data.get("dropped") or 0),
+            },
+            "bot": {
+                "label": "bot",
+                "running": bool(bot_pid),
+                "detail": (
+                    ("PID %s · %s" % (bot_pid, _bot_port())) if health
+                    else ("PID %s · 健康接口无响应" % bot_pid)
+                ) if bot_pid else "未运行",
+                "health": health,
+                "recall": (health or {}).get("recall"),
+                "image_store": (health or {}).get("image_store"),
+                "outbox": (health or {}).get("outbox"),
+                "inbound": (health or {}).get("inbound"),
+                "silent": bool(((health or {}).get("inbound") or {}).get("silent")),
+            },
+            "model": {
+                "label": "模型端点",
+                "running": isinstance(model, dict),
+                "detail": str(cfg.get("api_base") or "")
+                if isinstance(model, dict)
+                else "连不上（可能不暴露 /models）",
+            },
+            "send": {
+                "label": "发送通道",
+                "running": send.get("ready") is True,
+                "degraded": send.get("ready") is False,
+                "detail": send.get("detail") or "",
+                "hint": send.get("hint"),
+                "optional": True,
+            },
+            "asr": {
+                "label": "语音识别",
+                "running": asr["ready"] and bool(cfg.get("voice_understanding", True)),
+                "detail": asr["detail"] if asr["ready"]
+                else asr["detail"] + "（语音只能留占位符）",
+                "optional": True,
+            },
+            "wechat_app": {
+                "label": "微信安装",
+                "running": bridge_online,
+                "detail": "需要微信 3.9.12.51（wcferry 最后支持的版本）",
+                "apps": [],
                 "optional": True,
             },
         },

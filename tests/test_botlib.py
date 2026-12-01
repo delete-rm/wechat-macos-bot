@@ -482,6 +482,23 @@ class ScheduleTests(unittest.TestCase):
         with open(self.book.path, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "{broken")
 
+    def test_lock_falls_back_when_fcntl_missing(self):
+        """Windows 没有 fcntl：锁要走 msvcrt/线程锁，不能直接 ImportError。
+
+        bot.py 和 GUI 都在模块顶层 import schedule；老实现在 Windows 上
+        一导入就崩，属于「装上完全跑不起来」，这里把降级路径钉住。
+        """
+        original_fcntl = schedule_mod.fcntl
+        original_msvcrt = schedule_mod.msvcrt
+        try:
+            schedule_mod.fcntl = None
+            schedule_mod.msvcrt = None
+            item = self.book.add(["wxid_a"], "无 fcntl 也能写", self._future())
+            self.assertEqual(self.book.list()[0]["id"], item["id"])
+        finally:
+            schedule_mod.fcntl = original_fcntl
+            schedule_mod.msvcrt = original_msvcrt
+
 
 class TransportMediaTests(unittest.TestCase):
     class _Sender(OneBotTransport):
@@ -1036,6 +1053,31 @@ class MessageParsingTests(unittest.TestCase):
 
     def test_text_without_prefix_is_unchanged(self):
         self.assertEqual(messages_mod.unwrap_group_prefix("随便说说"), "随便说说")
+
+    def test_windows_file_uri_keeps_drive_letter(self):
+        """`file:///C:/x` 砍成 `/C:/x` 后 os.path.exists 永远为假。"""
+        message = messages_mod.event_to_message({
+            "post_type": "message",
+            "group_id": "",
+            "message_id": "1",
+            "sender": {"user_id": "wxid_a", "nickname": ""},
+            "message": [
+                {"type": "image", "data": {"file": "file:///C:/Users/a/1.png"}}
+            ],
+        })
+        self.assertEqual(message["images"], ["C:/Users/a/1.png"])
+
+    def test_macos_file_uri_and_percent_encoding(self):
+        message = messages_mod.event_to_message({
+            "post_type": "message",
+            "group_id": "",
+            "message_id": "1",
+            "sender": {"user_id": "wxid_a", "nickname": ""},
+            "message": [
+                {"type": "image", "data": {"file": "file:///Users/me/a%20b.png"}}
+            ],
+        })
+        self.assertEqual(message["images"], ["/Users/me/a b.png"])
 
     def test_event_to_message_extracts_group_sender_and_at(self):
         event = {

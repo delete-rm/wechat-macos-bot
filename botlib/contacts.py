@@ -60,15 +60,27 @@ def patch_app_data_dirs():
     return [path for _mtime, path in found]
 
 
-def export_paths():
-    """所有可能存在导出文件的路径，新的在前。"""
-    return [os.path.join(base, _EXPORT_NAME) for base in patch_app_data_dirs()]
+def export_paths(extra_dirs=()):
+    """所有可能存在导出文件的路径。
+
+    macOS：脚本把文件写进微信容器的 app_data。
+    Windows：没有容器，wcferry 桥直接把通讯录写到 bot 的 state_dir，所以
+    调用方要把 state_dir 作为 extra_dirs 传进来。
+    """
+    paths = [os.path.join(base, _EXPORT_NAME) for base in patch_app_data_dirs()]
+    for raw in extra_dirs or ():
+        directory = os.path.expanduser(str(raw or "").strip())
+        if directory:
+            path = os.path.join(directory, _EXPORT_NAME)
+            if path not in paths:
+                paths.append(path)
+    return paths
 
 
-def load_export(max_age=_MAX_AGE_SECONDS):
+def load_export(max_age=_MAX_AGE_SECONDS, extra_dirs=()):
     """读脚本导出的通讯录。返回 (数据, 说明)。数据为 None 表示还没有。"""
     candidates = []
-    for path in export_paths():
+    for path in export_paths(extra_dirs):
         try:
             mtime = os.path.getmtime(path)
         except OSError:

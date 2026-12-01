@@ -252,6 +252,16 @@
 
   <div class="right">
     <section>
+      <h2>实例概览<span id="instance-state" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line mono" id="instance-ports"></div>
+        <div class="status-line" id="instance-guard"></div>
+        <div class="status-line" id="instance-path" style="word-break:break-all"></div>
+        <div class="status-line" id="instance-hint"></div>
+      </div>
+    </section>
+
+    <section>
       <h2>会话<span id="chat-count" class="status-line"></span></h2>
       <div class="status-line mono" id="chat-dir"></div>
       <div class="chats">
@@ -286,7 +296,7 @@
     <section>
       <h2>本地部署<span id="deploy-state" class="status-line"></span></h2>
       <div class="body">
-        <div style="color:var(--muted);font-size:11px;margin-bottom:8px">
+        <div id="deploy-intro" style="color:var(--muted);font-size:11px;margin-bottom:8px">
           给这台机器准备补丁版微信（复制原版并注入 Gadget，原版不动），
           或打包一份不含密钥和聊天记录的分享包给别人。
           主程序按实测关闭沙盒；签名不完整时运行 <code>./sign_bot.sh repair</code>。
@@ -297,7 +307,7 @@
           <span class="status-line" id="deploy-msg"></span>
         </div>
         <div id="deploy-list"></div>
-        <div class="actions" style="margin-top:10px">
+        <div class="actions" id="bundle-row" style="margin-top:10px">
           <label class="switch"><input id="bundle-installer" type="checkbox" checked> 带上微信安装包（+507MB）</label>
           <div class="spacer"></div>
           <button id="btn-deploy-bundle">打包分享</button>
@@ -317,7 +327,11 @@
         </div>
         <div class="actions">
           <button id="btn-restart-stack">整条链路重启</button>
-          <span class="status-line">微信 → Gadget → OneBot → bot，依次拉起</span>
+          <span class="status-line" id="stack-hint">微信 → Gadget → OneBot → bot，依次拉起</span>
+        </div>
+        <div class="actions">
+          <label class="switch"><input id="autostart-toggle" type="checkbox"> 开机自启管理界面</label>
+          <span class="status-line" id="autostart-msg">读取中…</span>
         </div>
         <div class="status-line" id="wechat-hint"></div>
         <div class="status-line" id="control-msg"></div>
@@ -625,6 +639,40 @@ async function save() {
   }
 }
 
+function renderRuntime(runtime) {
+  if (!runtime) return;
+  const ident = runtime.instance || {};
+  $("instance-state").textContent = `v${runtime.version || "?"} · ${ident.profile || "default"}`;
+  $("instance-ports").textContent =
+    `bot :${ident.bot_port}   onebot :${ident.onebot_port}   界面 :${ident.gui_port}`;
+  $("instance-path").textContent = ident.state_dir || "";
+
+  const guard = runtime.supervisor;
+  const row = $("instance-guard");
+  const hint = $("instance-hint");
+  hint.textContent = "";
+  hint.className = "status-line";
+  if (!guard) {
+    row.className = "status-line";
+    row.textContent = "守护：未启用（崩溃后不会自动重启）";
+  } else if (guard.state === "circuit-open") {
+    row.className = "status-line bad";
+    row.textContent = `守护：已熔断，10 分钟内崩了 ${guard.restarts} 次`;
+    hint.className = "status-line bad";
+    hint.textContent = "看日志找到崩溃原因，修好后点「启动」。";
+  } else if (guard.state === "running") {
+    row.className = "status-line ok";
+    row.textContent = `守护：运行中，已自动重启 ${guard.restarts || 0} 次`;
+  } else {
+    row.className = "status-line warn";
+    row.textContent = `守护：${guard.state}（退出码 ${guard.code}）`;
+  }
+  if (ident.conflict) {
+    hint.className = "status-line warn";
+    hint.textContent = ident.conflict;
+  }
+}
+
 function renderPills(components) {
   const pills = $("pills");
   pills.replaceChildren();
@@ -654,7 +702,9 @@ function renderStatus(probeResult) {
   const hint = $("wechat-hint");
   if (wechat && wechat.degraded) {
     hint.className = "status-line bad";
-    hint.textContent = `⚠ ${wechat.detail} —— 点「整条链路重启」换补丁版；补丁版首次启动要扫码登录一次`;
+    hint.textContent = PLATFORM === "windows"
+      ? `⚠ ${wechat.detail} —— 点「整条链路重启」拉起 wcferry 桥；微信需为 3.9.12.51`
+      : `⚠ ${wechat.detail} —— 点「整条链路重启」换补丁版；补丁版首次启动要扫码登录一次`;
   } else if (wechat) {
     hint.className = "status-line ok";
     hint.textContent = wechat.detail;
@@ -662,7 +712,9 @@ function renderStatus(probeResult) {
   // bot 活着但收不到任何事件：这不是"bot 坏了"，而是上游链路（Gadget/OneBot）断了。
   if (bot.silent && bot.inbound) {
     hint.className = "status-line bad";
-    hint.textContent = `⚠ 事件流已静默 ${Math.round(bot.inbound.silent_seconds / 60)} 分钟：Gadget 可能没注入，微信消息进不来`;
+    hint.textContent = PLATFORM === "windows"
+      ? `⚠ 事件流已静默 ${Math.round(bot.inbound.silent_seconds / 60)} 分钟：检查 wcferry 桥是否登录、微信是否 3.9.12.51`
+      : `⚠ 事件流已静默 ${Math.round(bot.inbound.silent_seconds / 60)} 分钟：Gadget 可能没注入，微信消息进不来`;
   }
   renderRecall(bot);
   renderImageStore(bot.image_store);
@@ -1857,6 +1909,9 @@ async function refresh({ keepForms = true } = {}) {
   const data = await api("/api/state");
   if (!data || !data.config) { toast("读取状态失败", true); return; }
   state = data;
+  applyPlatform((data.probe && data.probe.platform) || "macos");
+  renderRuntime(data.runtime);
+  renderAutostart(data.autostart);
   renderPills(data.probe.components);
   renderStatus(data.probe);
   const botComp = data.probe.components.bot || {};
@@ -2007,18 +2062,57 @@ const DEPLOY_LABELS = {
   numpy: "numpy", asr: "语音模型", ffmpeg: "ffmpeg",
 };
 
+// Windows 走 wcferry，不存在「打补丁 / 重签 / 打包安装包」这些动作。
+// 不隐藏按钮就会出现「点了生成补丁版却永远失败」的死路。
+let PLATFORM = "macos";
+
+function applyPlatform(platform) {
+  PLATFORM = platform || "macos";
+  const win = PLATFORM === "windows";
+  const intro = $("deploy-intro");
+  if (intro) {
+    intro.innerHTML = win
+      ? "Windows 链路是 wcferry：它直接注入官方微信，不需要复制或重签。"
+        + "需要 64 位 Python 3.10+、<code>pip install wcferry</code>、"
+        + "官方微信 <strong>3.9.12.51</strong>（不支持 4.x）。检查通过后直接启动即可。"
+      : "给这台机器准备补丁版微信（复制原版并注入 Gadget，原版不动），"
+        + "或打包一份不含密钥和聊天记录的分享包给别人。"
+        + "主程序按实测关闭沙盒；签名不完整时运行 <code>./sign_bot.sh repair</code>。";
+  }
+  const patch = $("btn-deploy-patch");
+  if (patch) {
+    patch.textContent = win ? "检查依赖" : "生成补丁版微信";
+    patch.hidden = win;
+  }
+  const bundleRow = $("bundle-row");
+  if (bundleRow) bundleRow.hidden = win;
+  const bundlePath = $("bundle-path");
+  if (bundlePath && win) bundlePath.textContent = "";
+  const stackHint = $("stack-hint");
+  if (stackHint) {
+    // 端口会随 bot_config.json 的 onebot 地址变，写死数字会在改端口后误导用户。
+    stackHint.textContent = win
+      ? "wcferry（注入微信）→ OneBot 桥 → bot，依次拉起；不会退出微信"
+      : "微信 → Gadget → OneBot → bot，依次拉起";
+  }
+}
+
 function renderDeploy(status) {
   const box = $("deploy-list");
   const label = $("deploy-state");
   if (!box) return;
   box.replaceChildren();
+  applyPlatform((status && status.platform) || "macos");
   const components = (status && status.components) || {};
   const rows = Object.entries(components);
   const bad = rows.filter(([, item]) => !item.ok && !item.optional);
   label.className = "status-line" + (bad.length ? " bad" : " ok");
+  const isWindows = (status && status.platform) === "windows";
   label.textContent = bad.length
     ? `缺 ${bad.length} 项必需条件`
-    : (status && status.patched ? "环境就绪 · 补丁版已生成" : "环境就绪 · 还没生成补丁版");
+    : (status && status.patched
+        ? (isWindows ? "环境就绪 · wcferry 桥已就位" : "环境就绪 · 补丁版已生成")
+        : "环境就绪 · 还没生成补丁版");
 
   for (const [key, item] of rows) {
     const mark = item.ok ? "✓" : (item.optional ? "–" : "✗");
@@ -2037,6 +2131,34 @@ async function loadDeploy() {
   if (status && status.components) renderDeploy(status);
   return status;
 }
+
+function renderAutostart(enabled) {
+  const toggle = $("autostart-toggle");
+  toggle.checked = Boolean(enabled);
+  $("autostart-msg").textContent = enabled ? "已开启" : "未开启";
+}
+
+$("autostart-toggle").onchange = async (event) => {
+  const toggle = event.target;
+  const msg = $("autostart-msg");
+  toggle.disabled = true;
+  msg.className = "status-line";
+  msg.textContent = "处理中…";
+  const result = await api("/api/deploy", {
+    method: "POST",
+    body: JSON.stringify({ action: "autostart", enabled: toggle.checked }),
+  });
+  toggle.disabled = false;
+  if (!result || !result.ok) {
+    toggle.checked = !toggle.checked;
+    msg.className = "status-line bad";
+    msg.textContent = (result && (result.detail || result.error)) || "操作失败";
+    return;
+  }
+  toggle.checked = Boolean(result.enabled);
+  msg.className = "status-line ok";
+  msg.textContent = result.detail || (result.enabled ? "已开启" : "已关闭");
+};
 
 $("btn-deploy-check").onclick = async () => {
   const msg = $("deploy-msg");
@@ -2133,7 +2255,10 @@ $("btn-start").onclick = () => control("start", "启动");
 $("btn-stop").onclick = () => control("stop", "停止");
 $("btn-restart").onclick = () => control("restart", "重启");
 $("btn-restart-stack").onclick = () => {
-  if (!confirm("会关掉微信并换成补丁版。补丁版用的是独立数据目录，首次启动需要在手机上扫码登录一次（原版微信的聊天记录不受影响，随时可换回）。继续？")) return;
+  const question = PLATFORM === "windows"
+    ? "会重启 wcferry 桥和 bot（不会关闭微信、不需要重新扫码）。继续？"
+    : "会关掉微信并换成补丁版。补丁版用的是独立数据目录，首次启动需要在手机上扫码登录一次（原版微信的聊天记录不受影响，随时可换回）。继续？";
+  if (!confirm(question)) return;
   control("restart-stack", "整条链路重启");
 };
 $("btn-reload").onclick = () => refresh({ keepForms: !dirty });

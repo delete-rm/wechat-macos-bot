@@ -1,5 +1,8 @@
 # 运行必需
-frida>=16.0
+# frida 只在 macOS 的补丁链里用（Frida Gadget / 逆向脚本）。
+# Windows 走 wcferry，装它没用，而且它在 Windows 上偶发构建失败会中断安装，
+# 所以用环境标记限定平台。macOS 之外的平台会自动跳过这一行。
+frida>=16.0; sys_platform == "darwin"
 Pillow>=10.0
 
 # 语音转文字（可选）。不装时 voice_understanding 自动降级为「听不了」。
@@ -13,3 +16,8 @@ Pillow>=10.0
 
 # 图片精确文字识别（可选）使用 macOS 自带 Vision 框架，需要：
 #   xcode-select --install
+
+# Windows（实验性）：换用 wcferry 通道时额外安装。macOS 不需要。
+#   pip install wcferry
+# wcferry 仅支持微信 3.9.12.51（32 位），并会带入 pynng 与 protobuf。
+# 需要 ffmpeg 时另装（不走 pip）：winget install Gyan.FFmpeg

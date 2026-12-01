@@ -23,6 +23,8 @@ import re
 import threading
 import time
 
+from .timeutil import to_seconds
+
 MAX_LINES_PER_FILE = 4000
 TAIL_BYTES = 256 * 1024
 _LOCK = threading.Lock()
@@ -71,7 +73,8 @@ def append(state_dir, chat_key, record, allow_test=False):
     if not state_dir:
         return
     entry = dict(record)
-    entry.setdefault("ts", time.time())
+    # 台账统一用秒：界面按秒渲染，混进毫秒会显示成 5 万年后的时间。
+    entry["ts"] = to_seconds(entry.get("ts"))
     entry.setdefault("key", chat_key)
     if allow_test:
         # 声明了是测试写入，就强制打标，别指望调用方自己记得填 source。

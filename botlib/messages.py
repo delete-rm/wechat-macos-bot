@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import html
 import re
-import time
 
 from . import gate, recall, stickers
+from . import uri as uri_mod
 from . import names as names_mod
+from .timeutil import to_seconds
 
 _WXID = re.compile(r"^wxid_[A-Za-z0-9_-]+$")
 _SYSTEM_NOTICE = re.compile(r"撤回了一条消息|加入了群聊|退出了群聊|以下为新消息")
@@ -93,9 +94,7 @@ def _local_path(data):
     raw = str((data or {}).get("url") or (data or {}).get("file") or "").strip()
     if not raw:
         return ""
-    if raw.startswith("file://"):
-        raw = raw[len("file://"):]
-    return raw
+    return uri_mod.file_uri_to_path(raw)
 
 
 _IMG_TAG = re.compile(r"<img\b([^>]*)/?>", re.I)
@@ -375,7 +374,7 @@ def recall_from_event(event):
     for text in texts:
         parsed = recall.parse_recall(text)
         if parsed:
-            parsed["ts"] = event.get("time") or time.time()
+            parsed["ts"] = to_seconds(event.get("time"))
             return parsed
     return None
 
@@ -416,7 +415,8 @@ def event_to_message(event, sticker_cache=""):
         "message_id": str(event.get("message_id") or ""),
         "self_id": str(event.get("self_id") or ""),
         "at": gate.parse_mentions(event.get("message")),
-        "time": event.get("time") or time.time(),
+        # 事件里的 time 是毫秒，内部一律用秒，避免媒体匹配/撤回窗口算错。
+        "time": to_seconds(event.get("time")),
         # 图片的 cdn 地址和 aeskey 只在原始 XML 里（message 段被压成了「[图片]」）。
         # 留着让 media 层能按 cdn_url 找回 hook 落盘的密文。
         "raw_message": raw if isinstance(raw, str) else "",
@@ -470,4 +470,9 @@ def event_to_message(event, sticker_cache=""):
         labels = " ".join(_media_label(m) for m in media)
         if labels not in message["text"]:
             message["text"] = (message["text"] + " " + labels).strip()
+    # Windows 桥接层用微信自带 OCR 预先识别的文字。只在配置开启图片文字
+    # 提取时才使用（见 media.collect），否则纯属白花 token。
+    ocr_text = str(event.get("wcferry_ocr") or "").strip()
+    if ocr_text:
+        message["ocr_text"] = ocr_text[:600]
     return message

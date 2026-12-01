@@ -21,6 +21,7 @@ import time
 from . import messages as messages_mod
 from . import wxcdn
 from . import imageindex
+from .timeutil import to_seconds
 
 MAX_IMAGES_PER_TURN = 3
 
@@ -262,7 +263,7 @@ def _wait_deadline(msg, wait_seconds, wait_recent):
     if not wait_seconds or wait_seconds <= 0:
         return 0.0
     try:
-        age = time.time() - float(msg.get("time") or 0) / 1000.0
+        age = time.time() - to_seconds(msg.get("time"), default=0.0)
     except (TypeError, ValueError):
         age = 1e9
     if age > float(wait_recent or wait_seconds):
@@ -363,7 +364,8 @@ def write_cache_image(data, imgcache, msg=None, log=None, ttl_seconds=7200):
     except OSError:
         pass
 
-    stamp = int((msg or {}).get("time") or 0)
+    # 文件名用毫秒，和微信缓存命名习惯一致；这里只要求同一轮不重名。
+    stamp = int(to_seconds((msg or {}).get("time"), default=0.0) * 1000)
     get_ext = getattr(imgcache, "image_ext", None)
     ext = get_ext(data) if callable(get_ext) else image_ext(data)
     name = f"{stamp}_{os.urandom(4).hex()}{ext}"
@@ -454,6 +456,13 @@ def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".", img
 
         if wants_image and not visual_ok:
             note(_MISSING_IMAGE_HINT)
+
+        # 桥接层预识别好的文字（Windows 微信 OCR）。macOS 走 Vision，这条为空。
+        # 只有开启图片文字提取才注入，否则不看图的轮次不该为此付费。
+        if cfg.get("image_ocr", True):
+            ocr_text = str(msg.get("ocr_text") or "").strip()
+            if ocr_text:
+                note(f"[图片文字] {ocr_text[:600]}")
 
         for item in msg.get("stickers") or []:
             path = item.get("path") or ""
@@ -567,7 +576,7 @@ def _from_cdn_dump(msg, cfg, log=None, wait=0.0, wait_recent=None):
         # 白等只会让补历史时整段卡住。
         age = 1e9
         try:
-            age = time.time() - float(msg.get("time") or 0) / 1000.0
+            age = time.time() - to_seconds(msg.get("time"), default=0.0)
         except (TypeError, ValueError):
             age = 1e9
         if age <= float(wait_recent or WAIT_RECENT_SECONDS):

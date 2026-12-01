@@ -22,6 +22,8 @@ import shutil
 import subprocess
 import tempfile
 
+from .timeutil import to_seconds
+
 WXGF_MAGIC = b"wxgf"
 
 # local_id_时间戳_mid_temp 或 ..._mid_temp_convert
@@ -141,9 +143,13 @@ def find_image(root, chat_id, ts, window=180, exclude=None):
     base = os.path.join(root, "cache")
     if not os.path.isdir(base):
         return None, False
+    # 文件名里的时间戳是**毫秒**，而 events 里的 time 统一成了秒。这里两头都
+    # 归一成秒再比，避免"新到的图被当成 47 年前的历史图"（少除一次就是这个结果）。
     try:
-        target = float(ts)
+        target = to_seconds(ts, default=0.0)
     except (TypeError, ValueError):
+        return None, False
+    if not target:
         return None, False
 
     try:
@@ -190,7 +196,8 @@ def _closest(directory, pattern, target, window, exclude=None):
         path = os.path.join(directory, name)
         if exclude and path in exclude:
             continue
-        delta = int(match.group(2))
+        # 文件名是毫秒时间戳，target 是秒 → 统一到秒再比。
+        delta = to_seconds(match.group(2), default=0.0)
         delta = abs(delta - target)
         if delta > window:
             continue

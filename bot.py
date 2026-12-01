@@ -48,6 +48,10 @@ from botlib import profile as profile_mod
 from botlib import night as night_mod
 from botlib import names as names_mod
 from botlib import contacts as contacts_mod
+from botlib import logpath as logpath_mod
+from botlib import console_io
+from botlib import instance as instance_mod
+from botlib import netutil
 from botlib import speech as speech_mod
 from botlib import transcript as transcript_mod
 from botlib import schedule as schedule_mod
@@ -60,20 +64,28 @@ from botlib.stickers import StickerBook
 from botlib.transport import EchoLedger, OneBotTransport
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+# Windows 控制台默认 cp936，中文日志会写坏或直接抛 UnicodeEncodeError。
+# 必须在任何 print 之前执行；非 Windows 环境是空操作。
+console_io.utf8_stdio()
 # 允许用环境变量指到另一份配置，好处是能在同机起一个隔离实例做验证
 # （临时 state_dir + 假 onebot 地址），既不写正式 transcript，也不会真发消息。
 CFG_PATH = os.environ.get("WXBOT_CONFIG") or os.path.join(ROOT, "bot_config.json")
-# 隔离实例（换了 WXBOT_CONFIG）默认写自己的日志：否则测试用的假消息会混进
-# 正式 bot.log，GUI 的日志面板就读到"测试员"这种根本不存在的人。
-_DEFAULT_LOG = "bot.log" if CFG_PATH == os.path.join(ROOT, "bot_config.json") else "bot.test.log"
-LOG_PATH = os.environ.get("WXBOT_LOG") or os.path.join(ROOT, _DEFAULT_LOG)
+# 日志位置和 GUI 面板、发送探针共用一条规则（botlib/logpath.py）：隔离实例
+# 写自己的日志，否则测试用的假消息会混进正式 bot.log。
+LOG_PATH = logpath_mod.log_path(ROOT, CFG_PATH)
 
 # sherpa-onnx 装在项目内 vendor/python，未污染系统环境。
 _VENDOR_PY = os.path.join(ROOT, "vendor", "python")
 if os.path.isdir(_VENDOR_PY) and _VENDOR_PY not in sys.path:
     sys.path.insert(0, _VENDOR_PY)
 
+# profile / WXBOT_STATE_DIR 优先于配置里的 state_dir：双开时两份实例必须
+# 各写各的记忆、提醒、台账，否则会互相覆盖。
 CFG = config_mod.load(CFG_PATH)
+CFG["state_dir"] = instance_mod.state_dir(CFG)
+# profile 实例要连自己的桥，不能还是主实例的 58080。
+if instance_mod.profile_name():
+    CFG["onebot"] = instance_mod.describe(CFG)["onebot_url"]
 LOG_LOCK = threading.Lock()
 
 
@@ -258,10 +270,14 @@ def _import_contacts_loop():
     """
     first = True
     asked = False
+    # Windows 没有微信容器：wcferry 桥把 contacts_export.json 直接写在
+    # state_dir 里，所以这里把 state_dir 也当成导出目录（macOS 上多查一个
+    # 不存在的路径，代价可以忽略）。
+    export_dirs = (STATE_DIR,)
     while True:
         try:
-            data, source = contacts_mod.load_export(max_age=0)
-            if not data and not asked:
+            data, source = contacts_mod.load_export(max_age=0, extra_dirs=export_dirs)
+            if not data and not asked and sys.platform == "darwin":
                 # 还没有导出：请脚本拉一次。脚本没登录/没抓到 key 时不会落盘，
                 # 这里只等一次，之后靠用户手动「从通讯录同步」或重启触发。
                 asked = True
@@ -487,10 +503,15 @@ def _background_search(messages):
 
 
 def reply_for_window(window, messages, first_turn):
-    memory_text = MEMORY.context_for_prompt(
-        entries=CFG["memory_prompt_entries"],
-        max_chars=min(CFG["memory_prompt_chars"], max(0, CFG["max_prompt_chars"] // 4)),
-    )
+    try:
+        memory_text = MEMORY.context_for_prompt(
+            entries=CFG["memory_prompt_entries"],
+            max_chars=min(CFG["memory_prompt_chars"], max(0, CFG["max_prompt_chars"] // 4)),
+        )
+    except Exception:
+        # 记忆只是锦上添花。文件读坏、格式串了都不该让这条回复直接消失。
+        log("[memory] 读取失败:", traceback.format_exc(limit=2))
+        memory_text = ""
     # 了解块和记忆块分开注入：记忆是"发生过什么"，了解是"这个人现在什么处境"。
     # 按人注入而不是按会话：群里两个人各自的事不能混成一份，否则会跟阿明
     # 说她最近老加班。只注入这一轮真正说话的人，避免把别人的处境也带上。
@@ -506,8 +527,18 @@ def reply_for_window(window, messages, first_turn):
         log("[profile] 生成失败:", traceback.format_exc(limit=2))
     # 分群组提示词：同一个进程服务多个群，人设得按会话分开。
     # 文件变化会被 PromptBook 自己发现，改完下一个请求就生效。
-    persona, extra_persona = PROMPTS.resolve(window.key, CFG.get("persona"))
-    images, ocr_notes = collect_images(messages)
+    try:
+        persona, extra_persona = PROMPTS.resolve(window.key, CFG.get("persona"))
+    except Exception:
+        log("[prompts] 读取失败:", traceback.format_exc(limit=2))
+        persona, extra_persona = CFG.get("persona"), ""
+    try:
+        images, ocr_notes = collect_images(messages)
+    except Exception:
+        # 媒体解析涉及解密、ffmpeg、OCR，失败概率比纯文本高得多。
+        # 降级成「这一轮没有图」继续回复，比整条不发好。
+        log("[media] 收集失败，本轮按纯文本回复:", traceback.format_exc(limit=3))
+        images, ocr_notes = [], ["[媒体] 这一轮有图片/语音解析失败，只能看到文字。"]
     block = incoming_block(messages)
     # 只有真的带了图才加这段：纯文字聊天不该被塞"看图要求"。
     # 不要求它认 IP 的话，奶龙会被描述成"小章鱼/小怪兽"，对方一眼就知道它没看懂。
@@ -677,7 +708,14 @@ def handle_turn(window_key, messages, source):
     try:
         reply = reply_for_window(window, messages, first_turn)
     except Exception as error:
-        log("[ai] 失败:", error)
+        # 只打 str(error) 时，像 "'NoneType' object is not subscriptable" 这种
+        # 根本看不出是哪一行、哪条消息触发的，日志里全是谜语。带上异常类型
+        # 和最后几层堆栈，才能直接定位。
+        log(
+            "[ai] 失败:",
+            "%s: %s" % (type(error).__name__, error),
+            "\n" + traceback.format_exc(limit=3).rstrip(),
+        )
         return
     finally:
         with INFLIGHT_LOCK:
@@ -1389,7 +1427,14 @@ def dispatch(event):
         INBOUND_STATS["last_message_at"] = time.time()
 
         # 机器人自己发出的消息从事件流回来：用作发送实证，不进入对话。
-        if message["user_id"] and message["user_id"] == CFG["bot_wxid"]:
+        # 除了配置里的 bot_wxid，还要认 self_id：Windows 的 wcferry 桥会用
+        # 登录账号 id 回灌一条合成回声，不配 bot_wxid 也能确认发送。
+        # 漏掉这一条时 bot 会把自己的话当别人的消息，然后自问自答。
+        self_id = str(message.get("self_id") or "")
+        if message["user_id"] and message["user_id"] in (
+            CFG["bot_wxid"],
+            self_id,
+        ):
             LEDGER.confirm(
                 message["group_id"] or message["user_id"],
                 message["text"],
@@ -1493,6 +1538,9 @@ def status():
     silent = time.time() - since
     return {
         "ok": True,
+        # 同机可能同时存在多份仓库副本（升级解压、备份、双开）。端口能通不代表
+        # 对面就是「这一份」：把根目录报出去，体检/界面才能判断归属。
+        "root": ROOT,
         "bot_wxid": CFG["bot_wxid"],
         "model": CFG["model"],
         "windows": SESSIONS.status(),
@@ -1577,7 +1625,15 @@ def _backfill_image_index():
 
 def main():
     # 端口可覆盖：方便在同机跑一份隔离实例做验证，不碰正在服务的那个。
-    port = int(os.environ.get("WXBOT_PORT") or 36060)
+    port = instance_mod.bot_port()
+    # 同一个 state_dir 只允许一个 bot。端口冲突只能挡住监听，挡不住
+    # 「两个 bot 同时写同一份提醒/记忆/台账」——那会重复发送、互相覆盖。
+    lock = instance_mod.InstanceLock(STATE_DIR)
+    try:
+        lock.acquire()
+    except instance_mod.InstanceBusy as error:
+        log("[err]", error)
+        return 1
     threading.Thread(target=archive_loop, daemon=True).start()
     threading.Thread(target=_backfill_image_index, daemon=True).start()
     threading.Thread(target=outbox_loop, daemon=True).start()
@@ -1595,12 +1651,26 @@ def main():
             "晚安：%s / 容差 %s 分钟 / %d 个目标"
             % (CFG.get("night_time"), CFG.get("night_grace_minutes"), len(night_targets))
         )
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.ThreadingTCPServer(("127.0.0.1", port), Handler) as server:
+    # Windows 的 SO_REUSEADDR 允许多个进程绑同一端口，第二个实例会静默抢走
+    # 一部分连接。用 netutil 按平台切换，端口冲突就变成明确的启动失败。
+    class Server(netutil.WindowsExclusiveBind, socketserver.ThreadingTCPServer):
+        allow_reuse_address = netutil.reuse_address()
+
+    try:
+        server = Server(("127.0.0.1", port), Handler)
+    except OSError as error:
+        log("[err]", netutil.bind_error(port, error))
+        return 1
+    with server:
         server.daemon_threads = True
         log(
             "bot 启动：模型=%s @ %s  监听=%s  机器人=%s"
             % (CFG["model"], CFG["api_base"], port, CFG["bot_wxid"] or "(未配置)")
+        )
+        ident = instance_mod.describe(CFG)
+        log(
+            "实例：%s  状态=%s  OneBot=%s  界面=%s"
+            % (ident["profile"], ident["state_dir"], ident["onebot_port"], ident["gui_port"])
         )
         log(
             "窗口：复用 %ss / 归档 %ss / 合并 %ss"
@@ -1610,6 +1680,8 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             log("bot 退出")
+        finally:
+            lock.release()
 
 
 if __name__ == "__main__":

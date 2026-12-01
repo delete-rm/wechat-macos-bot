@@ -16,8 +16,10 @@ WAVE_FORMAT_EXTENSIBLE(0xFFFE)，Python 标准库 wave 读不了，所以自己�
 from __future__ import annotations
 
 import os
+import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -76,6 +78,10 @@ def read_wav(path):
 
 def to_wav(src_path, dst_path):
     """任意能被 afconvert 读的音频 → 16k 单声道 PCM WAV。"""
+    # Windows 没有 afconvert；ffmpeg 是唯一跨平台的可靠转码器。
+    if sys.platform != "darwin" or not shutil.which("afconvert"):
+        return _ffmpeg_to_wav(src_path, dst_path)
+
     def convert(source):
         result = subprocess.run(
             ["afconvert", "-f", "WAVE", "-d", f"LEI16@{SAMPLE_RATE}", "-c", "1",
@@ -112,6 +118,22 @@ def to_wav(src_path, dst_path):
         detail = detail or detail2
 
     raise RuntimeError(detail[:160] or "afconvert 转换失败")
+
+
+def _ffmpeg_to_wav(src_path, dst_path):
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        raise RuntimeError("缺少音频转码工具（Windows 需要安装 ffmpeg）")
+    result = subprocess.run(
+        [binary, "-y", "-i", src_path, "-ac", "1", "-ar", str(SAMPLE_RATE),
+         "-f", "wav", dst_path],
+        capture_output=True,
+        timeout=60,
+    )
+    if result.returncode == 0 and os.path.exists(dst_path):
+        return
+    detail = (result.stderr or b"").decode("utf-8", "ignore").strip()
+    raise RuntimeError((detail[-160:] if detail else "") or "ffmpeg 转码失败")
 
 
 def _recognizer(root, threads=2):

@@ -14,6 +14,8 @@ from __future__ import annotations
 import threading
 import time
 
+from .timeutil import to_seconds
+
 
 class RecentLog:
     def __init__(self, limit=500, ttl_seconds=900, clock=None):
@@ -30,7 +32,8 @@ class RecentLog:
             "text": text,
             "message_id": str(message_id or ""),
             "newmsgid": str(message_id or ""),
-            "ts": float(ts if ts is not None else self._clock()),
+            # 事件给的是毫秒，这里统一成秒；否则 TTL 比较和撤回窗口都会算错。
+            "ts": to_seconds(ts, default=self._clock()),
             "answered": False,
         }
         with self._lock:

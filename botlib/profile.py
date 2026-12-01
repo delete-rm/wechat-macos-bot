@@ -38,6 +38,8 @@ import re
 import threading
 import time
 
+from .timeutil import to_seconds
+
 # 话题词表：中文没有分词库，靠关键词做粗匹配。
 # 只用来回答"他在关心什么"，判错一条不影响主流程，宁可粗一点。
 TOPICS = {
@@ -162,7 +164,7 @@ class ProfileBook:
         # 太短的不记：一个"嗯"学不出任何东西，只会稀释统计。
         if len(body) < 2:
             return
-        at = float(when or time.time())
+        at = to_seconds(when)
         who = person_key(chat_key, sender_id)
         record = {
             "t": int(at),

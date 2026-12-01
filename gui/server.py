@@ -11,9 +11,12 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.error
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -22,7 +25,14 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 from botlib import config as config_mod  # noqa: E402
+from botlib import console_io  # noqa: E402
 from botlib import control as control_mod  # noqa: E402
+from botlib import logpath as logpath_mod  # noqa: E402
+from botlib import instance as instance_mod  # noqa: E402
+from botlib import netutil  # noqa: E402
+from botlib import pythonenv  # noqa: E402
+from botlib import supervisor as supervisor_mod  # noqa: E402
+from botlib import version as version_mod  # noqa: E402
 from botlib import transcript as transcript_mod  # noqa: E402
 from botlib import prompts as prompts_mod  # noqa: E402
 from botlib import profile as profile_mod  # noqa: E402
@@ -34,6 +44,9 @@ from botlib.memory import MemoryStore  # noqa: E402
 from botlib.schedule import ScheduleBook, ScheduleError  # noqa: E402
 from botlib.transport import OneBotTransport  # noqa: E402
 from gui import deploy, probe, schema  # noqa: E402
+
+# Windows 控制台默认 cp936：日志里带中文/emoji 时会直接抛编码异常。
+console_io.utf8_stdio()
 
 CONFIG_PATH = os.path.join(ROOT, "bot_config.json")
 INDEX_PATH = os.path.join(HERE, "index.html")
@@ -49,16 +62,13 @@ MAX_SCHEDULE_ITEMS = 100
 MAX_MEDIA_FILES = 200
 
 _write_lock = threading.Lock()
+IS_WINDOWS = sys.platform.startswith("win")
 
 
 def state_dir():
-    # 环境变量优先：验界面时把台账指到临时目录，别把测试数据写进正式 state_dir。
-    override = os.environ.get("WXBOT_STATE_DIR")
-    if override:
-        return override
-    raw = read_config()
-    path = raw.get("state_dir") or ROOT
-    return path if os.path.isabs(path) else os.path.join(ROOT, path)
+    # 和 bot 用同一个函数：双开时界面的台账必须跟着自己的实例目录走，
+    # 否则会读到另一个实例的对话和记忆。
+    return instance_mod.state_dir(read_config())
 
 
 def stdout_path():
@@ -66,7 +76,16 @@ def stdout_path():
     # WXBOT_STATE_DIR at runtime, so a module-level constant would leak output
     # into /tmp or into another profile.
     override = os.environ.get("WXBOT_STATE_DIR")
-    return os.path.join(override, "bot.out") if override else "/tmp/bot.out"
+    if override:
+        return os.path.join(override, "bot.out")
+    if IS_WINDOWS:
+        # Windows 没有 /tmp；用临时目录，别在仓库里留运行数据。
+        return os.path.join(tempfile.gettempdir(), "wxbot.out")
+    # 第二实例不能往 /tmp/bot.out 那份公共文件里写，否则两份实例日志混在一起。
+    profile = instance_mod.profile_name()
+    if profile:
+        return os.path.join(tempfile.gettempdir(), "wxbot-%s.out" % profile)
+    return "/tmp/bot.out"
 
 
 # ---------------------------------------------------------------- 配置
@@ -172,6 +191,8 @@ def apply_config(patch):
 
 
 def _pid(field, pattern):
+    if IS_WINDOWS:
+        return _windows_pid(pattern)
     try:
         result = subprocess.run(
             ["/usr/bin/pgrep", field, pattern],
@@ -185,23 +206,238 @@ def _pid(field, pattern):
     return out.splitlines()[0].strip() if out else None
 
 
+def _windows_pid(pattern):
+    """Windows 没有 pgrep：按命令行关键字找进程。
+
+    只用来定位本仓库的 python 进程，匹配串是脚本文件名，不会误伤系统进程。
+    必须排除 powershell 自己：这条查询的命令行里就带着脚本名，不排除的话
+    每次都把自己当成目标进程。
+    """
+    script = (
+        "Get-CimInstance Win32_Process | "
+        "Where-Object { $_.Name -notmatch '^(powershell|pwsh)' "
+        "-and $_.CommandLine -like '*%s*' } | "
+        "Select-Object -First 1 -ExpandProperty ProcessId"
+    ) % str(pattern).replace("'", "''")
+    extra = {}
+    if IS_WINDOWS:
+        # 每 8 秒轮询一次面板都会调到这里，不能让 PowerShell 窗口不停闪。
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = 0
+        extra["startupinfo"] = info
+        extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            **extra,
+        )
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
+    out = (result.stdout or "").strip()
+    return out.splitlines()[-1].strip() if out else None
+
+
+def bridge_pid():
+    return _pid("-f", "wcferry_bridge.py")
+
+
+def _autostart_enabled():
+    """开机自启是否已注册。读失败一律当作未开启，不能拖垮整个状态接口。"""
+    try:
+        from botlib import autostart as autostart_mod
+
+        return bool(autostart_mod.status())
+    except Exception:
+        return False
+
+
+def runtime_view():
+    """实例、版本、守护、端口——产品层面「我在跑哪一份」的信息。
+
+    以前这些只能靠 ps 和环境变量猜，双开后尤其容易搞混：界面看着正常，
+    改的却是另一个实例的配置。
+    """
+    cfg = read_config()
+    ident = instance_mod.describe(cfg)
+    guard = supervisor_mod.status(ident["state_dir"])
+    return {
+        "version": version_mod.read(),
+        # 顶层也放一份根目录：botctl / 外部脚本判「端口是谁的」时不必再往里钻。
+        "root": ROOT,
+        "instance": ident,
+        "supervisor": guard,
+        "platform": "windows" if IS_WINDOWS else "macos",
+    }
+
+
+def _windows_bridge_args():
+    """按当前配置拼桥的参数。
+
+    **令牌不走命令行**：Windows 的进程命令行对同机其他用户可见（任务管理器、
+    `wmic process`），把 token 写进 argv 等于把它贴在屏幕上。令牌改由
+    `_windows_bridge_env()` 通过环境变量传给子进程。
+    """
+    cfg = _bridge_config()
+    args = [pythonenv.interpreter(ROOT), "wcferry_bridge.py", "--no-block", "--follow-bot-state"]
+    # 桥就是 bot 配置里那个 onebot 地址的实现。用户把 onebot 改成别的端口时，
+    # 桥必须跟着改，否则 bot 连 58080 而桥在 58080 起了个"没人用"的服务。
+    host, port = _onebot_endpoint(cfg)
+    args += ["--host", host, "--port", str(port)]
+    args += ["--bot", "http://127.0.0.1:%s" % instance_mod.bot_port()]
+    # OCR 走微信自带接口，而且必须在下载图片之前调用；关掉图片理解时没必要花这次 RPC。
+    if cfg.get("image_ocr", True):
+        args.append("--ocr")
+    if not cfg.get("voice_understanding", True):
+        args.append("--no-voice")
+    if cfg.get("video_understanding", True):
+        args.append("--download-video")
+    return args
+
+
+def _onebot_endpoint(cfg=None):
+    """从配置里的 onebot 地址取 (host, port)，解析失败退回 127.0.0.1:58080。"""
+    cfg = cfg or _bridge_config()
+    raw = str(cfg.get("onebot") or "").strip()
+    parsed = urllib.parse.urlsplit(raw if "//" in raw else "//" + raw)
+    host = parsed.hostname or "127.0.0.1"
+    try:
+        port = int(parsed.port or 58080)
+    except ValueError:
+        port = 58080
+    return host, port
+
+
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "0.0.0.0", "::1")
+
+
+def _onebot_is_local(cfg=None):
+    """配置里的 OneBot 是不是本机自带的那一个。
+
+    指向远程地址时说明用户自己跑着 OneBot，wcferry 桥不该去抢那个端口。
+    """
+    host, _port = _onebot_endpoint(cfg)
+    return host in _LOCAL_HOSTS
+
+
+def _bridge_config():
+    return config_mod.normalize(read_config(), base_dir=ROOT)
+
+
+def _windows_bridge_env(cfg=None):
+    """桥要的令牌走环境变量，不进命令行。
+
+    event_token 必须单独透传：bot 用 `event_token or token` 验签，用户配了
+    独立 event_token 时只传 token 会让每一条事件都被 401 拒掉，界面上看是
+    「桥在收消息，bot 一条都不回」。
+    """
+    cfg = cfg or _bridge_config()
+    env = dict(os.environ)
+    token = str(cfg.get("token") or "")
+    event = str(cfg.get("event_token") or "")
+    if token:
+        env["WXBOT_TOKEN"] = token
+    if event and event != token:
+        env["WXBOT_EVENT_TOKEN"] = event
+    return env
+
+
+def _windows_hidden_flags():
+    """后台进程不要弹黑框：桥和 bot 都是常驻服务。"""
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+    )
+
+
+def _windows_start_bridge():
+    """后台拉起 wcferry 桥；已经在了就直接返回。"""
+    existing = bridge_pid()
+    if existing:
+        return {"ok": True, "pid": existing, "message": "桥已在运行"}
+    if not _onebot_is_local():
+        # 用户把 onebot 指向了远程服务，说明 macOS 那边（或别的机器）已经在
+        # 提供 OneBot。再起一个本地桥只会占一个没人连的端口。
+        return {
+            "ok": False,
+            "message": "onebot 指向远程地址，未启动本地 wcferry 桥；请确认远程 OneBot 可用",
+        }
+    path = stdout_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "ab") as log_handle:
+        process = subprocess.Popen(
+            _windows_bridge_args(),
+            cwd=ROOT,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            env=_windows_bridge_env(),
+            creationflags=_windows_hidden_flags(),
+        )
+    time.sleep(2.5)
+    if process.poll() is not None:
+        return {
+            "ok": False,
+            "message": "桥启动后立即退出（退出码 %s），检查是否已装微信 3.9.12.51"
+                       % process.returncode,
+        }
+    return {"ok": True, "pid": process.pid, "message": "桥已启动"}
+
+
 def bot_pid():
     return _pid("-f", os.path.join(ROOT, "bot.py")) or _pid("-f", "bot.py")
+
+
+def stop_supervisor():
+    """停掉守护并等它真的退出。
+
+    顺序很重要：守护是 bot 的父进程，先杀 bot 会在 1 秒后被打回来，
+    表现成「点了停止但还在跑」「重启后起来的是旧进程」。
+    """
+    guard = supervisor_mod.status(state_dir())
+    if not guard:
+        return False
+    pid = str(guard.get("pid"))
+    if IS_WINDOWS:
+        _windows_kill(pid, "supervisor.py")
+    else:
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except (TypeError, ValueError, OSError):
+            pass
+        for _ in range(30):
+            time.sleep(0.1)
+            if not supervisor_mod.status(state_dir()):
+                break
+    return True
 
 
 def start_bot():
     existing = bot_pid()
     if existing:
         return {"ok": True, "pid": existing, "message": "bot 已在运行"}
+    missing = _missing_windows_dep()
+    if missing:
+        return {"ok": False, "message": missing}
+    if IS_WINDOWS and not bridge_pid():
+        # Windows 的 OneBot 接口由桥提供。只起 bot 的话它连 58080 会一直失败，
+        # 界面上看是"bot 在跑但一条消息都不回"。
+        started = _windows_start_bridge()
+        if not started.get("ok"):
+            return started
     path = stdout_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "ab") as log_handle:
         process = subprocess.Popen(
-            [sys.executable, "bot.py"],
+            # 和命令行一样走守护：界面启动的机器人也应该在崩溃后自愈，
+            # 否则「用 GUI 起的」和「用 botctl 起的」可靠性不一样。
+            [pythonenv.interpreter(ROOT), os.path.join("botlib", "supervisor.py")],
             cwd=ROOT,
             stdout=log_handle,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            start_new_session=not IS_WINDOWS,
+            creationflags=_windows_hidden_flags() if IS_WINDOWS else 0,
         )
     time.sleep(1.5)
     if process.poll() is not None:
@@ -214,9 +450,24 @@ def start_bot():
 
 
 def stop_bot():
+    # 守护模式必须先停守护，否则它会把刚停掉的 bot 重新拉起来。
+    if stop_supervisor():
+        time.sleep(0.6)
     pid = bot_pid()
     if not pid:
+        if IS_WINDOWS:
+            # Windows 的「停止」连桥一起收掉：只停 bot 的话桥还在收消息、
+            # 还在往 36060 转发，用户会以为根本没停。
+            if bridge_pid():
+                return _windows_stop_bridge()
         return {"ok": True, "message": "bot 未运行"}
+    if IS_WINDOWS:
+        result = _windows_kill(pid, "bot.py")
+        if bridge_pid():
+            bridge_result = _windows_stop_bridge()
+            if not bridge_result.get("ok"):
+                result = bridge_result
+        return result
     try:
         os.kill(int(pid), signal.SIGTERM)
     except (ProcessLookupError, ValueError):
@@ -226,6 +477,71 @@ def stop_bot():
         if not bot_pid():
             return {"ok": True, "message": "已停止"}
     return {"ok": False, "message": "停止超时，进程仍在"}
+
+
+def _windows_stop_bridge():
+    """先请求桥自己清理注入，再按进程兜底。
+
+    直接 taskkill 会跳过 wcferry 的 cleanup()：spy.dll 还留在微信进程里，
+    下次启动常常卡在「注入成功但 RPC 连不上」，只能重启微信。
+    """
+    pid = bridge_pid()
+    if not pid:
+        return {"ok": True, "message": "桥未运行"}
+    cfg = _bridge_config()
+    token = str(cfg.get("token") or "")
+    host, port = _onebot_endpoint(cfg)
+    request = urllib.request.Request(
+        "http://%s:%d/shutdown" % (host, port),
+        b"{}",
+        {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=4) as response:
+            response.read()
+    except (urllib.error.URLError, OSError):
+        # 老版本桥没有这个路由，或者端口已经没了：继续走 taskkill。
+        pass
+    for _ in range(40):
+        time.sleep(0.25)
+        if not bridge_pid():
+            return {"ok": True, "message": "桥已停止并清理注入"}
+    return _windows_kill(pid, "wcferry_bridge.py")
+
+
+def _windows_kill(pid, pattern):
+    """Windows 用 taskkill 结束整棵进程树（bot 可能拉起子进程）。"""
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (subprocess.SubprocessError, OSError) as error:
+        return {"ok": False, "message": f"{type(error).__name__}: {error}"}
+    for _ in range(20):
+        time.sleep(0.1)
+        if not _pid("-f", pattern):
+            return {"ok": True, "message": "已停止"}
+    return {"ok": False, "message": "停止超时，进程仍在"}
+
+
+def _missing_windows_dep():
+    """Windows 启动前先查 python 依赖，比让子进程闪退后再翻日志直观。"""
+    if not IS_WINDOWS:
+        return ""
+    try:
+        import importlib.util
+
+        if importlib.util.find_spec("wcferry") is None:
+            return "缺少 wcferry：先运行 python -m pip install wcferry"
+        if importlib.util.find_spec("PIL") is None:
+            return "缺少 Pillow：先运行 python -m pip install pillow"
+    except (ImportError, ValueError):
+        pass
+    return ""
 
 
 def restart_bot():
@@ -241,9 +557,13 @@ def restart_stack():
     `pkill -x WeChat` 会一起杀掉，之后必须显式启动补丁版；否则 Gadget 不注入、
     事件永远进不来，而界面上只看到"微信在运行"。
     """
+    if IS_WINDOWS:
+        return _windows_restart_stack()
     script = os.path.join(ROOT, "wxbot.sh")
     if not os.path.exists(script):
         return {"ok": False, "message": "找不到 wxbot.sh"}
+    # wxbot.sh 自己不会管守护，不停掉的话 bot 会被立刻拉回旧进程。
+    stop_supervisor()
     try:
         result = subprocess.run(
             ["/bin/bash", script, "restart"],
@@ -260,14 +580,57 @@ def restart_stack():
     }
 
 
+def _windows_restart_stack():
+    """Windows 链路：wcferry_bridge.py 注入并转发，bot.py 处理消息。
+
+    wcferry 自己负责启动/注入微信，所以这里不能像 macOS 那样去杀微信：
+    杀掉会让它重新扫码。只重启桥和 bot，顺序固定为「桥先、bot 后」，
+    否则 bot 一启动就连不上 OneBot 接口。
+    """
+    missing = _missing_windows_dep()
+    if missing:
+        return {"ok": False, "message": missing}
+    notes = []
+    # 守护会立刻把 bot 拉回来，必须先停它；否则「重启链路」等于什么都没做。
+    if stop_supervisor():
+        notes.append("已停守护")
+    bot = _pid("-f", "bot.py")
+    if bot:
+        result = _windows_kill(bot, "bot.py")
+        notes.append("停止 bot：%s" % result.get("message", ""))
+    # 桥放在 bot 之后停：先断 bot 的入站，再摘注入，顺序反了 bot 会把
+    # 桥退出时的连接错误当成一次发送失败重试。
+    if bridge_pid():
+        result = _windows_stop_bridge()
+        notes.append("停止桥：%s" % result.get("message", ""))
+    time.sleep(0.5)
+    path = stdout_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "ab") as log_handle:
+        bridge = subprocess.Popen(
+            # 和「启动」按钮用同一套参数：同一份配置、同一个 token，
+            # 否则手动重启后桥拿的是默认 MuseBot，而 bot 配的是别的一串。
+            _windows_bridge_args(),
+            cwd=ROOT,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            env=_windows_bridge_env(),
+            creationflags=_windows_hidden_flags(),
+        )
+    time.sleep(3.0)
+    if bridge.poll() is not None:
+        notes.append("桥启动后立即退出（退出码 %s），检查是否已装微信 3.9.12.51"
+                     % bridge.returncode)
+        return {"ok": False, "message": "；".join(notes)}
+    notes.append("桥已启动 PID %s" % bridge.pid)
+    started = start_bot()
+    notes.append(started.get("message") or "")
+    return {"ok": bool(started.get("ok")), "message": "；".join(n for n in notes if n)}
+
+
 def read_log(lines=200):
-    # bot.py 在隔离模式下会把日志写到 state_dir，否则测试日志会混进正式
-    # bot.log；面板必须跟着同一规则选文件。
-    path = (
-        os.path.join(state_dir(), "bot.test.log")
-        if os.environ.get("WXBOT_STATE_DIR")
-        else os.path.join(ROOT, "bot.log")
-    )
+    # 和 bot.py 写日志用同一个函数，不各自实现一遍规则。
+    path = logpath_mod.log_path(ROOT, CONFIG_PATH)
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as handle:
@@ -366,6 +729,24 @@ def sync_names_from_contacts(payload):
     """
     raw = read_config()
     cfg = config_mod.normalize(raw, base_dir=ROOT)
+    if sys.platform.startswith("win"):
+        # Windows 没有容器和 DB key：通讯录由 wcferry 桥在登录后导出到
+        # state_dir（也可以手动跑 wcferry_bridge.py --contacts 指定路径）。
+        data, source = contacts_mod.load_export(
+            max_age=0, extra_dirs=(state_dir(), ROOT)
+        )
+        if not data:
+            raise ValueError(
+                "还没有通讯录导出：先启动 wcferry_bridge.py 并登录微信，"
+                "桥会自动写 contacts_export.json"
+            )
+        book = name_book()
+        added, total, _ = contacts_mod.import_into(book, data)
+        result = read_names()
+        result["imported"] = added
+        result["found"] = total
+        result["source"] = source
+        return result
     dirs = []
     for root in media_mod.wx_roots(cfg):
         path = os.path.join(str(root).rstrip("/"), "db_storage")
@@ -906,7 +1287,7 @@ def probe_model():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "wxbot-gui/1.0"
+    server_version = "wxbot-gui/" + version_mod.read()
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
@@ -926,6 +1307,8 @@ class Handler(BaseHTTPRequestHandler):
                     "prompts": read_prompts(),
                     "schedule": schedule_summary(),
                     "media": media_summary(),
+                    "runtime": runtime_view(),
+                    "autostart": _autostart_enabled(),
                 }
             )
         elif path == "/api/schedule":
@@ -1040,6 +1423,22 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": True, "names": save_name(payload)})
             elif path == "/api/deploy":
                 action = str(payload.get("action") or "")
+                if action == "autostart":
+                    from botlib import autostart as autostart_mod
+
+                    enabled = bool(payload.get("enabled"))
+                    ok, detail = (
+                        autostart_mod.install() if enabled
+                        else autostart_mod.uninstall()
+                    )
+                    self._json({"ok": ok, "enabled": autostart_mod.status(),
+                                "detail": detail})
+                    return
+                if action == "autostart-status":
+                    from botlib import autostart as autostart_mod
+
+                    self._json({"ok": True, "enabled": autostart_mod.status()})
+                    return
                 if action == "patch":
                     self._json(deploy.make_patched_app(
                         source=str(payload.get("source") or ""),
@@ -1172,8 +1571,16 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     host = os.environ.get("WXBOT_GUI_HOST", "127.0.0.1")
-    port = int(os.environ.get("WXBOT_GUI_PORT", "36061"))
-    server = ThreadingHTTPServer((host, port), Handler)
+    port = instance_mod.gui_port()
+    # Windows 的 SO_REUSEADDR 允许两个 GUI 绑同一端口，表现成「界面时好时坏」。
+    class Server(netutil.WindowsExclusiveBind, ThreadingHTTPServer):
+        allow_reuse_address = netutil.reuse_address()
+
+    try:
+        server = Server((host, port), Handler)
+    except OSError as error:
+        print(netutil.bind_error(port, error), file=sys.stderr, flush=True)
+        return 1
     server.daemon_threads = True
     print(f"管理界面 http://{host}:{port}")
     try:
@@ -1182,6 +1589,7 @@ def main():
         pass
     finally:
         server.server_close()
+    return 0
 
 
 if __name__ == "__main__":
