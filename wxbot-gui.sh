@@ -1,11 +1,21 @@
 #!/bin/bash
-# 微信机器人管理界面：./wxbot-gui.sh [start|stop|status|open]
+# 微信机器人管理界面：./wxbot-gui.sh [start|stop|restart|status|open]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PORT="${WXBOT_GUI_PORT:-36061}"
 LOG="/tmp/wxbot-gui.log"
-PIDFILE="/tmp/wxbot-gui-${PORT}.pid"
+# PID 文件必须带仓库路径的哈希：只按端口命名时，同机两份副本会共用一个
+# pidfile，在其中一份里 stop 会把另一份的界面杀掉。
+ROOT_HASH="$(printf '%s' "$ROOT" | cksum | awk '{print $1}')"
+PIDFILE="/tmp/wxbot-gui-${PORT}-${ROOT_HASH}.pid"
 URL="http://127.0.0.1:${PORT}/"
+
+# 装了 .venv 就必须用它：依赖都装在那边，用系统 python3 会缺 PIL/frida。
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  PYTHON="$ROOT/.venv/bin/python"
+else
+  PYTHON="python3"
+fi
 
 running() {
   local pid
@@ -30,7 +40,7 @@ pid_from_file() {
 # 终端/任务结束时，macOS 仍可能把这个后台子进程一起回收，表现为 start 已经
 # 报成功、几秒后端口又没了。
 daemonize() {
-  python3 - "$ROOT" "$LOG" "$PORT" "$PIDFILE" <<'PY'
+  "$PYTHON" - "$ROOT" "$LOG" "$PORT" "$PIDFILE" <<'PY'
 import os
 import sys
 
@@ -94,14 +104,27 @@ stop() {
   if [ -n "$pid" ]; then
     kill "$pid" 2>/dev/null && echo "[*] 管理界面已停"
   elif curl -fsS --max-time 1 -o /dev/null "$URL" >/dev/null 2>&1; then
-    # 旧版本没有 PID 文件；按命令行精确定位本仓库的 GUI，避免误杀别的 Python。
-    for pid in $(pgrep -f "python3 gui/server.py" 2>/dev/null); do
-      kill "$pid" 2>/dev/null && echo "[*] 管理界面已停 (pid=$pid)"
+    # 旧版本没有 PID 文件；按命令行找本仓库的 GUI。必须带上 $ROOT，
+    # 否则同机另一份副本的界面也会被一起杀掉。
+    for pid in $(pgrep -f "gui/server.py" 2>/dev/null); do
+      cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+      cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
+      if printf '%s' "$cmd" | grep -Fq "$ROOT" || [ "$cwd" = "$ROOT" ]; then
+        kill "$pid" 2>/dev/null && echo "[*] 管理界面已停 (pid=$pid)"
+      fi
     done
   else
     echo "[*] 管理界面未运行"
   fi
   rm -f "$PIDFILE"
+  # 旧版本按端口命名，升级后不会再被读到；顺手清掉，避免 /tmp 里堆一堆。
+  [ -f "/tmp/wxbot-gui-${PORT}.pid" ] && rm -f "/tmp/wxbot-gui-${PORT}.pid"
+  # 开了开机自启时，launchd 的 KeepAlive 会立刻把它拉回来，
+  # 用户会以为「停不掉」。这里直接说清楚要关哪个开关。
+  if [ -f "$HOME/Library/LaunchAgents/com.wxbot.gui.plist" ]; then
+    echo "[!] 已开启开机自启（launchd 会重新拉起）。要彻底关掉请执行："
+    echo "    python3 botctl.py autostart off"
+  fi
 }
 
 status() {
@@ -115,7 +138,12 @@ status() {
 case "${1:-start}" in
   start)  start ;;
   stop)   stop ;;
+  restart)
+    stop
+    sleep 0.6
+    start
+    ;;
   status) status ;;
   open)   open "$URL" 2>/dev/null || echo "$URL" ;;
-  *) echo "用法: $0 start|stop|status|open"; exit 1 ;;
+  *) echo "用法: $0 start|stop|restart|status|open"; exit 1 ;;
 esac

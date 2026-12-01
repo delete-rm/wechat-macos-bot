@@ -3,6 +3,12 @@
 # 用法: ./wxbot.sh start|stop|restart|status|logs [组件]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+# 依赖装在 .venv 里；装了就必须用那个解释器，否则会缺 PIL/frida。
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  PYTHON="$ROOT/.venv/bin/python"
+else
+  PYTHON="python3"
+fi
 # 注入版微信的路径因来源不同而不一样（WeChat-Bot.app / WeChat-415.app / …），
 # 写死一个名字会在换机器或重打包后静默失败：脚本只会去启动一个不存在的 app，
 # 而真正在跑的是没注入 Gadget 的原版，于是"一切正常"但一条消息都不来。
@@ -158,7 +164,7 @@ start() {
 
   if ! pgrep -f "bot.py" >/dev/null; then
     echo -n "[*] 启动 bot.py "
-    ( cd "$ROOT" && nohup python3 bot.py > /tmp/bot.out 2>&1 & )
+    ( cd "$ROOT" && nohup "$PYTHON" bot.py > /tmp/bot.out 2>&1 & )
     sleep 2; echo "完成"
   fi
   pgrep -f "bot.py" >/dev/null && echo "[✓] bot 36060" || { echo "[✗] bot 失败"; return 1; }
@@ -198,7 +204,7 @@ status() {
   lsof -nP -iTCP:27042 -sTCP:LISTEN >/dev/null 2>&1 && echo "Gadget : ✓ 27042" || echo "Gadget : ✗"
   pgrep -f "onebot -type=gadget" >/dev/null && echo "OneBot : ✓ 58080" || echo "OneBot : ✗"
   pgrep -f "bot.py" >/dev/null && echo "bot    : ✓ 36060" || echo "bot    : ✗"
-  echo "模型   : $(python3 -c "import json;print(json.load(open('$ROOT/bot_config.json'))['model'])" 2>/dev/null)"
+  echo "模型   : $("$PYTHON" -c "import json;print(json.load(open('$ROOT/bot_config.json'))['model'])" 2>/dev/null)"
 }
 
 case "${1:-status}" in
