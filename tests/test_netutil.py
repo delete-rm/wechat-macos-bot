@@ -85,6 +85,14 @@ class BindErrorTests(unittest.TestCase):
         error = OSError(10048, "only one usage of each socket address")
         self.assertIn("已被占用", netutil.bind_error(58080, error))
 
+    def test_linux_errno_is_recognised(self):
+        # Linux 的 EADDRINUSE 是 98，不在 macOS(48)/Windows(10048) 的编号里。
+        # 只比数字会让 CI 上的报错退化成 "监听端口失败"，用户看不到怎么换端口。
+        error = OSError(98, "Address already in use")
+        message = netutil.bind_error(36060, error)
+        self.assertIn("已被占用", message)
+        self.assertIn("WXBOT_PORT", message)
+
     def test_other_error_passes_detail(self):
         message = netutil.bind_error(1, OSError(13, "Permission denied"))
         self.assertIn("Permission denied", message)

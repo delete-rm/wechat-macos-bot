@@ -48,7 +48,12 @@ class WindowsExclusiveBind:
 def bind_error(port, error):
     """把 bind 失败翻译成用户能照着做的提示。"""
     busy = (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", 10048), 10048)
-    if isinstance(error, OSError) and error.errno in busy:
+    # errno 的数值随平台变：EADDRINUSE 在 macOS 是 48、Linux 是 98、
+    # Windows 是 10048。测试和打包环境不一定在同一种系统上，所以不能只比数字，
+    # 还要认错误文本，否则换平台就漏判。
+    text = str(getattr(error, "strerror", "") or error).lower()
+    in_use_text = "address already in use" in text or "only one usage" in text
+    if isinstance(error, OSError) and (error.errno in busy or in_use_text):
         return (
             f"端口 {port} 已被占用：可能已经有一个实例在跑。"
             "先关掉旧进程（wxbot-gui.bat stop / 任务管理器），"
