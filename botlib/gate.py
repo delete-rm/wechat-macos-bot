@@ -89,6 +89,12 @@ def decide(
     """chat_type: 'group' | 'private'。"""
     rng = rng or random.random
 
+    # 夜间静默：只在群聊主动接话时生效；被 @ 和私聊仍会回复。
+    # 这是为了不半夜在群里突然说话，而不是让 bot 失联。
+    quiet = cfg.get("quiet_hours") or ""
+    if quiet and chat_type == "group" and not is_at and _in_quiet_hours(quiet):
+        return Decision(False, reason="夜间静默")
+
     if chat_type == "private":
         if not cfg["reply_private"]:
             return Decision(False, reason="私聊未开启")
@@ -110,3 +116,29 @@ def decide(
     if probability < 1 and rng() >= probability:
         return Decision(False, reason="主动接话抽样未命中")
     return Decision(True, "proactive", "群聊主动接话")
+
+
+_QUIET = re.compile(r"^(\d{1,2})\s*[-~到]\s*(\d{1,2})$")
+
+
+def _in_quiet_hours(spec, now=None):
+    """`23-8` 表示 23:00 到次日 08:00。写错返回 False，不误伤。"""
+    import time as _time
+
+    match = _QUIET.match(str(spec or "").strip())
+    if not match:
+        return False
+    start = int(match.group(1))
+    end = int(match.group(2))
+    # 24 表示当天结束（午夜），不能 %24 成 0，否则 0-24 会被当成空区间。
+    if start > 24 or end > 24:
+        return False
+    start %= 24
+    hour = _time.localtime(now).tm_hour if now is not None else _time.localtime().tm_hour
+    if end == 24:
+        return hour >= start
+    if start == end:
+        return False
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end

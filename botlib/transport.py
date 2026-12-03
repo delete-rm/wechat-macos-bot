@@ -141,20 +141,26 @@ class OneBotTransport:
         target,
         *,
         image_base64=None,
+        video_base64=None,
         file_base64=None,
         file_name="",
         at_wxid="",
         at_list=None,
         confirm_seconds=0.0,
     ):
-        """发一条图片或文件。
+        """发一条图片、视频或文件。
 
-        onebot 的 image/file 分支只解码 data.file，不接受本地路径；控制层负责
-        在受控目录里读文件并编码，到这里只传 base64。图片和文件不混在同一条
-        消息里：微信里图片和文件是两种消息气泡。
+        onebot 的 image/video/file 分支只解码 data.file，不接受本地路径；
+        控制层负责在受控目录里读文件并编码，到这里只传 base64。这三种不混在
+        同一条消息里：微信里它们是三种消息气泡。需要"图 + 文字"的组合时，
+        调用方分两次 send_media/send，而不是往一个数组里塞。
+
+        视频走的是 onebot 的 video 分支：保存文件 → 读时长/大小 → 上传 CDN
+        → 用 cdnkey 发消息，和图片一样不写本地库、没有回声。
         """
-        if bool(image_base64) == bool(file_base64):
-            raise ValueError("图片和文件必须恰好传一个")
+        kinds = [bool(image_base64), bool(video_base64), bool(file_base64)]
+        if sum(kinds) != 1:
+            raise ValueError("图片、视频、文件必须恰好传一个")
         segments = []
         targets = [item for item in (at_list or []) if item]
         if not targets and at_wxid:
@@ -163,6 +169,8 @@ class OneBotTransport:
             segments.insert(position, {"type": "at", "data": {"qq": user}})
         if image_base64:
             segments.append({"type": "image", "data": {"file": image_base64}})
+        elif video_base64:
+            segments.append({"type": "video", "data": {"file": video_base64}})
         else:
             # onebot 根据内容识别扩展名，file_name 只用于日志和调用方展示。
             segments.append({"type": "file", "data": {"file": file_base64, "name": file_name}})
@@ -181,6 +189,34 @@ class OneBotTransport:
         if len(value) != 32 or any(ch not in "0123456789abcdef" for ch in value):
             raise ValueError("md5 必须是 32 位十六进制")
         segments = [{"type": "text", "data": {"text": "#emoji:" + value}}]
+        return self.send_segments(target, segments, confirm_text="", confirm_seconds=0)
+
+    def send_voice(self, target, wav_bytes, seconds, confirm_seconds=0.0):
+        """发一条微信语音。
+
+        onebot 的 `record` 段只认 `data.file`：base64（裸串或 data URL 都行）。
+        微信不显示语音的"文字回声"，所以这里不做回声确认——等回声只会白等，
+        还会把已经送达的语音误报成 unconfirmed。真正能确认的是接口 200
+        （任务已提交给微信）。图片/文件同上，只有文本才有回声。
+
+        seconds 会被写进日志和下游校验：语音条上的时长来自发送方声明，
+        不是微信自己解码出来的，必须由调用方按真实音频算准。
+        """
+        if not wav_bytes:
+            raise ValueError("语音内容不能为空")
+        try:
+            seconds = float(seconds or 0)
+        except (TypeError, ValueError):
+            seconds = 0.0
+        if seconds <= 0:
+            raise ValueError("语音时长必须大于 0")
+        segments = [{
+            "type": "record",
+            "data": {
+                "file": base64.b64encode(wav_bytes).decode("ascii"),
+                "seconds": round(seconds, 2),
+            },
+        }]
         return self.send_segments(target, segments, confirm_text="", confirm_seconds=0)
 
     def send_segments(self, target, segments, confirm_text="", confirm_seconds=0.0):

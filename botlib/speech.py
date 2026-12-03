@@ -16,6 +16,7 @@ WAVE_FORMAT_EXTENSIBLE(0xFFFE)，Python 标准库 wave 读不了，所以自己�
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -29,6 +30,35 @@ _LOCK = threading.Lock()
 _RECOGNIZER = None
 _FAILED = False
 _FAIL_REASON = ""
+
+# SenseVoice 的输出里，标签长这样：<|HAPPY|>、<|Speech|>、<|zh|>。
+# 它其实一直在算情绪/事件/语种，只是原来的代码只取了 text 把它们丢了。
+_TAG = re.compile(r"<\|([^|]+)\|>")
+
+# 情绪 → 中文说法。模型偶尔会给出别的值，未知的就原样留着，不猜。
+EMOTION_LABELS = {
+    "HAPPY": "开心",
+    "SAD": "难过",
+    "ANGRY": "生气",
+    "NEUTRAL": "平静",
+    "FEARFUL": "害怕",
+    "DISGUSTED": "厌恶",
+    "SURPRISED": "惊讶",
+    "EMO_UNKNOWN": "",
+}
+
+# 音频事件。BGM 说明这条语音不是纯人声，转写可信度要打折。
+EVENT_LABELS = {
+    "Speech": "人声",
+    "BGM": "背景音乐",
+    "Applause": "掌声",
+    "Laughter": "笑声",
+    "Crying": "哭声",
+    "Cough": "咳嗽",
+    "Sneeze": "喷嚏",
+    "Breath": "呼吸声",
+    "Noise": "噪声",
+}
 
 
 def model_dir(root):
@@ -117,11 +147,31 @@ def to_wav(src_path, dst_path):
             return
         detail = detail or detail2
 
-    raise RuntimeError(detail[:160] or "afconvert 转换失败")
+    # afconvert 在这台机器上会对某些输入报 "Couldn't set audio converter
+    # property (-50)"（实测 16k 单声道 WAV 也会失败）。它并不是唯一选择：
+    # 只要装了 ffmpeg（含 imageio-ffmpeg 自带的那份）就还能继续转。
+    try:
+        return _ffmpeg_to_wav(src_path, dst_path)
+    except RuntimeError as error:
+        raise RuntimeError(
+            "afconvert 转换失败（%s），ffmpeg 也没成功：%s"
+            % ((detail or "未知错误")[:80], error)
+        )
 
 
 def _ffmpeg_to_wav(src_path, dst_path):
     binary = shutil.which("ffmpeg")
+    if not binary:
+        # 视频抽帧已经依赖 imageio-ffmpeg，这里复用同一份二进制，
+        # 不让用户为了识别语音再 brew 一次。
+        try:
+            import imageio_ffmpeg
+
+            candidate = imageio_ffmpeg.get_ffmpeg_exe()
+            if candidate and os.path.exists(candidate):
+                binary = candidate
+        except Exception:
+            binary = None
     if not binary:
         raise RuntimeError("缺少音频转码工具（Windows 需要安装 ffmpeg）")
     result = subprocess.run(
@@ -171,16 +221,37 @@ def _recognizer(root, threads=2):
         return _RECOGNIZER, None
 
 
-def transcribe(cfg, path, root="."):
-    """返回 (text, error)。失败不抛异常，调用方退回占位符。"""
+def _clean_tag(value):
+    """把 `<|HAPPY|>` 这种原始标签洗成裸值，兼容模型直接给裸值的情况。"""
+    text = str(value or "").strip()
+    found = _TAG.search(text)
+    return found.group(1).strip() if found else text
+
+
+def analyze(cfg, path, root="."):
+    """识别一段语音，返回 (结果 dict, error)。
+
+    结果字段：text / emotion / emotion_label / event / event_label / lang。
+    情绪、事件、语种是 SenseVoice 本来就会输出的；之前只取 text 等于白扔。
+    失败仍不抛异常，调用方退回占位符。
+    """
+    empty = {
+        "text": "",
+        "emotion": "",
+        "emotion_label": "",
+        "event": "",
+        "event_label": "",
+        "lang": "",
+        "duration": 0.0,
+    }
     if not path or not os.path.exists(path):
-        return "", "音频文件不存在"
+        return empty, "音频文件不存在"
     if os.path.getsize(path) == 0:
-        return "", "音频是空文件"
+        return empty, "音频是空文件"
 
     recognizer, error = _recognizer(root, cfg.get("voice_num_threads", 2))
     if recognizer is None:
-        return "", error
+        return empty, error
 
     workdir = tempfile.mkdtemp(prefix="wxbot-asr-")
     wav_path = os.path.join(workdir, "in.wav")
@@ -188,14 +259,26 @@ def transcribe(cfg, path, root="."):
         to_wav(path, wav_path)
         samples, rate = read_wav(wav_path)
         if len(samples) < rate // 10:
-            return "", "音频太短"
+            return empty, "音频太短"
         stream = recognizer.create_stream()
         stream.accept_waveform(rate, samples)
         recognizer.decode_stream(stream)
-        text = " ".join(str(stream.result.text or "").split())
-        return text, None
+        result = stream.result
+        text = " ".join(str(getattr(result, "text", "") or "").split())
+        emotion = _clean_tag(getattr(result, "emotion", "")).upper()
+        event = _clean_tag(getattr(result, "event", ""))
+        lang = _clean_tag(getattr(result, "lang", "")).lower()
+        return {
+            "text": text,
+            "emotion": emotion if emotion in EMOTION_LABELS else "",
+            "emotion_label": EMOTION_LABELS.get(emotion, ""),
+            "event": event if event in EVENT_LABELS else "",
+            "event_label": EVENT_LABELS.get(event, ""),
+            "lang": lang[:8],
+            "duration": round(len(samples) / float(rate), 2),
+        }, None
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        return "", f"{type(error).__name__}: {error}"
+        return empty, f"{type(error).__name__}: {error}"
     finally:
         for name in ("in.wav",):
             try:
@@ -206,3 +289,9 @@ def transcribe(cfg, path, root="."):
             os.rmdir(workdir)
         except OSError:
             pass
+
+
+def transcribe(cfg, path, root="."):
+    """返回 (text, error)。保留旧签名，内部走 analyze()。"""
+    result, error = analyze(cfg, path, root)
+    return result.get("text") or "", error

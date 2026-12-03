@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "WeChat Bot",
-    "description": "Bind WeChat ClawBot and talk to DSH from WeChat; inspect, start and stop the local onebot bot, send guarded text, media and native stickers, and manage reminders and shared background tasks from one card. 0.5.0 adds the Windows wcferry channel, a unified botctl entry point and multi-instance isolation.",
+    "description": "Bind WeChat ClawBot and talk to DSH from WeChat; inspect, start and stop the local onebot bot, send guarded text, media and native stickers, and manage reminders and shared background tasks from one card. 0.6.0 adds the Windows wcferry channel, a unified botctl entry point and multi-instance isolation.",
     "detail": "README.md"
   }
 }

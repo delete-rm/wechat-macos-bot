@@ -350,12 +350,17 @@ class GuiControlTests(unittest.TestCase):
         for text in (
             'id="schedule"', 'id="media"', 'schedule-when', 'schedule-targets',
             'schedule-text', 'scheduleBuilt', '控制媒体',
-            "文字与图片/文件在微信里是不同消息",
+            # 组合发送已经实现，文案改成"按两条气泡依次发出"。
+            "按两条气泡依次发出",
             'key === "control_token"',
             'id="tasks"', "renderTaskRows", "syncTaskDraft", "loadTasks()",
+            'id="test-kind"', 'id="voiceprints"', 'id="weekly"',
         ):
             self.assertIn(text, html)
-        self.assertNotIn("type=\"file\"", html)
+        self.assertNotIn('type="file"', html)
+        # 唯一允许的文件选择是音色克隆（本地处理，不经远端服务）。
+        # 它在 JS 里用 el("input", { type: "file" }) 创建，所以这里检查这种写法。
+        self.assertEqual(html.count('type: "file"'), 1)
 
     def test_tasks_get_has_ok_contract_for_frontend(self):
         status, data = self.request("/api/tasks")
@@ -368,3 +373,89 @@ class GuiControlTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LivePollRosterApiTests(unittest.TestCase):
+    """投票/接龙的只读接口：没有数据时也要返回 ok，不能 500。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.state = os.path.join(self._tmp.name, "state")
+        os.makedirs(self.state)
+        self._old_env = os.environ.get("WXBOT_STATE_DIR")
+        self._old_config = server.CONFIG_PATH
+        os.environ["WXBOT_STATE_DIR"] = self.state
+        self.config_path = os.path.join(self._tmp.name, "bot_config.json")
+        server.CONFIG_PATH = self.config_path
+        with open(self.config_path, "w", encoding="utf-8") as handle:
+            json.dump({"control_token": "c" * 24, "state_dir": self.state}, handle)
+        self.addCleanup(self._restore)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop)
+
+    def _restore(self):
+        server.CONFIG_PATH = self._old_config
+        if self._old_env is None:
+            os.environ.pop("WXBOT_STATE_DIR", None)
+        else:
+            os.environ["WXBOT_STATE_DIR"] = self._old_env
+
+    def _stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+
+    def get(self, path):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read().decode("utf-8"))
+
+    def test_live_poll_empty(self):
+        status, data = self.get("/api/live-poll?key=group:none@chatroom")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertIsNone(data["poll"])
+
+    def test_live_roster_empty(self):
+        status, data = self.get("/api/live-roster?key=group:none@chatroom")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertIsNone(data["roster"])
+
+    def test_live_poll_reads_state_dir(self):
+        from botlib import pollbook
+
+        book = pollbook.PollBook(os.path.join(self.state, "pollbook.json"))
+        book.start("group:g@chatroom", "去哪", [
+            {"label": "1", "text": "爬山"}, {"label": "2", "text": "唱歌"},
+        ])
+        status, data = self.get("/api/live-poll?key=group:g@chatroom")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["poll"]["options"][1]["text"], "唱歌")
+
+    def test_live_roster_reads_state_dir(self):
+        from botlib import roster
+
+        book = roster.RosterBook(os.path.join(self.state, "roster.json"))
+        book.start("group:g@chatroom", "爬山")
+        book.join("group:g@chatroom", "wxid_a", "小明 +1")
+        status, data = self.get("/api/live-roster?key=group:g@chatroom")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["roster"]["people"][0]["name"], "小明")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class BulletinApiTests(unittest.TestCase):
+    def test_bulletin_requires_chat(self):
+        data = server.read_bulletin("")
+        self.assertFalse(data["ok"])

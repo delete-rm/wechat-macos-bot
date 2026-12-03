@@ -45,7 +45,7 @@ SUPPORTED_VERSION = "4.1.15"
 # 分享包里绝不放的东西：个人数据、密钥、缓存、逆向产物、虚拟环境。
 EXCLUDE_DIRS = {
     ".git", "__pycache__", ".container_backup", "staging",
-    "image_store", "sticker_cache", "transcript", "cdn_dump",
+    "image_store", "sticker_cache", "transcript", "cdn_dump", "brain",
     "control_inbox", "state", ".wechatbot-tasks", "codex-sessions",
     "version_bin",                     # 700MB 的 dmg/dylib，属于逆向素材
     "wechat_chatter",                  # IDA / diaphora 分析工程

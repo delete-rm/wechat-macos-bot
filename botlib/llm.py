@@ -164,7 +164,10 @@ NO_PREFIX_RULE = (
 def compose_messages(
     *, cfg, window, incoming_block, memory_text, first_turn, images=None,
     profile_text="",
+    facts_text="",
+    glance_text="",
     who_text="",
+    archive_text="",
     persona=None, extra_persona="",
 ):
     """拼出这一轮的 messages。
@@ -202,6 +205,21 @@ def compose_messages(
         messages.append({"role": "system", "content": f"你记得的事（仅供参考，不要主动提起）：\n{memory_text}"})
     if profile_text:
         messages.append({"role": "system", "content": profile_text})
+    if facts_text:
+        # 事实和推测分开：profile 是「我觉得他在忙」，facts 是「他自己说住在杭州」。
+        # 混在一起，模型会把推测当事实讲出来。
+        messages.append({
+            "role": "system",
+            "content": "以下是他本人说过的事实（可以当作确定信息，但别主动炫耀你记得）：\n"
+            + str(facts_text),
+        })
+    if glance_text:
+        # 群规 / 最新公告 / 最近结论。放在历史前面：它是这个会话的底色，
+        # 不是这一轮正在聊的内容，模型不该把它当成刚收到的新消息。
+        messages.append({"role": "system", "content": str(glance_text)})
+    if archive_text:
+        # 放在历史之前：它是「按需检索」的补充，不是这一轮正在聊的内容。
+        messages.append({"role": "system", "content": archive_text})
 
     budget = int(cfg.get("max_prompt_chars") or 12000)
     used = sum(_content_len(m["content"]) for m in messages)

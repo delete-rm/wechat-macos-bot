@@ -14,6 +14,7 @@ MEMORY.md.bak*
 # 台账 / 媒体缓存 / 临时目录
 transcript/
 image_store/
+brain/
 sticker_cache/
 control_inbox/
 img_tmp/

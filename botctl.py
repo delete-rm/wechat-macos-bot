@@ -309,6 +309,17 @@ def _check_optional():
     detail = "可用：" + ("、".join(present) if present else "无")
     if absent:
         detail += "；缺：" + "、".join(absent) + "（不影响文字聊天）"
+    # 语音条单独报一行：它默认关闭，但一旦打开就必须有可用 TTS，
+    # 否则用户会以为"开了却没声音"是 bug。
+    cfg, _ = read_cfg()
+    if cfg.get("voice_reply"):
+        try:
+            from botlib import voiceout
+
+            ok, voice_detail = voiceout.tts_available(cfg)
+        except Exception as error:
+            ok, voice_detail = False, "%s: %s" % (type(error).__name__, error)
+        detail += "；语音条：" + ("可用（%s）" % voice_detail if ok else "未就绪（%s）" % voice_detail)
     return True, detail
 
 
@@ -363,6 +374,25 @@ def cmd_doctor(args):
         say("  先修上面标 X 的项；缺依赖时按 detail 里的命令装。")
         return 1
     good("结论", "可以启动：python botctl.py start")
+    return 0
+
+
+def cmd_selftest(args):
+    """用临时档案把群内能力跑一遍，验证升级后没有悄悄坏掉。"""
+    header("能力自检")
+    from botlib import selftest
+
+    result = selftest.run()
+    for item in result["items"]:
+        if item["ok"]:
+            good(item["name"], item["detail"])
+        else:
+            fail(item["name"], item["detail"])
+    say("")
+    if result["failed"]:
+        fail("结论", "%d/%d 项失败" % (result["failed"], len(result["items"])))
+        return 1
+    good("结论", "%d/%d 全部通过" % (result["passed"], len(result["items"])))
     return 0
 
 
@@ -1025,6 +1055,9 @@ def build_parser():
 
     doctor = sub.add_parser("doctor", help="环境体检")
     doctor.set_defaults(func=cmd_doctor)
+
+    selftest = sub.add_parser("selftest", help="群内能力自检（临时档案，不碰真实数据）")
+    selftest.set_defaults(func=cmd_selftest)
 
     start = sub.add_parser("start", help="启动")
     start.add_argument("--skip-doctor", action="store_true", help="跳过端口预检")

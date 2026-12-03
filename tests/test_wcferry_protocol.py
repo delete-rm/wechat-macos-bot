@@ -261,6 +261,32 @@ class SendPlanTests(unittest.TestCase):
         self.assertEqual(proto.send_plan([]), [])
         self.assertEqual(proto.send_plan(None), [])
 
+    def test_voice_is_marked_unsupported_not_silently_dropped(self):
+        """wcferry 没有发语音的接口，必须显式标记而不是丢掉。
+
+        丢掉会让 bot 记成"已发送"，而对方什么都没收到。
+        """
+        ops = proto.send_plan([
+            {"type": "record", "data": {"file": "AAAA", "seconds": 2}}
+        ])
+        self.assertEqual(ops, [{"op": "voice", "unsupported": True}])
+
+    def test_voice_segment_does_not_leak_into_text(self):
+        ops = proto.send_plan([
+            {"type": "text", "data": {"text": "听这个"}},
+            {"type": "record", "data": {"file": "AAAA"}},
+        ])
+        self.assertEqual(ops[0], {"op": "text", "text": "听这个", "aters": []})
+        self.assertEqual(ops[1]["op"], "voice")
+
+    def test_video_segment_becomes_video_op(self):
+        ops = proto.send_plan([
+            {"type": "text", "data": {"text": "看这个"}},
+            {"type": "video", "data": {"file": "AAAA"}},
+        ])
+        self.assertEqual(ops[1]["op"], "video")
+        self.assertEqual(ops[1]["base64"], "AAAA")
+
 
 class ContactsExportTests(unittest.TestCase):
     def test_export_matches_split_entries_format(self):

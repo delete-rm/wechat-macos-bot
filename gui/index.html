@@ -85,6 +85,9 @@
     border-bottom: 1px solid var(--line);
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
   }
+  /* 标题文字不能被右侧状态行挤成两行（「记忆大脑」在窄栏里折过）。 */
+  section > h2 > .h2-title { white-space: nowrap; flex: none; }
+  section > h2 > .status-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; justify-content: flex-end; }
   .hint { padding: 10px 16px 0; color: var(--muted); font-size: 12px; }
   .body { padding: 14px 16px 16px; display: grid; gap: 14px; }
 
@@ -103,6 +106,7 @@
     outline-offset: 1px; border-color: var(--accent);
   }
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .row3 { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 12px; }
 
   .switch { display: flex; align-items: center; gap: 10px; }
   .switch input { appearance: none; width: 38px; height: 22px; border-radius: 999px;
@@ -122,6 +126,33 @@
   }
   .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0; line-height: 1; }
   .chip button:hover { color: var(--bad); }
+  .voice-pick {
+    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+    color: var(--ink);
+  }
+  .voice-pick:hover { border-color: var(--accent); }
+  .voice-pick.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 26%, var(--panel)); }
+  .voice-pick.bad, .voice-pick:disabled { opacity: .45; cursor: not-allowed; }
+  .voice-item { display: inline-flex; align-items: center; gap: 2px; }
+  .voice-play {
+    padding: 3px 7px; border-radius: 999px; font-size: 11px;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+    background: transparent; color: var(--ink);
+  }
+  .clone-box {
+    margin-top: 14px; padding: 12px; border-radius: 9px;
+    border: 1px dashed color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 4%, var(--panel));
+  }
+  .clone-title { font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+  .clone-row { display: flex; gap: 8px; margin-bottom: 8px; align-items: flex-start; }
+  .clone-row[hidden] { display: none; }
+  .weekly-text {
+    white-space: pre-wrap; font-family: inherit; font-size: 12.5px;
+    line-height: 1.7; margin: 0; color: var(--ink);
+  }
   .chip-add { display: flex; gap: 6px; }
   .chip-add input { flex: 1; }
 
@@ -224,6 +255,149 @@
   .bubble.out.bad .tag { background: color-mix(in srgb, var(--bad) 30%, transparent); }
   .bubble.fake { border-style: dashed; opacity: .8; }
 
+  /* 窄屏：会话区从「左清单 + 右对话」改成上下排列，否则 190px 固定列
+     加上对话流会把整个页面撑出横向滚动条。
+     双列表单同理。 */
+  @media (max-width: 620px) {
+    .chats { grid-template-columns: 1fr; }
+    .chat-list {
+      border-right: 0; border-bottom: 1px solid var(--line);
+      max-height: 180px;
+    }
+    .chat-stream { max-height: 360px; }
+    .row2, .row3, .watch-form .row2 { grid-template-columns: 1fr; }
+    section { min-width: 0; }
+    .brain-hit { grid-template-columns: 1fr; }
+  }
+
+  .brain-search { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .brain-search input { flex: 1; min-width: 180px; }
+  .brain-hits { display: grid; gap: 6px; margin-top: 10px; max-height: 460px; overflow-y: auto; }
+  .brain-hit {
+    display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+    background: color-mix(in srgb, var(--bg) 60%, var(--panel));
+  }
+  .brain-hit.recalled { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+  .brain-hit .bmeta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .brain-hit .btext { font-size: 12.5px; margin-top: 3px; word-break: break-word; }
+  .brain-hit .btag {
+    display: inline-block; font-size: 10px; padding: 0 5px; margin-left: 6px;
+    border-radius: 4px; background: color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  .brain-hit .btag.bad { background: color-mix(in srgb, var(--bad) 26%, transparent); }
+  .brain-hit img { width: 84px; height: 84px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+  .brain-hit .bimg { display: flex; flex-direction: column; gap: 4px; align-items: center; }
+
+  .follow-item {
+    display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+    background: color-mix(in srgb, var(--bg) 60%, var(--panel));
+  }
+  .follow-item.due { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+  .follow-item .fmeta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .follow-item .ftopic { font-size: 12.5px; margin-top: 3px; word-break: break-word; }
+  .follow-item .fbtns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .digest-box {
+    white-space: pre-wrap; font-size: 12.5px; line-height: 1.6;
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+    background: color-mix(in srgb, var(--bg) 70%, var(--panel)); max-height: 320px; overflow-y: auto;
+  }
+  .insight-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 620px) { .insight-grid { grid-template-columns: 1fr; } }
+  .pulse { display: flex; align-items: flex-end; gap: 3px; height: 46px; padding-top: 4px; }
+  .pulse i {
+    flex: 1; min-width: 3px; border-radius: 2px 2px 0 0;
+    background: color-mix(in srgb, var(--accent) 55%, var(--line));
+  }
+  .pulse-labels { display: flex; gap: 3px; font-size: 9px; color: var(--muted); }
+  .pulse-labels span { flex: 1; text-align: center; overflow: hidden; }
+  .hotwords { display: flex; flex-wrap: wrap; gap: 6px; }
+  .hotword {
+    display: inline-flex; align-items: baseline; gap: 5px;
+    padding: 3px 9px; border-radius: 999px; font-size: 12px;
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+    cursor: default;
+  }
+  .hotword b { font-weight: 600; }
+  .hotword span { font-size: 10px; color: var(--muted); }
+  .watch-form { display: grid; gap: 8px; }
+  .watch-form .row2 { grid-template-columns: 1fr 1fr; }
+  .person-card {
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+    display: grid; gap: 6px; background: color-mix(in srgb, var(--bg) 60%, var(--panel));
+  }
+  .person-card .phead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .person-card .pname { font-size: 14px; font-weight: 650; }
+  .person-card .pmeta { font-size: 11px; color: var(--muted); }
+  .person-card .psum {
+    font-size: 12.5px; line-height: 1.65; white-space: pre-wrap;
+    padding: 7px 9px; border-radius: 6px;
+    background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  }
+  .timeline { display: grid; gap: 5px; max-height: 380px; overflow-y: auto; }
+  .tl-row {
+    display: grid; grid-template-columns: 86px 1fr; gap: 8px;
+    padding: 6px 9px; border-radius: 7px; font-size: 12px;
+    border: 1px solid transparent;
+  }
+  .tl-row .tlmeta { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .tl-row .tltext { word-break: break-word; }
+  .tl-row.on {
+    border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
+    background: color-mix(in srgb, var(--bad) 7%, var(--panel));
+  }
+  .tl-row.bot { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+  .radar-item {
+    display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 60%, var(--panel));
+  }
+  .radar-item.hot { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
+  .radar-item .rhead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+  .radar-item .rscore {
+    font-size: 10px; padding: 0 5px; border-radius: 4px;
+    background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad);
+  }
+  .radar-item .rtext { font-size: 12.5px; word-break: break-word; }
+  .fact-chip {
+    display: inline-flex; gap: 5px; align-items: baseline;
+    padding: 3px 9px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 60%, var(--panel));
+  }
+  .fact-chip b { font-weight: 600; color: var(--accent); }
+  .graph-wrap {
+    position: relative; height: 260px; border-radius: 8px; overflow: hidden;
+    border: 1px solid var(--line);
+    background: radial-gradient(circle at 50% 40%, color-mix(in srgb, var(--accent) 8%, var(--panel)), var(--panel));
+  }
+  .graph-wrap svg { width: 100%; height: 100%; display: block; }
+  .export-box {
+    white-space: pre-wrap; max-height: 260px; overflow: auto;
+    font: 11.5px/1.6 "SF Mono", ui-monospace, Menlo, monospace;
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+    background: color-mix(in srgb, var(--bg) 70%, var(--panel));
+  }
+  .doctor-row {
+    display: grid; grid-template-columns: 62px 1fr; gap: 8px;
+    padding: 7px 10px; border-radius: 7px; font-size: 12px;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 55%, var(--panel));
+  }
+  .doctor-row.error { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+  .doctor-row.warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+  .doctor-tag {
+    font-size: 10px; font-weight: 600; text-align: center;
+    padding: 1px 0; border-radius: 4px; height: fit-content;
+    background: color-mix(in srgb, var(--muted) 18%, transparent);
+  }
+  .doctor-row.error .doctor-tag { background: color-mix(in srgb, var(--bad) 22%, transparent); color: var(--bad); }
+  .doctor-row.warn .doctor-tag { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+  .doctor-row .dtitle { font-weight: 600; }
+  .doctor-row .ddetail { color: var(--muted); font-size: 11.5px; }
+  .doctor-row .dfix { color: var(--accent); font-size: 11.5px; }
+
   .toast {
     position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 14px);
     padding: 9px 16px; border-radius: 8px; font-size: 13px;
@@ -252,6 +426,56 @@
 
   <div class="right">
     <section>
+      <h2><span class="h2-title">配置体检</span><span id="doctor-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          改完配置先看这里：空的 wxid、写错的时间、发不出去的收件人，
+          都会在真正发消息之前指出来。只读检查，不发网络请求。
+        </div>
+        <div class="actions">
+          <button id="btn-doctor" class="primary">检查配置</button>
+          <span class="status-line" id="doctor-msg"></span>
+        </div>
+        <div class="brain-hits" id="doctor-list" style="max-height:300px"></div>
+        <div class="actions" style="margin-top:8px">
+          <button id="btn-selftest" class="primary">运行能力自检</button>
+          <span class="status-line" id="selftest-msg"></span>
+        </div>
+        <div class="status-line">
+          用临时档案把 18 个群内能力各跑一遍：不碰真实数据、不联网、不发消息。
+        </div>
+        <div class="brain-hits" id="selftest-list" style="max-height:360px"></div>
+        <div class="actions" style="margin-top:10px">
+          <button id="btn-why">为什么没回</button>
+          <span class="status-line" id="why-msg"></span>
+        </div>
+        <div class="export-box" id="why-box">（点一下，看最近被跳过的原因）</div>
+        <div class="actions" style="margin-top:10px">
+          <button id="btn-health">记忆健康度</button>
+          <span class="status-line" id="health-msg"></span>
+        </div>
+        <div class="brain-hits" id="health-list"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">配置备份</span><span id="backup-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          每次保存配置前自动留一份旧版本，最多 30 份。改坏了点「恢复」即可，
+          回滚前还会再备份当前文件。
+        </div>
+        <div class="actions">
+          <button id="btn-backup-refresh">刷新</button>
+          <span class="status-line" id="backup-msg"></span>
+        </div>
+        <div class="brain-hits" id="backup-list" style="max-height:260px">
+          <div class="empty">还没有备份。保存一次配置后会出现。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
       <h2>实例概览<span id="instance-state" class="status-line"></span></h2>
       <div class="body">
         <div class="status-line mono" id="instance-ports"></div>
@@ -278,6 +502,38 @@
     </section>
 
     <section>
+      <h2><span class="h2-title">记忆大脑</span><span id="brain-count" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" id="brain-intro" style="margin-bottom:8px">
+          本机档案：消息、OCR、语音转写、表情含义和撤回前的原图都在这里。
+          检索是本地 SQLite，不联网、不花 token；只有当你问起旧事时，
+          才会挑几行注入模型上下文。
+        </div>
+        <div class="brain-search">
+          <input id="brain-q" type="search" placeholder="搜聊天记录，例如「搬家」「那次报错」" maxlength="120">
+          <select id="brain-kind">
+            <option value="">全部</option>
+            <option value="recalled">只看撤回</option>
+            <option value="image">只看图片</option>
+            <option value="voice">只看语音</option>
+            <option value="sticker">只看表情</option>
+          </select>
+          <button id="btn-brain-search" class="primary">检索</button>
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-brain-recalled">最近的撤回原话</button>
+          <button id="btn-brain-import">导入历史台账</button>
+          <button id="btn-brain-prune">按配置清理</button>
+          <button id="btn-brain-clear" class="danger">清空档案</button>
+          <span class="status-line" id="brain-msg"></span>
+        </div>
+        <div class="brain-hits" id="brain-hits">
+          <div class="empty">输入关键词，或点「最近的撤回原话」。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
       <h2>图片仓库<span id="img-count" class="status-line"></span></h2>
       <div class="body">
         <div class="status-line" id="img-dir"></div>
@@ -285,6 +541,569 @@
           同一张图重发时微信会「秒传」，不再落新文件。这里按消息 XML 的 md5 存副本，
           秒传的消息直接复用，不再回「图片没加载出来」。
         </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">话题跟进</span><span id="follow-count" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:8px">
+          从原话里认出「明天发你」「下周三搬家」这类承诺，到期主动问一次。
+          每个话题只问一遍；已经在聊的会话不会被插话。
+        </div>
+        <div class="actions">
+          <button id="btn-follow-due">看待跟进的</button>
+          <button id="btn-follow-all">看全部</button>
+          <span class="status-line" id="follow-msg"></span>
+        </div>
+        <div class="brain-hits" id="follow-list">
+          <div class="empty">还没有记录。开启「话题跟进」后会自动收集。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">晨间简报</span><span id="morning-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          只汇总你睡着之后（昨晚 23:00 起）的消息。默认先看统计，
+          点「用模型总结」才花 token，失败会自动退回统计版。
+        </div>
+        <div class="actions">
+          <button id="btn-morning-preview">预览</button>
+          <button id="btn-morning-model">用模型总结</button>
+          <span class="status-line" id="morning-msg"></span>
+        </div>
+        <div class="digest-box" id="morning-box">（还没有生成）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">重要消息</span><span id="radar-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          按可解释的规则打分：被点名、时间压力、钱/合同、风险、提问。
+          这里只排序和解释，不替你下结论；不调用模型。
+        </div>
+        <div class="actions">
+          <button id="btn-radar-24" class="primary">看最近 24 小时</button>
+          <button id="btn-radar-72">最近 3 天</button>
+          <span class="status-line" id="radar-msg"></span>
+        </div>
+        <div class="brain-hits" id="radar-list">
+          <div class="empty">点上面的按钮查看。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">未回复</span><span id="inbox-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          找出别人在等你回、但后来没人接的提问。别人替你答了就不会出现在这里。
+        </div>
+        <div class="actions">
+          <button id="btn-inbox-refresh" class="primary">刷新</button>
+          <span class="status-line" id="inbox-msg"></span>
+        </div>
+        <div class="brain-hits" id="inbox-list">
+          <div class="empty">还没有检查。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">事实卡</span><span id="fact-count" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          从第一人称原话里抽出「住哪、做什么、养什么、忌口」。同一人类别
+          只保留最新值，旧值留在历史里；可以手动补一条或删除。
+        </div>
+        <div class="brain-search">
+          <input id="fact-q" type="search" placeholder="按名字筛选，例如「阿明」" maxlength="40">
+          <button id="btn-fact-search" class="primary">筛选</button>
+        </div>
+        <div class="row3" style="margin-top:6px">
+          <div class="field"><label for="fact-subject">是谁</label>
+            <input id="fact-subject" type="text" placeholder="昵称或备注名" maxlength="40"></div>
+          <div class="field"><label for="fact-predicate">类别</label>
+            <select id="fact-predicate">
+              <option>居住地</option><option>职业</option><option>工作</option>
+              <option>宠物</option><option>生日</option><option>忌口</option>
+              <option>过敏</option><option>喜好</option><option>讨厌</option>
+              <option>备注</option>
+            </select></div>
+          <div class="field"><label for="fact-object">内容</label>
+            <input id="fact-object" type="text" placeholder="例如：杭州 / 养了只猫叫团子" maxlength="40"></div>
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-fact-add" class="primary">手动添加</button>
+          <span class="status-line" id="fact-msg"></span>
+          <span class="spacer"></span>
+          <button id="btn-fact-clear" class="danger">清空事实</button>
+        </div>
+        <div class="brain-hits" id="fact-list">
+          <div class="empty">还没有事实。聊到「我住在…」这类话会自动记。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">群内关系</span><span id="graph-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          谁经常接谁的话：5 分钟内先后发言，消息里 @ 某人权重更高。
+          跟随上方选中的会话；纯本地计算。
+        </div>
+        <div class="actions">
+          <button id="btn-graph-load" class="primary">看当前会话</button>
+          <span class="status-line" id="graph-msg"></span>
+        </div>
+        <div class="graph-wrap" id="graph-wrap">
+          <div class="empty" style="padding:14px">选一个群，再点「看当前会话」。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">话题脉络</span><span id="threads-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          把最近 6 小时的消息聚成「现在在聊哪几件事」。按词和时间邻近聚类，
+          只展示至少两个人参与、四条以上的讨论；不调模型。
+        </div>
+        <div class="actions">
+          <button id="btn-threads-load" class="primary">看当前会话</button>
+          <span class="status-line" id="threads-msg"></span>
+        </div>
+        <div class="brain-hits" id="threads-list">
+          <div class="empty">先在「会话」里选一个群。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">决策账本</span><span id="decision-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          群里的「那就定周五发版」「就按 A 方案来」会被记成结论；
+          15 分钟内另一个人回「好/可以」就算已确认。问句和「定一下」不算。
+          在微信里直接问「上次到底定的什么」也能查。
+        </div>
+        <div class="brain-search" style="margin-top:6px">
+          <input id="decision-q" type="search" placeholder="按关键词找，例如「报价」「发版」" maxlength="40">
+          <button id="btn-decision-search" class="primary">查找</button>
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-decision-chat">当前会话</button>
+          <button id="btn-decision-all">全部会话</button>
+          <span class="status-line" id="decision-msg"></span>
+        </div>
+        <div class="brain-hits" id="decision-list">
+          <div class="empty">还没有记录。群里拍板后会自动出现。</div>
+        </div>
+        <div class="status-line" id="conflict-line" style="margin-top:8px"></div>
+        <div class="brain-hits" id="conflict-list"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">重复问题</span><span id="faq-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          同一个问题被问够几次后，下次直接用当时群里的原话回答。
+          默认关闭；答案来自真实聊天，可以置顶改成标准答案，或拉黑。
+          在微信里回「答错了」也会自动拉黑上一题。
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-faq-chat" class="primary">当前会话</button>
+          <button id="btn-faq-all">全部会话</button>
+          <span class="status-line" id="faq-msg"></span>
+        </div>
+        <div class="brain-hits" id="faq-list">
+          <div class="empty">还没有统计。先在会话里选一个群。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">群知识库</span><span id="kb-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          群规、报名方式、发版节奏这类固定答案，记一次谁问都能答。
+          也可以在群里直接说「记住 发版：每周五下午四点」。
+        </div>
+        <div class="row3" style="margin-top:6px">
+          <div class="field"><label for="kb-title">标题</label>
+            <input id="kb-title" type="text" placeholder="发版 / 群规" maxlength="24"></div>
+          <div class="field"><label for="kb-body">内容</label>
+            <input id="kb-body" type="text" placeholder="每周五下午四点发版" maxlength="200"></div>
+          <div class="field"><label>&nbsp;</label>
+            <button id="btn-kb-add" class="primary">记住</button></div>
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-kb-chat">当前会话</button>
+          <button id="btn-kb-all">全部</button>
+          <span class="status-line" id="kb-msg"></span>
+        </div>
+        <details style="margin-top:8px">
+          <summary style="cursor:pointer;color:var(--muted)">批量导入群公告 / 群规</summary>
+          <div class="field" style="margin-top:6px">
+            <textarea id="kb-import" rows="5"
+              placeholder="一行一条，支持「标题：内容」：&#10;发版：每周五下午四点&#10;报名：找群主拿报名表&#10;1. 群规：禁止广告"></textarea>
+          </div>
+          <div class="actions">
+            <button id="btn-kb-import" class="primary">拆分并导入</button>
+            <span class="status-line" id="kb-import-msg"></span>
+          </div>
+        </details>
+        <div class="brain-hits" id="kb-list">
+          <div class="empty">还没有知识条目。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">投票与报名</span><span id="poll-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          「周六去的扣 1」「A 还是 B」会自动数票，同一个人改票只算最后一次。
+          在微信里问「报名统计一下」也能直接得到结果。
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-poll-chat" class="primary">当前会话</button>
+          <button id="btn-poll-all">全部会话</button>
+          <span class="status-line" id="poll-msg"></span>
+        </div>
+        <div class="brain-hits" id="poll-list">
+          <div class="empty">还没有统计。先选一个群。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">群聊纪要</span><span id="minutes-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          把一段讨论整理成「结论 / 待办 / 没答的问题」。默认只做本地整理，
+          点「用模型润色」才会花 token；在微信里说「记一下刚才聊的」也能用。
+        </div>
+        <div class="row2" style="margin-top:6px">
+          <div class="field"><label for="minutes-hours">回看几小时</label>
+            <input id="minutes-hours" type="number" min="1" max="168" value="3"></div>
+          <div class="field"><label>&nbsp;</label>
+            <div class="actions" style="margin:0">
+              <button id="btn-minutes-local" class="primary">本地整理</button>
+              <button id="btn-minutes-model">用模型润色</button>
+            </div></div>
+        </div>
+        <div class="actions">
+          <span class="status-line" id="minutes-msg"></span>
+        </div>
+        <div class="export-box" id="minutes-box">（选一个会话后点「本地整理」）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">错过回放</span><span id="replay-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          离开一段时间后回来看：从你最后一条发言算起，哪些消息值得补看。
+          按「被点名 → 时间压力 → 钱/风险」排序，不用自己往上翻。
+        </div>
+        <div class="row2" style="margin-top:6px">
+          <div class="field"><label for="replay-hours">回看几小时（0 = 自动）</label>
+            <input id="replay-hours" type="number" min="0" max="168" value="0"></div>
+          <div class="field"><label>&nbsp;</label>
+            <div class="actions" style="margin:0">
+              <button id="btn-replay" class="primary">回放</button>
+            </div></div>
+        </div>
+        <div class="actions">
+          <span class="status-line" id="replay-msg"></span>
+        </div>
+        <div class="export-box" id="replay-box">（还没有回放）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">群周报</span><span id="weekly-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          这一周群里的消息量、活跃人、热词、结论和待办，并和上一周对比。
+          单看条数没意义，「比上周少 40%」才说明群在变冷。
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-weekly" class="primary">生成当前群周报</button>
+          <button id="btn-weekly-send">发到群里</button>
+          <span class="status-line" id="weekly-msg"></span>
+        </div>
+        <div class="export-box" id="weekly-box">（选一个群后生成）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">新人指南</span><span id="guide-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          用群知识库、新人常问、最近结论自动拼一页。纯本地生成，不花 token；
+          群里问「新人指南」也会直接得到这份。
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-guide" class="primary">生成当前群指南</button>
+          <button id="btn-guide-copy">复制</button>
+          <button id="btn-guide-send">发到群里</button>
+          <span class="status-line" id="guide-msg"></span>
+        </div>
+        <div class="export-box" id="guide-box">（选一个群后生成）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">群内黑话</span><span id="slang-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          群里有人说「X 就是 Y」，bot 会悄悄记下来；之后有人问「X 是什么」直接答，
+          不花 token、不联网。同一份词典按群分开，不会串。
+        </div>
+        <div class="row3" style="margin-top:6px">
+          <div class="field"><label for="slang-term">词</label>
+            <input id="slang-term" type="text" placeholder="DSH" maxlength="16"></div>
+          <div class="field"><label for="slang-body">意思</label>
+            <input id="slang-body" type="text" placeholder="DeepSeek Harness" maxlength="200"></div>
+          <div class="field"><label>&nbsp;</label>
+            <button id="btn-slang-add" class="primary">记下</button></div>
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-slang-chat">当前会话</button>
+          <button id="btn-slang-all">全部</button>
+          <span class="status-line" id="slang-msg"></span>
+        </div>
+        <div class="brain-hits" id="slang-list">
+          <div class="empty">还没有学到黑话。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">投票与接龙</span><span id="live-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          bot 亲自发起的投票和接龙，实时票数 / 名单。群里说
+          「发起投票 周五 / 周六」或「发起接龙 周六爬山」就会建一个。
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-live" class="primary">刷新当前群</button>
+          <span class="status-line" id="live-msg"></span>
+        </div>
+        <div class="brain-hits" id="live-list">
+          <div class="empty">（选一个群后刷新）</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">周会准备</span><span id="agenda-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          把这一周的已定结论、断了线的约定、还没人接的问题和待跟进承诺排成议程。
+          纯本地，不花 token；群里问「周会准备」也会直接得到这份。
+        </div>
+        <div class="row2" style="margin-top:6px">
+          <div class="field"><label for="agenda-days">最近几天</label>
+            <input id="agenda-days" type="number" min="1" max="60" value="7"></div>
+          <div class="field"><label>&nbsp;</label>
+            <button id="btn-agenda" class="primary">生成议程</button></div>
+        </div>
+        <div class="actions">
+          <button id="btn-agenda-copy">复制</button>
+          <button id="btn-agenda-send">发到群里</button>
+          <span class="status-line" id="agenda-msg"></span>
+        </div>
+        <div class="export-box" id="agenda-box">（选一个群后生成）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">公告草稿</span><span id="bulletin-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          用这一周确认过的结论和改过的规则起草一则公告。先出草稿，改完再自己发；
+          不会自动替群主发公告。
+        </div>
+        <div class="row2" style="margin-top:6px">
+          <div class="field"><label for="bulletin-days">最近几天</label>
+            <input id="bulletin-days" type="number" min="1" max="60" value="7"></div>
+          <div class="field"><label>&nbsp;</label>
+            <button id="btn-bulletin" class="primary">起草公告</button></div>
+        </div>
+        <div class="actions">
+          <button id="btn-bulletin-copy">复制</button>
+          <button id="btn-bulletin-send">发到群里</button>
+          <span class="status-line" id="bulletin-msg"></span>
+        </div>
+        <div class="export-box" id="bulletin-box">（选一个群后起草）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">链接仓库</span><span id="links-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          群里发过的链接自动去重，去掉 utm 跟踪参数后合并。
+          显示谁在哪些群发过；点击直接在浏览器打开。
+        </div>
+        <div class="actions">
+          <button id="btn-links-all" class="primary">最近 30 天（全部会话）</button>
+          <button id="btn-links-chat">只看当前会话</button>
+          <span class="status-line" id="links-msg"></span>
+        </div>
+        <div class="brain-hits" id="links-list">
+          <div class="empty">还没有索引到链接。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">脱敏导出</span><span id="export-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          把当前会话导出成 Markdown 或 JSON。默认脱敏：昵称变「成员A」、
+          群名变「群聊1」、链接移除，可以直接分享或提 issue。
+        </div>
+        <div class="row2">
+          <div class="field"><label for="export-days">最近几天</label>
+            <input id="export-days" type="number" min="1" max="365" value="7"></div>
+          <div class="field"><label for="export-format">格式</label>
+            <select id="export-format"><option value="md">Markdown</option><option value="json">JSON</option></select></div>
+        </div>
+        <div class="actions">
+          <label class="switch"><input id="export-redact" type="checkbox" checked> 脱敏</label>
+          <button id="btn-export" class="primary">导出</button>
+          <button id="btn-export-copy">复制</button>
+          <button id="btn-export-ics" title="把待办和定时提醒导出成日历文件">导出日历</button>
+          <span class="status-line" id="export-msg"></span>
+        </div>
+        <div class="export-box" id="export-box">（还没有导出）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">群内洞察</span><span id="insight-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          只统计本地档案里的真人原话，不花 token。热词按「有几个人用过」排序，
+          刷屏不算数；点热词可以直接去档案里搜。
+        </div>
+        <div class="insight-grid">
+          <div>
+            <div class="pmeta" style="font-size:11px;color:var(--muted);margin-bottom:4px">最近 7 天热词</div>
+            <div class="hotwords" id="hotwords"><span class="empty">（还没有足够的数据）</span></div>
+          </div>
+          <div>
+            <div class="pmeta" style="font-size:11px;color:var(--muted);margin-bottom:4px">每日消息量</div>
+            <div class="pulse" id="pulse"></div>
+            <div class="pulse-labels" id="pulse-labels"></div>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btn-insight-refresh">重新统计</button>
+          <span class="status-line" id="insight-msg"></span>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">人物速查</span><span id="person-count" class="status-line"></span></h2>
+      <div class="body">
+        <div class="hint" style="padding:0">
+          只汇总这个人在本机档案里的原话。默认不调模型；点「用模型概括」才花 token，
+          且模型只能依据列出的原话，不能补人设。
+        </div>
+        <div class="brain-search">
+          <input id="person-q" type="search" placeholder="输入微信昵称，例如「阿明」" maxlength="60">
+          <button id="btn-person-card" class="primary">看材料</button>
+          <button id="btn-person-model">用模型概括</button>
+        </div>
+        <div class="actions">
+          <button id="btn-person-choose">从会话成员里选</button>
+          <span class="status-line" id="person-msg"></span>
+        </div>
+        <div id="person-card"><div class="empty">输入昵称后查询。</div></div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">撤回前后文</span><span id="timeline-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="hint" style="padding:0">
+          在「记忆大脑」里点一条撤回记录，这里会显示它前后的对话。
+          很多撤回单看一句没意义，接上上下文才知道对方在撤什么。
+        </div>
+        <div class="timeline" id="timeline">
+          <div class="empty">还没有选中撤回记录。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">关键词订阅</span><span id="watch-count" class="status-line"></span></h2>
+      <div class="body">
+        <div class="hint" style="padding:0">
+          群里提到「报价」「招聘」等词时，私聊提醒你一次。只在本地匹配，
+          不在群里说话，也不触发 bot 回复；同一规则 10 分钟只提醒一次。
+        </div>
+        <div class="watch-form">
+          <div class="row2">
+            <div class="field"><label for="watch-name">规则名</label>
+              <input id="watch-name" type="text" placeholder="例如「招聘」" maxlength="40"></div>
+            <div class="field"><label for="watch-terms">关键词</label>
+              <input id="watch-terms" type="text" placeholder="逗号分隔，例如：招聘,内推" maxlength="240"></div>
+          </div>
+          <div class="field"><label for="watch-chat">只盯某个会话（可空 = 全部）</label>
+            <input id="watch-chat" type="text" placeholder="group:xxx@chatroom" maxlength="120"></div>
+          <div class="actions">
+            <button id="btn-watch-add" class="primary">加一条</button>
+            <span class="status-line" id="watch-msg"></span>
+          </div>
+        </div>
+        <div class="brain-hits" id="watch-list">
+          <div class="empty">还没有订阅规则。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">每日摘要</span><span id="digest-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:8px">
+          预览今天各会话的小结。默认只看统计，点「用模型总结」才会花 token。
+        </div>
+        <div class="actions">
+          <button id="btn-digest-preview">预览</button>
+          <button id="btn-digest-model">用模型总结</button>
+          <span class="status-line" id="digest-msg"></span>
+        </div>
+        <div class="digest-box" id="digest-box">（还没有生成）</div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">每日归档</span><span id="journal-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:8px">
+          每天 22:30 的摘要会另存一份 Markdown，存在本机
+          <code>state/journal/</code>。微信清理缓存、换手机都不影响这里；
+          也可以随时导出给同事。归档和「发不发微信」可以分开开关。
+        </div>
+        <div class="actions">
+          <button id="btn-journal-load">刷新列表</button>
+          <span class="status-line" id="journal-msg"></span>
+        </div>
+        <div class="brain-hits" id="journal-list">
+          <div class="empty">还没有归档。到 22:30 会自动生成，或先开「每日摘要」。</div>
+        </div>
+        <div class="export-box" id="journal-box" style="margin-top:8px">（选一天查看）</div>
       </div>
     </section>
 
@@ -330,6 +1149,22 @@
           <span class="status-line" id="stack-hint">微信 → Gadget → OneBot → bot，依次拉起</span>
         </div>
         <div class="actions">
+          <select id="mute-minutes">
+            <option value="30">30 分钟</option>
+            <option value="60" selected>1 小时</option>
+            <option value="180">3 小时</option>
+            <option value="480">8 小时</option>
+            <option value="1440">24 小时</option>
+          </select>
+          <button id="btn-mute">群聊静音</button>
+          <button id="btn-unmute">恢复</button>
+          <span class="status-line" id="mute-msg"></span>
+        </div>
+        <div class="status-line">
+          静音只挡群聊里非 @ 的主动接话；私聊和 @ 仍然会回。
+          也可以在管理员私聊里直接说「安静 2 小时」。
+        </div>
+        <div class="actions">
           <label class="switch"><input id="autostart-toggle" type="checkbox"> 开机自启管理界面</label>
           <span class="status-line" id="autostart-msg">读取中…</span>
         </div>
@@ -346,8 +1181,8 @@
           <span id="model-msg" class="status-line"></span>
         </div>
         <div class="notice">
-          这里只测试纯文本。真正的控制发送由 DSH 工具完成；文字与图片/文件在微信里是不同消息，
-          不能混在同一次发送。要发图片或文件请分两次，并把文件放进下方「控制媒体」目录。
+          可以直接发文字、图片、视频、文件，也可以选「文字 + 图片」组合：
+          它会按两条气泡依次发出。媒体文件要先放进下方「控制媒体」目录。
         </div>
         <div class="field">
           <label for="test-target">发送目标</label>
@@ -357,6 +1192,21 @@
         <div class="field">
           <label for="test-text">消息内容</label>
           <input id="test-text" type="text" value="测试" maxlength="200">
+        </div>
+        <div class="field">
+          <label for="test-kind">发送类型</label>
+          <select id="test-kind">
+            <option value="text">纯文本</option>
+            <option value="image">图片</option>
+            <option value="video">视频</option>
+            <option value="file">文件</option>
+            <option value="combo">文字 + 图片（两条气泡）</option>
+          </select>
+          <div class="help">媒体文件要先放进「控制媒体」目录，这里填相对路径。</div>
+        </div>
+        <div class="field" id="test-media-field" hidden>
+          <label for="test-media">媒体相对路径</label>
+          <input id="test-media" type="text" placeholder="例如 photo.jpg / clip.mp4">
         </div>
         <div class="actions">
           <label class="switch"><input id="test-at" type="checkbox"> 顺带 @ 自己</label>
@@ -405,6 +1255,21 @@
     <section>
       <h2>分群组提示词<span id="prompt-count" class="status-line"></span></h2>
       <div class="body" id="prompts"></div>
+    </section>
+
+    <section>
+      <h2>分群组音色<span id="voice-bind-count" class="status-line"></span></h2>
+      <div class="body" id="voice-bind"></div>
+    </section>
+
+    <section>
+      <h2>声纹<span id="voiceprint-count" class="status-line"></span></h2>
+      <div class="body" id="voiceprints"></div>
+    </section>
+
+    <section>
+      <h2>语音周报<span id="weekly-count" class="status-line"></span></h2>
+      <div class="body" id="weekly"></div>
     </section>
 
     <section>
@@ -507,6 +1372,7 @@ function renderForm(config) {
     for (const field of group.fields) {
       body.append(renderField(field, values[field.key], values));
     }
+    if (group.id === "voice") body.append(voiceTools());
     body.append(el("div", { class: "actions" },
       el("button", { class: "primary", onclick: save }, "保存"),
       el("span", { class: "status-line", hidden: "" })
@@ -546,6 +1412,14 @@ function renderField(field, value, values) {
     wrap.append(control);
   } else if (field.type === "array") {
     wrap.append(chipEditor(field, Array.isArray(value) ? value : []));
+  } else if (field.type === "select") {
+    control = el("select", { id });
+    for (const option of field.options || []) {
+      control.append(el("option", { value: option.value, text: option.label || option.value }));
+    }
+    control.value = value ?? (field.options?.[0]?.value ?? "");
+    control.addEventListener("change", () => { formEls.set(field.key, () => control.value); markDirty(); });
+    wrap.append(control);
   } else {
     control = el("input", {
       id,
@@ -571,6 +1445,259 @@ function renderField(field, value, values) {
   }
   if (field.help) wrap.append(el("div", { class: "help", text: field.help }));
   return wrap;
+}
+
+function voiceTools() {
+  const msg = el("div", { class: "status-line", id: "voice-msg" });
+  const player = el("audio", { id: "voice-player", controls: "", style: "display:none;width:100%;margin-top:8px" });
+  const voices = el("div", { class: "chips", id: "voice-list" });
+  const text = el("input", {
+    id: "voice-sample",
+    type: "text",
+    value: "这是一条语音测试，听得到我吗？",
+    maxlength: "120",
+  });
+
+  // 用当前表单里还没保存的值去试，省得"改完要先保存才能听"。
+  const draft = () => {
+    const out = {};
+    for (const [key, get] of formEls) {
+      if (key.startsWith("tts_") || key.startsWith("voice_")) out[key] = get();
+    }
+    out.text = text.value;
+    return out;
+  };
+
+  // 点一下就把 voice_id 填进「音色 ID」，不用手抄一长串。
+  const pick = (id) => {
+    const input = $("f-tts_voice");
+    if (!input) return;
+    input.value = id;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    msg.textContent = "已选用音色：" + id + "（记得保存）";
+  };
+
+  const listButton = el("button", { type: "button" }, "拉取音色");
+  listButton.onclick = async () => {
+    listButton.disabled = true;
+    msg.textContent = "正在连接 VoiceStudio…";
+    voices.replaceChildren();
+    try {
+      const result = await api("/api/voices", { method: "POST", body: JSON.stringify(draft()) });
+      if (!result.ok) {
+        msg.textContent = result.error || "拉取失败";
+      } else if (!result.voices.length) {
+        msg.textContent = "连上了，但还没有音色。到 VoiceStudio 的 Voices 页克隆一个。";
+      } else {
+        msg.textContent = `找到 ${result.voices.length} 个音色，点一下选用：`;
+        voices.replaceChildren(...result.voices.map((voice) => el("button", {
+          type: "button",
+          class: "voice-pick",
+          title: voice.category ? `${voice.id}（${voice.category}）` : voice.id,
+          onclick: () => pick(voice.id),
+        }, voice.name)));
+      }
+    } catch (error) {
+      msg.textContent = String(error.message || error);
+    } finally {
+      listButton.disabled = false;
+    }
+  };
+
+  const playButton = el("button", { type: "button" }, "试听");
+  playButton.onclick = async () => {
+    playButton.disabled = true;
+    msg.textContent = "正在合成…";
+    try {
+      const result = await api("/api/test-voice", {
+        method: "POST",
+        body: JSON.stringify(draft()),
+      });
+      if (!result.ok) {
+        msg.textContent = result.error || "合成失败";
+      } else {
+        msg.textContent = `合成成功：${result.seconds}s（${result.backend}）`
+          + (result.truncated ? "，超长已截断到 60s" : "");
+        player.src = "data:audio/wav;base64," + result.wav_base64;
+        player.style.display = "block";
+        player.play().catch(() => {});
+      }
+    } catch (error) {
+      msg.textContent = String(error.message || error);
+    } finally {
+      playButton.disabled = false;
+    }
+  };
+
+  // 放在 draft/pick 定义之后：面板会立刻读它们，提前建会踩 TDZ。
+  const cloneBox = voiceClonePanel(draft, msg, pick);
+
+  return el("div", { class: "field" },
+    el("label", { for: "voice-sample" }, "试听文本"),
+    text,
+    el("div", { class: "help", text: "只在本机合成，不会发到微信。用的是上面还没保存的值。" }),
+    el("div", { class: "actions" }, listButton, playButton),
+    msg,
+    voices,
+    player,
+    cloneBox
+  );
+}
+
+function voiceClonePanel(draft, msg, pick) {
+  const source = el("select", { id: "clone-source" },
+    el("option", { value: "upload" }, "上传音频文件"),
+    el("option", { value: "wechat" }, "从微信收到的语音里选")
+  );
+  const name = el("input", {
+    id: "clone-name", type: "text", placeholder: "给这个音色起个名字，例如「低沉男声」", maxlength: "40",
+  });
+  const file = el("input", { id: "clone-file", type: "file", accept: "audio/*,video/*" });
+  const uploadRow = el("div", { class: "clone-row" },
+    el("div", { class: "grow", style: "flex:1" }, file),
+    el("div", { class: "help", text: "建议 10–30 秒、有人在说话、没有背景音乐的片段。支持 wav/mp3/m4a/ogg/amr，视频也行。" })
+  );
+  const wechatList = el("div", { class: "chips", id: "clone-wechat" });
+  const wechatRow = el("div", { class: "clone-row", hidden: "" },
+    el("div", { class: "grow", style: "flex:1" }, wechatList),
+    el("div", { class: "help", text: "这些是 onebot 收到的语音样本。只有时长够、有人声的才能克隆。" })
+  );
+  let picked = "";
+
+  source.addEventListener("change", () => {
+    const isWechat = source.value === "wechat";
+    uploadRow.hidden = isWechat;
+    wechatRow.hidden = !isWechat;
+    if (isWechat && !wechatList.dataset.loaded) loadWechat();
+  });
+
+  const cloneMsg = el("div", { class: "status-line", id: "clone-msg" });
+  const cloneBtn = el("button", { type: "button", class: "primary" }, "克隆并试听");
+
+  async function loadWechat() {
+    wechatList.dataset.loaded = "1";
+    cloneMsg.textContent = "正在扫描微信语音…";
+    try {
+      const result = await api("/api/voices/wechat", { method: "POST", body: JSON.stringify({ limit: 40 }) });
+      if (!result.ok) { cloneMsg.textContent = result.error || "读取失败"; return; }
+      if (!result.items.length) {
+        cloneMsg.textContent = "还没收到过语音。让对方发一条，或直接用「上传音频文件」。";
+        return;
+      }
+      cloneMsg.textContent = `${result.items.length} 条语音，点一条作为参考音：`;
+      wechatList.replaceChildren(...result.items.map((item) => {
+        const label = `${item.name} · ${item.info ? item.info.seconds + "s" : "?"}`
+          + (item.usable ? "" : "（不合格）");
+        const pickBtn = el("button", {
+          type: "button",
+          class: "voice-pick" + (item.usable ? "" : " bad"),
+          disabled: item.usable ? null : "",
+          title: item.error || (item.usable ? "可用作克隆样本" : "时长或人声比例不够"),
+          onclick: () => {
+            picked = item.name;
+            // 显式切 class，不依赖 :focus——鼠标移开后焦点样式就没了。
+            for (const node of wechatList.querySelectorAll("button")) node.classList.remove("on");
+            pickBtn.classList.add("on");
+            cloneMsg.textContent = "已选：" + label;
+          },
+        }, label);
+        // 先听再选：样本里要是有背景音乐/他人说话，听一下就知道不能用。
+        const playBtn = el("button", {
+          type: "button",
+          class: "voice-play",
+          title: "试听这条样本",
+          onclick: async (event) => {
+            event.stopPropagation();
+            playBtn.disabled = true;
+            try {
+              const preview = await api("/api/voices/preview", {
+                method: "POST",
+                body: JSON.stringify({ file: item.name }),
+              });
+              if (!preview.ok) { cloneMsg.textContent = preview.error || "试听失败"; return; }
+              const audio = $("voice-player");
+              if (audio) {
+                audio.src = "data:audio/wav;base64," + preview.wav_base64;
+                audio.style.display = "block";
+                audio.play().catch(() => {});
+              }
+            } finally {
+              playBtn.disabled = false;
+            }
+          },
+        }, "▶");
+        return el("span", { class: "voice-item" }, pickBtn, playBtn);
+      }));
+    } catch (error) {
+      cloneMsg.textContent = String(error.message || error);
+    }
+  }
+
+  cloneBtn.onclick = async () => {
+    const voiceName = name.value.trim();
+    if (!voiceName) { cloneMsg.textContent = "先给音色起个名字"; name.focus(); return; }
+    if (source.value === "upload" && !file.files.length) {
+      cloneMsg.textContent = "先选一个音频文件"; return;
+    }
+    if (source.value === "wechat" && !picked) {
+      cloneMsg.textContent = "先在下面点一条微信语音"; return;
+    }
+    cloneBtn.disabled = true;
+    cloneMsg.textContent = "正在上传并克隆，通常要 10–60 秒…";
+    try {
+      const form = new FormData();
+      const base = draft();
+      for (const [key, value] of Object.entries(base)) form.append(key, value ?? "");
+      form.append("name", voiceName);
+      form.append("source", source.value);
+      if (source.value === "upload") {
+        form.append("file", file.files[0], file.files[0].name);
+      } else {
+        form.append("file", picked);
+      }
+      const response = await fetch("/api/voices/clone", { method: "POST", body: form });
+      const result = await response.json();
+      if (!result.ok) {
+        cloneMsg.textContent = result.error || "克隆失败";
+      } else {
+        cloneMsg.textContent = `克隆成功：${result.name}（${result.voice_id}），已自动填入并试听。`;
+        pick(result.voice_id);
+        // 克隆完直接把新音色试听一遍，用户立刻知道像不像。
+        await previewWith(result.voice_id);
+      }
+    } catch (error) {
+      cloneMsg.textContent = String(error.message || error);
+    } finally {
+      cloneBtn.disabled = false;
+    }
+  };
+
+  async function previewWith(voiceId) {
+    const result = await api("/api/test-voice", {
+      method: "POST",
+      body: JSON.stringify(Object.assign({}, draft(), { tts_voice: voiceId, text: "你好，这是我克隆出来的声音。" })),
+    });
+    if (result.ok) {
+      const audio = $("voice-player");
+      if (audio) {
+        audio.src = "data:audio/wav;base64," + result.wav_base64;
+        audio.style.display = "block";
+        audio.play().catch(() => {});
+      }
+    }
+  }
+
+  return el("div", { class: "clone-box" },
+    el("div", { class: "clone-title" }, "克隆一个新音色"),
+    el("div", { class: "clone-row" },
+      el("div", { class: "grow", style: "flex:1" }, source),
+      el("div", { class: "grow", style: "flex:2" }, name)
+    ),
+    uploadRow,
+    wechatRow,
+    el("div", { class: "actions" }, cloneBtn),
+    cloneMsg
+  );
 }
 
 function chipEditor(field, initial) {
@@ -697,6 +1824,14 @@ function renderStatus(probeResult) {
   $("btn-start").disabled = bot.running;
   $("btn-stop").disabled = !bot.running;
   $("btn-restart").disabled = !bot.running;
+  if (probeResult.mute) {
+    const info = probeResult.mute;
+    const box = $("mute-msg");
+    box.className = "status-line" + (info.muted ? " warn" : " ok");
+    box.textContent = info.muted
+      ? `群聊静音中，还剩 ${Math.max(1, Math.round(info.remain / 60))} 分钟`
+      : "没有静音";
+  }
   // 微信开着但不是补丁版时，整条链路是死的：界面上必须直说，
   // 否则用户只会看到"机器人不回消息"。
   const hint = $("wechat-hint");
@@ -796,6 +1931,2217 @@ function renderRecall(bot) {
     style: "color:var(--muted);font-size:11px",
     text: `已看到 ${stats.seen} 次撤回 · 命中 ${stats.matched} 次 · 拦下 ${stats.blocked || 0} 条回复`,
   }));
+}
+
+// 记忆大脑：跨会话检索 + 撤回时光机。
+// 检索结果可能包含撤回内容，但这块只在 127.0.0.1 的本地界面里显示。
+let brainBuilt = false;
+
+function brainSummaryText(stats) {
+  if (!stats) return "";
+  const day = (ts) => {
+    const date = new Date(Number(ts) * 1000);
+    return `${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")}`;
+  };
+  const span = stats.from && stats.to
+    ? (day(stats.from) === day(stats.to) ? day(stats.from) : `${day(stats.from)}–${day(stats.to)}`)
+    : "暂无时间范围";
+  return `${stats.total || 0} 条 · 撤回 ${stats.recalled || 0} · 图片 ${stats.images || 0}`
+    + ` · 语音 ${stats.voices || 0} · ${formatBytes(stats.bytes || 0)} · ${span}`;
+}
+
+function renderBrainHit(item) {
+  const mine = item.role === "bot";
+  const row = el("div", { class: "brain-hit" + (item.recalled ? " recalled" : "") });
+  const main = el("div", {});
+  const meta = el("div", { class: "bmeta" });
+  meta.append(el("span", { text: `${item.when || ""} · ${item.chat_name || item.chat_key || ""}` }));
+  meta.append(el("span", { text: ` · ${mine ? "bot" : (item.sender || "某人")}` }));
+  if (item.recalled) meta.append(el("span", { class: "btag bad", text: "已撤回" }));
+  if (item.has_image) meta.append(el("span", { class: "btag", text: "有原图" }));
+  main.append(meta, el("div", { class: "btext", text: item.text || "" }));
+  const buttons = el("div", { class: "actions", style: "margin-top:6px" },
+    el("button", {
+      type: "button",
+      title: "看这条消息前后的对话",
+      onclick: () => loadTimeline(item.id),
+    }, "前后文"),
+    el("button", {
+      type: "button",
+      class: "voice-play",
+      title: "把这条重新发到原会话",
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        if (!confirm("把这条内容重新发到原会话？")) return;
+        button.disabled = true;
+        const result = await api("/api/brain", {
+          method: "POST",
+          body: JSON.stringify({ action: "resend", id: item.id }),
+        });
+        button.disabled = false;
+        if (!result || !result.ok) {
+          toast((result && (result.error || result.detail)) || "重发失败", true);
+          return;
+        }
+        toast("已重新发送");
+      },
+    }, "重发到会话")
+  );
+  main.append(buttons);
+  row.append(main);
+  if (item.has_image && item.id) {
+    row.append(el("div", { class: "bimg" },
+      el("img", {
+        src: `/api/brain/image?id=${encodeURIComponent(item.id)}`,
+        alt: "存档原图",
+        loading: "lazy",
+        onclick: () => window.open(`/api/brain/image?id=${encodeURIComponent(item.id)}`, "_blank"),
+      }),
+      el("span", { class: "bmeta", text: "原图" })
+    ));
+  }
+  return row;
+}
+
+async function searchBrain() {
+  const box = $("brain-hits");
+  const msg = $("brain-msg");
+  const q = $("brain-q").value.trim();
+  const kind = $("brain-kind").value;
+  const button = $("btn-brain-search");
+  button.disabled = true;
+  msg.className = "status-line";
+  msg.textContent = "检索中…";
+  try {
+    const params = new URLSearchParams({ q, kind, limit: "60" });
+    const data = await api("/api/brain?" + params.toString());
+    if (!data || !data.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (data && data.error) || "检索失败";
+      return;
+    }
+    renderBrainList(data.items || []);
+    msg.textContent = `${(data.items || []).length} 条命中`;
+    if (data.stats) $("brain-count").textContent = brainSummaryText(data.stats);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderBrainList(items) {
+  const box = $("brain-hits");
+  box.replaceChildren();
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "没有命中。换个关键词，或先聊几句攒点档案。" }));
+    return;
+  }
+  for (const item of items) box.append(renderBrainHit(item));
+}
+
+// ---------------------------------------------------------------- 群内洞察
+
+let insightBuilt = false;
+
+function renderInsights(data) {
+  const meta = $("insight-meta");
+  const hot = $("hotwords");
+  const pulse = $("pulse");
+  const labels = $("pulse-labels");
+  if (!data || !data.ok) {
+    meta.textContent = (data && data.error) || "读取失败";
+    return;
+  }
+  const words = data.hotspots || [];
+  const p = data.pulse || {};
+  meta.textContent = `${p.total || 0} 条 · ${data.days || 7} 天`;
+  hot.replaceChildren();
+  if (!words.length) {
+    hot.append(el("span", { class: "empty", text: "还没有足够的数据（至少两个人用过同一个词）。" }));
+  }
+  for (const word of words.slice(0, 18)) {
+    const chip = el("span", {
+      class: "hotword",
+      title: `${word.people} 人用过 ${word.count} 次\n例：${word.sample || ""}`,
+    });
+    chip.append(el("b", { text: word.word }), el("span", { text: `${word.people} 人` }));
+    chip.onclick = () => {
+      $("brain-q").value = word.word;
+      $("brain-kind").value = "";
+      searchBrain();
+      $("brain-hits").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+    hot.append(chip);
+  }
+  pulse.replaceChildren();
+  labels.replaceChildren();
+  const counts = p.counts || [];
+  const peak = Math.max(1, ...counts);
+  counts.forEach((count, index) => {
+    const bar = el("i", { title: `${(p.labels || [])[index] || ""}：${count} 条` });
+    bar.style.height = `${Math.max(3, Math.round((count / peak) * 100))}%`;
+    pulse.append(bar);
+    const label = (p.labels || [])[index] || "";
+    // 7 个完整日期在窄栏里会挤成一团；只保留隔一个的日期，
+    // 其余由柱子的 tooltip 补足。
+    labels.append(el("span", {
+      text: (index % 2 === 0 || index === counts.length - 1) ? label.replace("-", "/") : "",
+    }));
+  });
+}
+
+// ---------------------------------------------------------------- 配置体检与备份
+
+let doctorBuilt = false;
+let backupBuilt = false;
+
+function renderDoctor(data) {
+  const box = $("doctor-list");
+  const meta = $("doctor-meta");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = "检查失败";
+    return;
+  }
+  meta.textContent = `${data.score} 分 · ${data.errors} 个错误 · ${data.warnings} 个警告`;
+  const items = data.items || [];
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "没发现问题，可以直接用。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "doctor-row " + (item.level || "") });
+    const tag = el("div", { class: "doctor-tag" }, {
+      error: "错误", warn: "注意", ok: "正常",
+    }[item.level] || item.level);
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "dtitle", text: item.title || "" }),
+      el("div", { class: "ddetail", text: item.detail || "" })
+    );
+    if (item.fix) main.append(el("div", { class: "dfix", text: "建议：" + item.fix }));
+    row.append(tag, main);
+    box.append(row);
+  }
+}
+
+async function loadDoctor() {
+  $("doctor-msg").className = "status-line";
+  $("doctor-msg").textContent = "检查中…";
+  const data = await api("/api/doctor");
+  renderDoctor(data);
+  $("doctor-msg").textContent = "";
+}
+
+function renderBackups(data) {
+  const box = $("backup-list");
+  const meta = $("backup-meta");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = "读取失败";
+    return;
+  }
+  const items = data.items || [];
+  meta.textContent = items.length ? `${items.length} 份` : "还没有备份";
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "保存一次配置后会出现。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta", text: `${item.label} · ${item.keys} 项 · ${formatBytes(item.size)}` }),
+      el("div", { class: "btext", text: item.name })
+    );
+    const restore = el("button", { type: "button", class: "danger" }, "恢复");
+    restore.onclick = async () => {
+      if (!confirm(`恢复 ${item.label} 的配置？当前配置会先备份。`)) return;
+      const result = await api("/api/backups", {
+        method: "POST",
+        body: JSON.stringify({ action: "restore", name: item.name }),
+      });
+      if (!result || !result.ok) {
+        toast((result && (result.error || result.detail)) || "恢复失败", true);
+        return;
+      }
+      toast(result.detail || "已恢复");
+      await refresh({ keepForms: false });
+    };
+    row.append(main, el("div", { class: "fbtns" }, restore));
+    box.append(row);
+  }
+}
+
+async function loadBackups() {
+  const data = await api("/api/backups");
+  renderBackups(data);
+}
+
+function setupDoctor() {
+  if (doctorBuilt) return;
+  doctorBuilt = true;
+  $("btn-doctor").onclick = loadDoctor;
+  $("btn-selftest").onclick = async () => {
+    const msg = $("selftest-msg");
+    msg.className = "status-line";
+    msg.textContent = "逐个验证中…";
+    const data = await api("/api/selftest");
+    const box = $("selftest-list");
+    box.replaceChildren();
+    if (!data || data.error) {
+      msg.className = "status-line bad";
+      msg.textContent = (data && data.error) || "自检失败";
+      return;
+    }
+    for (const item of data.items || []) {
+      const row = el("div", { class: "brain-hit" });
+      const main = el("div", {});
+      main.append(
+        el("div", { class: "bmeta" },
+          el("span", {
+            class: "btag" + (item.ok ? "" : " bad"),
+            text: item.ok ? "通过" : "失败",
+          }),
+          el("span", { text: " " + item.name + " · " + (item.detail || "") })
+        )
+      );
+      if (item.sample) {
+        main.append(el("div", { class: "bmeta", text: item.sample }));
+      }
+      row.append(main);
+      box.append(row);
+    }
+    msg.className = "status-line" + (data.failed ? " bad" : " ok");
+    msg.textContent = `${data.passed}/${(data.items || []).length} 通过`
+      + (data.failed ? ` · ${data.failed} 项失败` : "");
+  };
+  $("btn-why").onclick = async () => {
+    const msg = $("why-msg");
+    msg.className = "status-line";
+    msg.textContent = "读取日志…";
+    const data = await api("/api/why");
+    if (!data || !data.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = "读取失败";
+      return;
+    }
+    $("why-box").textContent = data.text || "";
+    msg.className = "status-line ok";
+    msg.textContent = `${data.total || 0} 条跳过记录`;
+  };
+  $("btn-health").onclick = async () => {
+    const msg = $("health-msg");
+    msg.className = "status-line";
+    msg.textContent = "统计档案中…";
+    const data = await api("/api/health");
+    const box = $("health-list");
+    box.replaceChildren();
+    if (!data || !data.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (data && data.error) || "读取失败";
+      return;
+    }
+    const stats = data.stats || {};
+    const head = el("div", { class: "brain-hit" });
+    head.append(el("div", {
+      class: "bmeta",
+      text: `健康分 ${data.score}/100 · ${stats.total || 0} 条档案 · `
+        + `${stats.images || 0} 图 / ${stats.voices || 0} 语音 · `
+        + `附件 ${stats.media_mb || 0} MB`,
+    }));
+    box.append(head);
+    for (const item of data.items || []) {
+      const row = el("div", { class: "brain-hit" });
+      const main = el("div", {});
+      main.append(
+        el("div", { class: "bmeta" },
+          el("span", {
+            class: "btag" + (item.level === "warn" ? " bad" : ""),
+            text: item.level === "warn" ? "注意" : "正常",
+          }),
+          el("span", { text: " " + item.title })
+        ),
+        el("div", { class: "btext", text: item.detail || "" })
+      );
+      if (item.fix) {
+        main.append(el("div", { class: "bmeta", text: "建议：" + item.fix }));
+      }
+      row.append(main);
+      box.append(row);
+    }
+    if (data.advice) {
+      box.append(el("div", { class: "status-line", text: data.advice }));
+    }
+    msg.className = "status-line ok";
+    msg.textContent = "只读检查，不会删除任何内容";
+  };
+  loadDoctor().catch(() => {});
+}
+
+function setupBackups() {
+  if (backupBuilt) return;
+  backupBuilt = true;
+  $("btn-backup-refresh").onclick = loadBackups;
+  loadBackups().catch(() => {});
+}
+
+// ---------------------------------------------------------------- 晨间简报
+
+let morningBuilt = false;
+
+function setupMorning() {
+  if (morningBuilt) return;
+  morningBuilt = true;
+  const run = async (useModel) => {
+    const msg = $("morning-msg");
+    msg.className = "status-line";
+    msg.textContent = useModel ? "正在调用模型…" : "正在统计…";
+    const data = await api("/api/morning" + (useModel ? "?model=1" : ""));
+    if (!data || !data.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (data && data.error) || "生成失败";
+      return;
+    }
+    $("morning-box").textContent = data.text || "（夜里没有消息）";
+    $("morning-meta").textContent =
+      `${data.chats || 0} 个会话 / ${data.count || 0} 条`
+      + (data.used_model ? " · 模型总结" : " · 纯统计");
+    msg.textContent = "";
+  };
+  $("btn-morning-preview").onclick = () => run(false);
+  $("btn-morning-model").onclick = () => run(true);
+}
+
+// ---------------------------------------------------------------- 重要消息
+
+let radarBuilt = false;
+
+function renderRadar(data) {
+  const box = $("radar-list");
+  const meta = $("radar-meta");
+  const msg = $("radar-msg");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = "读取失败";
+    return;
+  }
+  const items = data.items || [];
+  meta.textContent = items.length ? `${items.length} 条高分` : "没有高分消息";
+  if (!items.length) {
+    box.append(el("div", {
+      class: "empty",
+      text: "这段时间没有需要特别提醒的消息。",
+    }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "radar-item" + (item.score >= 7 ? " hot" : "") });
+    const head = el("div", { class: "rhead" });
+    head.append(
+      el("span", { text: item.when || "" }),
+      el("span", { text: item.chat_name || item.chat_key || "" }),
+      el("span", { text: item.sender || "" }),
+      el("span", { class: "rscore", text: `${item.score} 分` })
+    );
+    row.append(head, el("div", { class: "rtext", text: item.text || "" }));
+    if (item.reasons && item.reasons.length) {
+      row.append(el("div", { class: "rhead" },
+        el("span", { text: "命中：" + item.reasons.join(" / ") })));
+    }
+    box.append(row);
+  }
+  msg.textContent = data.enabled
+    ? (data.target ? "已开启实时推送" : "已开启，但没配收件人")
+    : "只预览，未开启实时推送";
+}
+
+async function loadRadar(hours) {
+  $("radar-msg").className = "status-line";
+  $("radar-msg").textContent = "读取中…";
+  const data = await api(`/api/radar?hours=${hours}`);
+  renderRadar(data);
+}
+
+function setupRadar() {
+  if (radarBuilt) return;
+  radarBuilt = true;
+  $("btn-radar-24").onclick = () => loadRadar(24);
+  $("btn-radar-72").onclick = () => loadRadar(72);
+}
+
+// ---------------------------------------------------------------- 未回复
+
+let inboxBuilt = false;
+
+function renderInbox(data) {
+  const box = $("inbox-list");
+  const meta = $("inbox-meta");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = "读取失败";
+    return;
+  }
+  const items = data.items || [];
+  meta.textContent = items.length ? `${items.length} 条悬着` : "都回了";
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "最近没有悬着没回的提问。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" + (item.age_hours >= 12 ? " recalled" : "") });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta", text: `${item.when || ""} · ${item.chat_name || ""} · ${item.sender || ""} · ${item.age_hours} 小时前` }),
+      el("div", { class: "btext", text: item.text || "" })
+    );
+    const go = el("button", { type: "button" }, "看上下文");
+    go.onclick = () => {
+      activeChatKey = item.chat_key;
+      openChat(item.chat_key);
+      $("chat-stream").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+    row.append(main, el("div", { class: "fbtns" }, go));
+    box.append(row);
+  }
+}
+
+async function loadInbox() {
+  $("inbox-msg").className = "status-line";
+  $("inbox-msg").textContent = "检查中…";
+  const data = await api("/api/inbox?hours=48");
+  renderInbox(data);
+  $("inbox-msg").textContent = "";
+}
+
+function setupInbox() {
+  if (inboxBuilt) return;
+  inboxBuilt = true;
+  $("btn-inbox-refresh").onclick = loadInbox;
+  loadInbox().catch(() => {});
+}
+
+// ---------------------------------------------------------------- 事实卡
+
+let factBuilt = false;
+
+function renderFacts(data) {
+  const box = $("fact-list");
+  const label = $("fact-count");
+  if (!data || !data.ok) {
+    label.textContent = "读取失败";
+    return;
+  }
+  const stats = data.stats || {};
+  label.textContent = `${stats.total || 0} 条 · ${stats.people || 0} 人`;
+  box.replaceChildren();
+  const items = data.items || [];
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "还没有记录。聊到「我住在…」「我不吃…」会自动记。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    const head = el("div", { class: "bmeta" });
+    head.append(
+      el("span", { text: item.subject || "" }),
+      el("span", { class: "btag", text: item.predicate || "" }),
+      el("span", { text: " · " + (item.updated_label || "") })
+    );
+    main.append(head, el("div", { class: "btext", text: item.object || "" }));
+    if (item.source) {
+      main.append(el("div", { class: "bmeta", text: "原话：" + item.source.slice(0, 60) }));
+    }
+    const del = el("button", { type: "button", class: "danger" }, "删除");
+    del.onclick = async () => {
+      const result = await api("/api/facts", {
+        method: "POST",
+        body: JSON.stringify({ action: "forget", id: item.id }),
+      });
+      if (result && result.facts) renderFacts(result.facts);
+      toast("已删除");
+    };
+    row.append(main, el("div", { class: "fbtns" }, del));
+    box.append(row);
+  }
+}
+
+async function loadFacts() {
+  const name = $("fact-q").value.trim();
+  const data = await api("/api/facts" + (name ? "?name=" + encodeURIComponent(name) : ""));
+  renderFacts(data);
+}
+
+function setupFacts() {
+  if (factBuilt) return;
+  factBuilt = true;
+  $("btn-fact-search").onclick = loadFacts;
+  $("fact-q").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") loadFacts();
+  });
+  $("btn-fact-add").onclick = async () => {
+    const subject = $("fact-subject").value.trim();
+    const object = $("fact-object").value.trim();
+    const msg = $("fact-msg");
+    if (!subject || !object) {
+      msg.className = "status-line bad";
+      msg.textContent = "名字和内容都要填";
+      return;
+    }
+    msg.className = "status-line";
+    msg.textContent = "保存中…";
+    const result = await api("/api/facts", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "add",
+        subject,
+        predicate: $("fact-predicate").value,
+        object,
+        chat_key: activeChatKey || "",
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && result.error) || "保存失败";
+      return;
+    }
+    msg.textContent = "";
+    $("fact-object").value = "";
+    if (result.facts) renderFacts(result.facts);
+    toast("已记下");
+  };
+  $("btn-fact-clear").onclick = async () => {
+    if (!confirm("清空全部事实卡？聊天档案不受影响。")) return;
+    const result = await api("/api/facts", {
+      method: "POST",
+      body: JSON.stringify({ action: "clear" }),
+    });
+    if (result && result.facts) renderFacts(result.facts);
+    toast("事实卡已清空");
+  };
+  loadFacts().catch(() => {});
+}
+
+// ---------------------------------------------------------------- 关系图
+
+let graphBuilt = false;
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgEl(tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs || {})) {
+    node.setAttribute(name, String(value));
+  }
+  return node;
+}
+
+function renderGraph(data) {
+  const wrap = $("graph-wrap");
+  const meta = $("graph-meta");
+  wrap.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = (data && data.error) || "读取失败";
+    wrap.append(el("div", { class: "empty", style: "padding:14px", text: "先在「会话」里选一个群。" }));
+    return;
+  }
+  const nodes = data.nodes || [];
+  const links = data.links || [];
+  meta.textContent = `${nodes.length} 人 · ${links.length} 条关系`;
+  if (!nodes.length) {
+    wrap.append(el("div", { class: "empty", style: "padding:14px", text: "这个会话还没有足够的发言。" }));
+    return;
+  }
+  const width = 640;
+  const height = 260;
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}` });
+  const cx = width / 2;
+  const cy = height / 2;
+  const radius = Math.min(width, height) * 0.34;
+  const pos = {};
+  nodes.forEach((node, index) => {
+    const angle = (Math.PI * 2 * index) / nodes.length - Math.PI / 2;
+    pos[node.id] = {
+      x: cx + Math.cos(angle) * radius,
+      y: cy + Math.sin(angle) * radius,
+    };
+  });
+  const maxWeight = Math.max(1, ...links.map((link) => link.weight));
+  for (const link of links) {
+    const from = pos[link.source];
+    const to = pos[link.target];
+    if (!from || !to) continue;
+    svg.append(svgEl("line", {
+      x1: from.x, y1: from.y, x2: to.x, y2: to.y,
+      stroke: "currentColor",
+      "stroke-opacity": 0.18 + 0.5 * (link.weight / maxWeight),
+      "stroke-width": 1 + 3 * (link.weight / maxWeight),
+      "stroke-linecap": "round",
+    }));
+  }
+  const maxCount = Math.max(1, ...nodes.map((node) => node.count));
+  for (const node of nodes) {
+    const point = pos[node.id];
+    const size = 5 + 9 * Math.sqrt(node.count / maxCount);
+    svg.append(svgEl("circle", {
+      cx: point.x, cy: point.y, r: size,
+      fill: "var(--accent)", "fill-opacity": 0.85,
+    }));
+    const label = svgEl("text", {
+      x: point.x, y: point.y + size + 12,
+      "text-anchor": "middle", "font-size": 10,
+      fill: "currentColor",
+    });
+    label.textContent = node.name.length > 8 ? node.name.slice(0, 8) + "…" : node.name;
+    svg.append(label);
+  }
+  wrap.append(svg);
+}
+
+async function loadGraph() {
+  const msg = $("graph-msg");
+  if (!activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在「会话」里选一个群";
+    return;
+  }
+  msg.className = "status-line";
+  msg.textContent = "计算中…";
+  const data = await api(`/api/graph?key=${encodeURIComponent(activeChatKey)}&days=14`);
+  renderGraph(data);
+  msg.textContent = "";
+}
+
+function setupGraph() {
+  if (graphBuilt) return;
+  graphBuilt = true;
+  $("btn-graph-load").onclick = loadGraph;
+}
+
+// ---------------------------------------------------------------- 话题脉络
+
+let threadsBuilt = false;
+
+function renderThreads(data) {
+  const box = $("threads-list");
+  const meta = $("threads-meta");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = (data && data.error) || "读取失败";
+    return;
+  }
+  const items = data.items || [];
+  meta.textContent = items.length ? `${items.length} 个话题` : "没有持续讨论";
+  if (!items.length) {
+    box.append(el("div", {
+      class: "empty",
+      text: "最近没有两个人持续聊同一件事。单句闲聊不计入。",
+    }));
+    return;
+  }
+  for (const topic of items) {
+    const row = el("div", { class: "radar-item" });
+    const head = el("div", { class: "rhead" });
+    head.append(
+      el("span", { text: `${topic.start}–${topic.last}` }),
+      el("span", { text: `${topic.count} 条` }),
+      el("span", { text: (topic.people || []).join("、") })
+    );
+    row.append(head, el("div", { class: "rtext", text: topic.title || "" }));
+    for (const sample of (topic.samples || []).slice(-2)) {
+      row.append(el("div", { class: "bmeta", text: `${sample.sender}：${sample.text}` }));
+    }
+    box.append(row);
+  }
+}
+
+async function loadThreads() {
+  const msg = $("threads-msg");
+  if (!activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在「会话」里选一个群";
+    return;
+  }
+  msg.className = "status-line";
+  msg.textContent = "聚类中…";
+  const data = await api(
+    `/api/threads?key=${encodeURIComponent(activeChatKey)}&hours=6`
+  );
+  renderThreads(data);
+  msg.textContent = "";
+}
+
+function setupThreads() {
+  if (threadsBuilt) return;
+  threadsBuilt = true;
+  $("btn-threads-load").onclick = loadThreads;
+}
+
+// ---------------------------------------------------------------- 链接仓库
+
+let linksBuilt = false;
+
+function renderLinks(data) {
+  const box = $("links-list");
+  const meta = $("links-meta");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = "读取失败";
+    return;
+  }
+  const items = data.items || [];
+  meta.textContent = `${items.length} 个链接`;
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "这段时间还没有人发链接。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    const head = el("div", { class: "bmeta" });
+    head.append(
+      el("span", { class: "btag", text: item.domain || "" }),
+      el("span", { text: ` · ${item.count} 次 · 最近 ${item.last}` })
+    );
+    const link = el("a", {
+      href: item.url, target: "_blank", rel: "noopener noreferrer",
+      class: "btext", style: "color:var(--accent);word-break:break-all",
+    }, item.url);
+    main.append(head, link);
+    main.append(el("div", { class: "bmeta", text:
+      `发送者：${(item.senders || []).join("、")}`
+      + (item.chats && item.chats.length ? ` · ${item.chats.slice(0, 3).join("、")}` : "")
+    }));
+    row.append(main);
+    box.append(row);
+  }
+}
+
+async function loadLinks(useChat) {
+  const msg = $("links-msg");
+  if (useChat && !activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在「会话」里选一个会话";
+    return;
+  }
+  msg.className = "status-line";
+  msg.textContent = "索引中…";
+  const url = "/api/links?days=30"
+    + (useChat ? "&key=" + encodeURIComponent(activeChatKey) : "");
+  const data = await api(url);
+  renderLinks(data);
+  msg.textContent = "";
+}
+
+function setupLinks() {
+  if (linksBuilt) return;
+  linksBuilt = true;
+  $("btn-links-all").onclick = () => loadLinks(false);
+  $("btn-links-chat").onclick = () => loadLinks(true);
+}
+
+// ---------------------------------------------------------------- 脱敏导出
+
+// ---------------------------------------------------------------- 决策账本
+
+let decisionBuilt = false;
+
+function renderConflicts(items) {
+  const line = $("conflict-line");
+  const box = $("conflict-list");
+  box.replaceChildren();
+  if (!items.length) {
+    line.className = "status-line";
+    line.textContent = "";
+    return;
+  }
+  line.className = "status-line warn";
+  line.textContent = `发现 ${items.length} 处可能改过口（时间/数量不同，事情相同）：`;
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: "前后不一致" }),
+        el("span", { text: ` 相隔 ${item.gap_hours || 0} 小时 · 置信${item.confidence || "中"}` })
+      ),
+      el("div", { class: "btext",
+        text: `${item.before.when}：${item.before.text}` }),
+      el("div", { class: "btext",
+        text: `${item.after.when}：${item.after.text}` })
+    );
+    row.append(main);
+    box.append(row);
+  }
+}
+
+async function loadDecisions(useChat) {
+  const msg = $("decision-msg");
+  msg.className = "status-line";
+  msg.textContent = "扫描中…";
+  const params = new URLSearchParams({ days: "90" });
+  if (useChat && activeChatKey) params.set("key", activeChatKey);
+  const keyword = $("decision-q").value.trim();
+  if (keyword) params.set("q", keyword);
+  const data = await api("/api/decisions?" + params.toString());
+  const box = $("decision-list");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "读取失败";
+    return;
+  }
+  const items = data.items || [];
+  $("decision-meta").textContent = `${items.length} 条 · 已确认 ${data.confirmed || 0}`;
+  msg.textContent = "";
+  renderConflicts(data.conflicts || []);
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "这个范围里没有明确的结论。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    const head = el("div", { class: "bmeta" });
+    head.append(
+      el("span", { class: "btag", text: item.confirmed ? "已确认" : "待确认" }),
+      el("span", { text: " " + (item.when || "") + " · " + (item.senders || []).join("、") })
+    );
+    main.append(head, el("div", { class: "btext", text: item.text || "" }));
+    if (item.raw && item.raw !== item.text) {
+      main.append(el("div", { class: "bmeta", text: "原话：" + item.raw.slice(0, 70) }));
+    }
+    row.append(main);
+    box.append(row);
+  }
+}
+
+function setupDecisions() {
+  if (decisionBuilt) return;
+  decisionBuilt = true;
+  $("btn-decision-search").onclick = () => loadDecisions(false).catch(() => {});
+  $("btn-decision-chat").onclick = () => loadDecisions(true).catch(() => {});
+  $("btn-decision-all").onclick = () => loadDecisions(false).catch(() => {});
+  $("decision-q").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") loadDecisions(false).catch(() => {});
+  });
+}
+
+// ---------------------------------------------------------------- 重复问题
+
+let faqBuilt = false;
+
+async function loadFaq(useChat) {
+  const msg = $("faq-msg");
+  msg.className = "status-line";
+  msg.textContent = "统计中…";
+  const params = new URLSearchParams({ days: "180" });
+  if (useChat && activeChatKey) params.set("key", activeChatKey);
+  const data = await api("/api/faq?" + params.toString());
+  const box = $("faq-list");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "读取失败";
+    return;
+  }
+  $("faq-meta").textContent = `${data.ready || 0} 条可自动答`
+    + (data.enabled ? " · 已开启" : " · 未开启");
+  msg.textContent = "";
+  const items = (data.items || []).filter((item) => item.answer);
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "还没有「被问过多次且有答案」的问题。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    const head = el("div", { class: "bmeta" });
+    head.append(
+      el("span", { class: "btag", text: item.ready ? "可自动答" : "次数不够" }),
+      el("span", { text: ` 被问 ${item.asks} 次 · ${item.askers} 人 · ${item.last}` })
+    );
+    main.append(head,
+      el("div", { class: "btext", text: item.question }),
+      el("div", { class: "bmeta", text: "答案：" + (item.pinned || item.answer || "") })
+    );
+    if (item.blocked) {
+      main.append(el("div", { class: "bmeta", text: "已拉黑" }));
+    }
+    const pinBtn = el("button", { type: "button" }, item.pinned ? "改答案" : "置顶答案");
+    pinBtn.onclick = async () => {
+      const answer = prompt("这个问题的标准答案（留空恢复原文）：", item.pinned || item.answer || "");
+      if (answer === null) return;
+      const result = await api("/api/faq", {
+        method: "POST",
+        body: JSON.stringify({ action: "pin", key: item.key, answer }),
+      });
+      if (result && result.faq) renderFaq(result.faq);
+    };
+    const blockBtn = el("button", { type: "button", class: "danger" },
+      item.blocked ? "解除" : "别答了");
+    blockBtn.onclick = async () => {
+      const result = await api("/api/faq", {
+        method: "POST",
+        body: JSON.stringify({
+          action: item.blocked ? "unblock" : "block",
+          key: item.key,
+        }),
+      });
+      if (result && result.faq) renderFaq(result.faq);
+    };
+    row.append(main, el("div", { class: "fbtns" }, pinBtn, blockBtn));
+    box.append(row);
+  }
+}
+
+function renderFaq(data) {
+  const box = $("faq-list");
+  if (!data || !data.ok) return;
+  $("faq-meta").textContent = `${data.ready || 0} 条可自动答`
+    + (data.enabled ? " · 已开启" : " · 未开启");
+  // 复用一次渲染：不重新请求，直接用返回列表。
+  const fake = { ...data };
+  const items = (fake.items || []).filter((item) => item.answer);
+  box.replaceChildren();
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "还没有可自动答的问题。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: item.ready ? "可自动答" : "次数不够" }),
+        el("span", { text: ` 被问 ${item.asks} 次 · ${item.last}` })
+      ),
+      el("div", { class: "btext", text: item.question }),
+      el("div", { class: "bmeta", text: "答案：" + (item.pinned || item.answer || "") })
+    );
+    row.append(main);
+    box.append(row);
+  }
+}
+
+function setupFaq() {
+  if (faqBuilt) return;
+  faqBuilt = true;
+  $("btn-faq-chat").onclick = () => loadFaq(true).catch(() => {});
+  $("btn-faq-all").onclick = () => loadFaq(false).catch(() => {});
+}
+
+// ---------------------------------------------------------------- 群知识库
+
+let kbBuilt = false;
+let kbChatOnly = false;
+
+function renderKb(data) {
+  if (!data || !data.ok) return;
+  const box = $("kb-list");
+  box.replaceChildren();
+  const items = data.items || [];
+  $("kb-meta").textContent = `${items.length} 条`
+    + (data.enabled ? "" : " · 已关闭");
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "还没有知识条目。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: item.title || "未命名" }),
+        el("span", { text: " " + (item.updated_label || "")
+          + (item.chat_key ? " · 仅本会话" : " · 全局") })
+      ),
+      el("div", { class: "btext", text: item.body || "" })
+    );
+    const del = el("button", { type: "button", class: "danger" }, "删除");
+    del.onclick = async () => {
+      const result = await api("/api/kb", {
+        method: "POST",
+        body: JSON.stringify({ action: "forget", id: item.id }),
+      });
+      if (result && result.kb) renderKb(result.kb);
+    };
+    row.append(main, el("div", { class: "fbtns" }, del));
+    box.append(row);
+  }
+}
+
+async function loadKb(useChat) {
+  if (typeof useChat === "boolean") kbChatOnly = useChat;
+  const msg = $("kb-msg");
+  msg.className = "status-line";
+  msg.textContent = "读取中…";
+  const url = "/api/kb"
+    + (kbChatOnly && activeChatKey ? "?key=" + encodeURIComponent(activeChatKey) : "");
+  const data = await api(url);
+  renderKb(data);
+  msg.textContent = "";
+}
+
+function setupKb() {
+  if (kbBuilt) return;
+  kbBuilt = true;
+  $("btn-kb-chat").onclick = () => loadKb(true).catch(() => {});
+  $("btn-kb-all").onclick = () => loadKb(false).catch(() => {});
+  $("btn-kb-add").onclick = async () => {
+    const title = $("kb-title").value.trim();
+    const body = $("kb-body").value.trim();
+    const msg = $("kb-msg");
+    if (!body) {
+      msg.className = "status-line bad";
+      msg.textContent = "内容不能为空";
+      return;
+    }
+    const result = await api("/api/kb", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "add",
+        title,
+        body,
+        chat_key: kbChatOnly ? (activeChatKey || "") : "",
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && result.error) || "保存失败";
+      return;
+    }
+    $("kb-body").value = "";
+    if (result.kb) renderKb(result.kb);
+    toast("已记住");
+  };
+  $("btn-kb-import").onclick = async () => {
+    const text = $("kb-import").value.trim();
+    const msg = $("kb-import-msg");
+    if (!text) {
+      msg.className = "status-line bad";
+      msg.textContent = "先粘贴公告内容";
+      return;
+    }
+    msg.className = "status-line";
+    msg.textContent = "导入中…";
+    const result = await api("/api/kb", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "import",
+        text,
+        chat_key: kbChatOnly ? (activeChatKey || "") : "",
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && result.error) || "导入失败";
+      return;
+    }
+    $("kb-import").value = "";
+    if (result.kb) renderKb(result.kb);
+    msg.className = "status-line ok";
+    msg.textContent = `已导入 ${result.count || 0} 条`;
+  };
+  loadKb(false).catch(() => {});
+}
+
+// ---------------------------------------------------------------- 群内黑话
+
+let slangBuilt = false;
+let slangChatOnly = false;
+
+function renderSlang(data) {
+  if (!data || !data.ok) return;
+  const box = $("slang-list");
+  box.replaceChildren();
+  const items = data.items || [];
+  $("slang-meta").textContent = `${items.length} 个词`
+    + (data.enabled ? "" : " · 已关闭");
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "还没有学到黑话。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: item.term }),
+        el("span", { text: " " + (item.updated_label || "")
+          + (item.chat_key ? " · 仅本会话" : " · 全局")
+          + (item.by ? " · " + item.by : "") })
+      ),
+      el("div", { class: "btext", text: item.body || "" })
+    );
+    const del = el("button", { type: "button", class: "danger" }, "删除");
+    del.onclick = async () => {
+      const result = await api("/api/slang", {
+        method: "POST",
+        body: JSON.stringify({ action: "forget", id: item.id }),
+      });
+      if (result && result.slang) renderSlang(result.slang);
+    };
+    row.append(main, el("div", { class: "fbtns" }, del));
+    box.append(row);
+  }
+}
+
+async function loadSlang(useChat) {
+  if (typeof useChat === "boolean") slangChatOnly = useChat;
+  const msg = $("slang-msg");
+  msg.className = "status-line";
+  msg.textContent = "读取中…";
+  const url = "/api/slang"
+    + (slangChatOnly && activeChatKey ? "?key=" + encodeURIComponent(activeChatKey) : "");
+  const data = await api(url);
+  renderSlang(data);
+  msg.textContent = "";
+}
+
+function setupSlang() {
+  if (slangBuilt) return;
+  slangBuilt = true;
+  $("btn-slang-chat").onclick = () => loadSlang(true).catch(() => {});
+  $("btn-slang-all").onclick = () => loadSlang(false).catch(() => {});
+  $("btn-slang-add").onclick = async () => {
+    const term = $("slang-term").value.trim();
+    const body = $("slang-body").value.trim();
+    const msg = $("slang-msg");
+    if (!term || !body) {
+      msg.className = "status-line bad";
+      msg.textContent = "词和意思都要填";
+      return;
+    }
+    const result = await api("/api/slang", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "add",
+        term,
+        body,
+        chat_key: slangChatOnly ? (activeChatKey || "") : "",
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && result.error) || "保存失败";
+      return;
+    }
+    $("slang-term").value = "";
+    $("slang-body").value = "";
+    if (result.slang) renderSlang(result.slang);
+    toast("已记下");
+  };
+  loadSlang(false).catch(() => {});
+}
+
+// ---------------------------------------------------------------- 实时投票 / 接龙
+
+let liveBuilt = false;
+
+function renderLive(data) {
+  const box = $("live-list");
+  if (!box) return;
+  box.innerHTML = "";
+  const poll = data && data.poll;
+  const roster = data && data.roster;
+  $("live-meta").textContent = poll || roster ? "有进行中的活动" : "没有进行中的";
+  if (!poll && !roster) {
+    box.append(el("div", { class: "empty" }, "这个群现在没有进行中的投票或接龙。"));
+    return;
+  }
+  if (poll) {
+    const card = el("div", { class: "brain-hit" });
+    const votes = poll.votes || {};
+    const counts = {};
+    Object.values(votes).forEach((label) => {
+      counts[label] = (counts[label] || 0) + 1;
+    });
+    card.append(el("div", { class: "brain-title" },
+      "📊 " + (poll.question || "投票") + "（" + Object.keys(votes).length + " 票）"));
+    (poll.options || []).forEach((opt) => {
+      const n = counts[opt.label] || 0;
+      card.append(el("div", { class: "brain-text" },
+        opt.label + ". " + opt.text + " — " + n + " 票"));
+    });
+    card.append(el("div", { class: "brain-meta" },
+      (poll.closed ? "已截止" : "进行中") + " · 发起人 " + (poll.creator || "某人")));
+    box.append(card);
+  }
+  if (roster) {
+    const card = el("div", { class: "brain-hit" });
+    const people = roster.people || [];
+    const total = people.reduce((sum, p) => sum + 1 + Number(p.extra || 0), 0);
+    card.append(el("div", { class: "brain-title" },
+      "📋 " + (roster.title || "接龙") + "（" + people.length + " 人报名，共 " + total + " 人）"));
+    people.slice(0, 20).forEach((p, i) => {
+      card.append(el("div", { class: "brain-text" },
+        (i + 1) + ". " + p.name + (Number(p.extra || 0) ? " +" + p.extra : "")));
+    });
+    if (people.length > 20) {
+      card.append(el("div", { class: "brain-text" }, "……还有 " + (people.length - 20) + " 人"));
+    }
+    card.append(el("div", { class: "brain-meta" }, "发起人 " + (roster.creator || "某人")));
+    box.append(card);
+  }
+}
+
+async function loadLive() {
+  const msg = $("live-msg");
+  if (!msg) return;
+  msg.className = "status-line";
+  if (!activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在右侧选一个群";
+    return;
+  }
+  msg.textContent = "读取中…";
+  const key = encodeURIComponent(activeChatKey);
+  const [poll, roster] = await Promise.all([
+    api("/api/live-poll?key=" + key).catch(() => null),
+    api("/api/live-roster?key=" + key).catch(() => null),
+  ]);
+  renderLive({
+    poll: poll && poll.ok ? poll.poll : null,
+    roster: roster && roster.ok ? roster.roster : null,
+  });
+  msg.textContent = "";
+}
+
+function setupLive() {
+  if (liveBuilt) return;
+  liveBuilt = true;
+  $("btn-live").onclick = () => loadLive().catch(() => {});
+}
+
+// ---------------------------------------------------------------- 投票与报名
+
+let pollBuilt = false;
+let panelsPrimed = false;
+
+async function loadPolls(useChat) {
+  const msg = $("poll-msg");
+  msg.className = "status-line";
+  msg.textContent = "统计中…";
+  const params = new URLSearchParams({ days: "7" });
+  if (useChat && activeChatKey) params.set("key", activeChatKey);
+  const data = await api("/api/polls?" + params.toString());
+  const box = $("poll-list");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "读取失败";
+    return;
+  }
+  msg.textContent = "";
+  const items = data.items || [];
+  $("poll-meta").textContent = items.length ? `${items.length} 个` : "没有";
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "最近 7 天没有可识别的投票或接龙。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: "共 " + (item.total || 0) + " 人" }),
+        el("span", { text: " " + (item.when || "") + " · " + (item.sender || "") })
+      ),
+      el("div", { class: "btext", text: item.prompt || "" })
+    );
+    for (const bucket of item.buckets || []) {
+      const line = el("div", { class: "bmeta" });
+      line.append(
+        el("strong", { text: `${bucket.text}（${bucket.count}）` }),
+        el("span", { text: bucket.people && bucket.people.length
+          ? "：" + bucket.people.join("、") : "" })
+      );
+      main.append(line);
+    }
+    row.append(main);
+    box.append(row);
+  }
+}
+
+function setupPolls() {
+  if (pollBuilt) return;
+  pollBuilt = true;
+  $("btn-poll-chat").onclick = () => loadPolls(true).catch(() => {});
+  $("btn-poll-all").onclick = () => loadPolls(false).catch(() => {});
+}
+
+// ---------------------------------------------------------------- 群聊纪要
+
+let minutesBuilt = false;
+
+async function loadMinutes(useModel) {
+  const msg = $("minutes-msg");
+  if (!activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在「会话」里选一个会话";
+    return;
+  }
+  const hours = Math.max(1, Math.min(168, Number($("minutes-hours").value || 3)));
+  msg.className = "status-line";
+  msg.textContent = useModel ? "正在调用模型…" : "整理中…";
+  const data = await api(
+    `/api/minutes?key=${encodeURIComponent(activeChatKey)}&hours=${hours}&model=${useModel ? 1 : 0}`
+  );
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "生成失败";
+    if (data && data.data) {
+      $("minutes-box").textContent = data.text || "";
+    }
+    return;
+  }
+  $("minutes-box").textContent = data.text || "（没有内容）";
+  const stats = data.stats || {};
+  $("minutes-meta").textContent =
+    `${stats.messages || 0} 条 / ${stats.people || 0} 人`
+    + (data.summary ? " · 模型润色" : " · 本地整理");
+  msg.className = "status-line ok";
+  msg.textContent = "";
+}
+
+function setupMinutes() {
+  if (minutesBuilt) return;
+  minutesBuilt = true;
+  $("btn-minutes-local").onclick = () => loadMinutes(false).catch(() => {});
+  $("btn-minutes-model").onclick = () => loadMinutes(true).catch(() => {});
+}
+
+// ---------------------------------------------------------------- 错过回放
+
+let replayBuilt = false;
+
+async function loadReplay() {
+  const msg = $("replay-msg");
+  msg.className = "status-line";
+  msg.textContent = "回放中…";
+  const hours = Math.max(0, Math.min(168, Number($("replay-hours").value || 0)));
+  const params = new URLSearchParams({ hours: String(hours) });
+  if (activeChatKey) params.set("key", activeChatKey);
+  const data = await api("/api/replay?" + params.toString());
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = "回放失败";
+    return;
+  }
+  $("replay-box").textContent = data.text || "（没有内容）";
+  const stats = data.stats || {};
+  $("replay-meta").textContent =
+    `${stats.messages || 0} 条 · 挑出 ${stats.picked || 0} 条`
+    + (data.inferred ? " · 自动推断起点" : "");
+  msg.textContent = "";
+}
+
+function setupReplay() {
+  if (replayBuilt) return;
+  replayBuilt = true;
+  $("btn-replay").onclick = () => loadReplay().catch(() => {});
+}
+
+// ---------------------------------------------------------------- 群周报
+
+let weeklyBuilt = false;
+
+async function loadWeekly() {
+  const msg = $("weekly-msg");
+  if (!activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在「会话」里选一个群";
+    return;
+  }
+  msg.className = "status-line";
+  msg.textContent = "统计中…";
+  const data = await api("/api/weekly?key=" + encodeURIComponent(activeChatKey));
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "生成失败";
+    return;
+  }
+  $("weekly-box").textContent = data.text || "（没有内容）";
+  $("weekly-meta").textContent =
+    `${data.messages || 0} 条 / ${data.people || 0} 人`;
+  msg.textContent = "";
+}
+
+function setupWeekly() {
+  if (weeklyBuilt) return;
+  weeklyBuilt = true;
+  $("btn-weekly").onclick = () => loadWeekly().catch(() => {});
+  $("btn-weekly-send").onclick = async () => {
+    const msg = $("weekly-msg");
+    const text = $("weekly-box").textContent || "";
+    if (!activeChatKey || !text || text.startsWith("（")) {
+      msg.className = "status-line bad";
+      msg.textContent = "先生成一份周报";
+      return;
+    }
+    if (!confirm("把这份周报发到这个群？")) return;
+    msg.className = "status-line";
+    msg.textContent = "发送中…";
+    const result = await api("/api/send-generated", {
+      method: "POST",
+      body: JSON.stringify({
+        chat_key: activeChatKey,
+        text,
+        kind: "weekly",
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && (result.error || result.detail)) || "发送失败";
+      return;
+    }
+    msg.className = "status-line ok";
+    msg.textContent = "已发到群里";
+  };
+}
+
+// ---------------------------------------------------------------- 新人指南
+
+let guideBuilt = false;
+let lastGuideText = "";
+
+async function loadGuide() {
+  const msg = $("guide-msg");
+  if (!activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在「会话」里选一个群";
+    return;
+  }
+  msg.className = "status-line";
+  msg.textContent = "生成中…";
+  const data = await api("/api/guide?key=" + encodeURIComponent(activeChatKey));
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && (data.error || data.detail)) || "生成失败";
+    return;
+  }
+  lastGuideText = data.text || "";
+  $("guide-box").textContent = lastGuideText || "（没有内容）";
+  const stats = data.stats || {};
+  $("guide-meta").textContent =
+    `${stats.kb || 0} 条群规 · ${stats.faq || 0} 个常问 · ${stats.decisions || 0} 条结论`;
+  msg.className = "status-line ok";
+  msg.textContent = "只读本地数据";
+}
+
+function setupGuide() {
+  if (guideBuilt) return;
+  guideBuilt = true;
+  $("btn-guide").onclick = () => loadGuide().catch(() => {});
+  $("btn-guide-copy").onclick = async () => {
+    const msg = $("guide-msg");
+    if (!lastGuideText) {
+      msg.className = "status-line bad";
+      msg.textContent = "先生成一份指南";
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(lastGuideText);
+      msg.className = "status-line ok";
+      msg.textContent = "已复制";
+    } catch (error) {
+      const box = $("guide-box");
+      const range = document.createRange();
+      range.selectNodeContents(box);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      msg.className = "status-line bad";
+      msg.textContent = "浏览器不允许写剪贴板，已选中文字，按 ⌘C 复制";
+    }
+  };
+  $("btn-guide-send").onclick = async () => {
+    const msg = $("guide-msg");
+    if (!activeChatKey || !lastGuideText) {
+      msg.className = "status-line bad";
+      msg.textContent = "先生成一份指南";
+      return;
+    }
+    if (!confirm("把这份新人指南发到这个群？")) return;
+    msg.className = "status-line";
+    msg.textContent = "发送中…";
+    const result = await api("/api/send-generated", {
+      method: "POST",
+      body: JSON.stringify({
+        chat_key: activeChatKey,
+        text: lastGuideText,
+        kind: "guide",
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && (result.error || result.detail)) || "发送失败";
+      return;
+    }
+    msg.className = "status-line ok";
+    msg.textContent = "已发到群里";
+  };
+}
+
+// 首屏把这些「纯本地、零成本」的面板填一次，避免一打开全是空态。
+// ---------------------------------------------------------------- 公告草稿
+
+let bulletinBuilt = false;
+let lastBulletinText = "";
+
+async function loadBulletin() {
+  const msg = $("bulletin-msg");
+  if (!activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在右侧选一个群";
+    return;
+  }
+  const days = Math.max(1, Math.min(60, Number($("bulletin-days").value) || 7));
+  msg.className = "status-line";
+  msg.textContent = "起草中…";
+  const data = await api("/api/bulletin?key=" + encodeURIComponent(activeChatKey)
+    + "&days=" + days);
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "起草失败";
+    return;
+  }
+  lastBulletinText = data.text || "";
+  $("bulletin-box").textContent = lastBulletinText || "（没有可写进公告的内容）";
+  const c = data.counts || {};
+  $("bulletin-meta").textContent = [
+    (c.decisions || 0) + " 条结论",
+    (c.rules || 0) + " 条规则",
+  ].join(" · ");
+  msg.textContent = "";
+}
+
+function setupBulletin() {
+  if (bulletinBuilt) return;
+  bulletinBuilt = true;
+  $("btn-bulletin").onclick = () => loadBulletin().catch(() => {});
+  $("btn-bulletin-copy").onclick = async () => {
+    if (!lastBulletinText) return;
+    try {
+      await navigator.clipboard.writeText(lastBulletinText);
+      toast("已复制公告草稿");
+    } catch (error) {
+      toast("复制失败，请手动选中");
+    }
+  };
+  $("btn-bulletin-send").onclick = async () => {
+    const msg = $("bulletin-msg");
+    if (!activeChatKey || !lastBulletinText) {
+      msg.className = "status-line bad";
+      msg.textContent = "先起草一份公告";
+      return;
+    }
+    if (!confirm("确认把这则公告发到这个群？")) return;
+    msg.className = "status-line";
+    msg.textContent = "发送中…";
+    const result = await api("/api/send-generated", {
+      method: "POST",
+      body: JSON.stringify({
+        chat_key: activeChatKey,
+        text: lastBulletinText,
+        kind: "bulletin",
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && (result.error || result.detail)) || "发送失败";
+      return;
+    }
+    msg.className = "status-line ok";
+    msg.textContent = "已发到群里";
+  };
+}
+
+// 首屏把这些「纯本地、零成本」的面板填一次，避免一打开全是空态。
+// ---------------------------------------------------------------- 周会准备
+
+let agendaBuilt = false;
+let lastAgendaText = "";
+
+async function loadAgenda() {
+  const msg = $("agenda-msg");
+  if (!activeChatKey) {
+    msg.className = "status-line bad";
+    msg.textContent = "先在右侧选一个群";
+    return;
+  }
+  const days = Math.max(1, Math.min(60, Number($("agenda-days").value) || 7));
+  msg.className = "status-line";
+  msg.textContent = "生成中…";
+  const data = await api("/api/agenda?key=" + encodeURIComponent(activeChatKey)
+    + "&days=" + days);
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "生成失败";
+    return;
+  }
+  lastAgendaText = data.text || "";
+  $("agenda-box").textContent = lastAgendaText || "（这一周没有足够的内容）";
+  const c = data.counts || {};
+  $("agenda-meta").textContent = [
+    (c.decisions || 0) + " 条结论",
+    (c.broken || 0) + " 条断线",
+    (c.questions || 0) + " 个待答",
+  ].join(" · ");
+  msg.textContent = "";
+}
+
+function setupAgenda() {
+  if (agendaBuilt) return;
+  agendaBuilt = true;
+  $("btn-agenda").onclick = () => loadAgenda().catch(() => {});
+  $("btn-agenda-copy").onclick = async () => {
+    if (!lastAgendaText) return;
+    try {
+      await navigator.clipboard.writeText(lastAgendaText);
+      toast("已复制议程");
+    } catch (error) {
+      toast("复制失败，请手动选中");
+    }
+  };
+  $("btn-agenda-send").onclick = async () => {
+    const msg = $("agenda-msg");
+    if (!activeChatKey || !lastAgendaText) {
+      msg.className = "status-line bad";
+      msg.textContent = "先生成议程";
+      return;
+    }
+    if (!confirm("把这份议程发到这个群？")) return;
+    msg.className = "status-line";
+    msg.textContent = "发送中…";
+    const result = await api("/api/send-generated", {
+      method: "POST",
+      body: JSON.stringify({
+        chat_key: activeChatKey,
+        text: lastAgendaText,
+        kind: "agenda",
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && (result.error || result.detail)) || "发送失败";
+      return;
+    }
+    msg.className = "status-line ok";
+    msg.textContent = "已发到群里";
+  };
+}
+
+// 首屏把这些「纯本地、零成本」的面板填一次，避免一打开全是空态。
+// 之后只在用户点按钮时重算：每次都要扫几千条档案，放进 8 秒轮询会卡。
+function primePanels() {
+  if (panelsPrimed) return;
+  panelsPrimed = true;
+  loadDecisions(false).catch(() => {});
+  loadFaq(false).catch(() => {});
+  loadPolls(false).catch(() => {});
+  loadLinks(false).catch(() => {});
+}
+
+let exportBuilt = false;
+let lastExport = "";
+
+function setupExport() {
+  if (exportBuilt) return;
+  exportBuilt = true;
+  $("btn-export").onclick = async () => {
+    if (!activeChatKey) {
+      $("export-msg").className = "status-line bad";
+      $("export-msg").textContent = "先在「会话」里选一个会话";
+      return;
+    }
+    const days = $("export-days").value || "7";
+    const format = $("export-format").value;
+    const redact = $("export-redact").checked ? "1" : "0";
+    $("export-msg").className = "status-line";
+    $("export-msg").textContent = "导出中…";
+    const data = await api(
+      `/api/export?key=${encodeURIComponent(activeChatKey)}&days=${encodeURIComponent(days)}&format=${format}&redact=${redact}`
+    );
+    if (!data || !data.ok) {
+      $("export-msg").className = "status-line bad";
+      $("export-msg").textContent = (data && data.error) || "导出失败";
+      return;
+    }
+    lastExport = format === "json"
+      ? JSON.stringify(data.data, null, 2)
+      : (data.text || "");
+    $("export-box").textContent = lastExport || "（没有内容）";
+    $("export-meta").textContent = `${data.count || 0} 条 · ${format.toUpperCase()}`
+      + (redact === "1" ? " · 已脱敏" : " · 未脱敏");
+    $("export-msg").textContent = "";
+  };
+  $("btn-export-copy").onclick = async () => {
+    if (!lastExport) {
+      toast("先导出一次", true);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(lastExport);
+      toast("已复制到剪贴板");
+    } catch (error) {
+      toast("复制失败，请手动选中", true);
+    }
+  };
+  $("btn-export-ics").onclick = () => {
+    // 直接下载 .ics：手机点开就能加进系统日历，不经过剪贴板。
+    const link = document.createElement("a");
+    link.href = "/api/calendar.ics";
+    link.download = "wxbot-calendar.ics";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    $("export-msg").className = "status-line ok";
+    $("export-msg").textContent = "日历已下载，双击导入即可";
+  };
+}
+
+async function loadInsights(days = 7) {
+  const msg = $("insight-msg");
+  msg.className = "status-line";
+  msg.textContent = "统计中…";
+  const data = await api(`/api/insights?days=${encodeURIComponent(days)}`);
+  renderInsights(data);
+  msg.textContent = data && data.ok ? "" : "";
+}
+
+function setupInsights() {
+  if (insightBuilt) return;
+  insightBuilt = true;
+  $("btn-insight-refresh").onclick = () => loadInsights(7);
+  loadInsights(7).catch(() => {});
+}
+
+// ---------------------------------------------------------------- 人物速查
+
+let personBuilt = false;
+let lastPerson = "";
+
+function renderPerson(data) {
+  const box = $("person-card");
+  const msg = $("person-msg");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "没有找到";
+    box.append(el("div", { class: "empty", text: "这个人还没在本地档案里说过话。等聊过几句再查，或者换个完整昵称。" }));
+    return;
+  }
+  lastPerson = data.name || lastPerson;
+  msg.className = "status-line ok";
+  msg.textContent = `${data.total || 0} 条原话`;
+  const span = data.from && data.to
+    ? `${new Date(data.from * 1000).toLocaleDateString()} – ${new Date(data.to * 1000).toLocaleDateString()}`
+    : "";
+  const card = el("div", { class: "person-card" });
+  card.append(el("div", { class: "phead" },
+    el("span", { class: "pname", text: data.name || "" }),
+    el("span", { class: "pmeta", text: `${data.total || 0} 条 · ${span}` }),
+    el("span", { class: "pmeta", text: (data.chats || []).slice(0, 3).map((c) => `${c.name || "?"}(${c.count})`).join(" · ") })
+  ));
+  if (data.summary) {
+    card.append(el("div", { class: "psum", text: data.summary }));
+  } else if (data.summary_error) {
+    card.append(el("div", { class: "status-line bad", text: `概括失败：${data.summary_error}` }));
+  }
+  for (const item of (data.recent || []).slice(0, 8)) {
+    card.append(el("div", { class: "mem-item" },
+      el("div", { class: "when", text: `${item.when || ""} · ${item.chat_name || ""}` }),
+      el("div", { class: "what", text: item.text || "" })));
+  }
+  box.append(card);
+}
+
+async function loadPerson(useModel) {
+  const name = $("person-q").value.trim();
+  if (!name) {
+    $("person-msg").className = "status-line bad";
+    $("person-msg").textContent = "先输入昵称";
+    return;
+  }
+  $("person-msg").className = "status-line";
+  $("person-msg").textContent = useModel ? "正在概括…" : "查询中…";
+  const data = await api(`/api/brain/person?name=${encodeURIComponent(name)}${useModel ? "&model=1" : ""}`);
+  renderPerson(data);
+}
+
+function setupPerson() {
+  if (personBuilt) return;
+  personBuilt = true;
+  $("btn-person-card").onclick = () => loadPerson(false);
+  $("btn-person-model").onclick = () => loadPerson(true);
+  $("person-q").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") loadPerson(false);
+  });
+  $("btn-person-choose").onclick = async () => {
+    const data = await api("/api/names");
+    const names = ((data && data.names) || []).map((row) => row.name).filter(Boolean);
+    if (!names.length) {
+      $("person-msg").className = "status-line bad";
+      $("person-msg").textContent = "还没有学到成员昵称";
+      return;
+    }
+    const choice = prompt("输入要查的昵称（可复制）：\n" + names.slice(0, 40).join("、"));
+    if (choice) {
+      $("person-q").value = choice.trim();
+      loadPerson(false);
+    }
+  };
+}
+
+// ---------------------------------------------------------------- 撤回前后文
+
+async function loadTimeline(eventId) {
+  const box = $("timeline");
+  const meta = $("timeline-meta");
+  if (!eventId) return;
+  meta.textContent = "读取中…";
+  const data = await api(`/api/brain/timeline?id=${encodeURIComponent(eventId)}`);
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = (data && data.error) || "读取失败";
+    box.append(el("div", { class: "empty", text: "这条记录可能已经被清理。" }));
+    return;
+  }
+  meta.textContent = `${(data.items || []).length} 条上下文`;
+  for (const item of data.items || []) {
+    const row = el("div", {
+      class: "tl-row" + (item.target ? " on" : "") + (item.role === "bot" ? " bot" : ""),
+    });
+    row.append(
+      el("div", { class: "tlmeta", text: `${item.when || ""}\n${item.role === "bot" ? "bot" : (item.sender || "")}` }),
+      el("div", { class: "tltext", text: (item.recalled ? "[撤回] " : "") + (item.text || "") })
+    );
+    box.append(row);
+  }
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// ---------------------------------------------------------------- 关键词订阅
+
+let watchBuilt = false;
+
+function renderWatches(data) {
+  const box = $("watch-list");
+  const label = $("watch-count");
+  if (!data || !data.ok) {
+    label.textContent = "读取失败";
+    return;
+  }
+  const stats = data.stats || {};
+  label.textContent = data.enabled
+    ? `${stats.total || 0} 条规则 · 命中 ${stats.hits || 0}`
+    : "未开启";
+  box.replaceChildren();
+  const items = data.items || [];
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "还没有订阅规则。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta", text: `${item.name || ""} · ${(item.terms || []).join(" / ")} · ${item.chat_key ? item.chat_key : "全部会话"}` }),
+      el("div", { class: "btext", text: `命中 ${item.hits || 0} 次${item.hit_label ? " · 最近 " + item.hit_label : ""}` })
+    );
+    const del = el("button", { class: "danger", type: "button" }, "删除");
+    del.onclick = async () => {
+      const result = await api("/api/watches", {
+        method: "POST",
+        body: JSON.stringify({ action: "remove", id: item.id }),
+      });
+      if (result && result.watches) renderWatches(result.watches);
+      toast("已删除");
+    };
+    row.append(main, el("div", { class: "fbtns" }, del));
+    box.append(row);
+  }
+}
+
+async function loadWatches() {
+  const data = await api("/api/watches");
+  if (data) renderWatches(data);
+}
+
+function setupWatches() {
+  if (watchBuilt) return;
+  watchBuilt = true;
+  $("btn-watch-add").onclick = async () => {
+    const terms = $("watch-terms").value.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+    if (!terms.length) {
+      $("watch-msg").className = "status-line bad";
+      $("watch-msg").textContent = "至少填一个关键词";
+      return;
+    }
+    $("btn-watch-add").disabled = true;
+    const result = await api("/api/watches", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "add",
+        name: $("watch-name").value.trim(),
+        terms,
+        chat_key: $("watch-chat").value.trim(),
+      }),
+    });
+    $("btn-watch-add").disabled = false;
+    if (!result || !result.ok) {
+      $("watch-msg").className = "status-line bad";
+      $("watch-msg").textContent = (result && result.error) || "添加失败";
+      return;
+    }
+    $("watch-name").value = "";
+    $("watch-terms").value = "";
+    $("watch-chat").value = "";
+    $("watch-msg").className = "status-line ok";
+    $("watch-msg").textContent = "已添加";
+    renderWatches(result.watches);
+  };
+}
+
+function renderBrain(brain) {
+  const stats = (brain && brain.stats) || {};
+  $("brain-count").textContent = brainSummaryText(stats);
+  if (brainBuilt) return;
+  brainBuilt = true;
+  $("btn-brain-search").onclick = searchBrain;
+  $("brain-q").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") searchBrain();
+  });
+  $("brain-kind").addEventListener("change", () => {
+    if ($("brain-q").value.trim() || $("brain-kind").value) searchBrain();
+  });
+  $("btn-brain-recalled").onclick = async () => {
+    $("brain-q").value = "";
+    $("brain-kind").value = "recalled";
+    await searchBrain();
+  };
+  const brainAction = async (action, label, confirmText) => {
+    if (confirmText && !confirm(confirmText)) return;
+    const msg = $("brain-msg");
+    msg.className = "status-line";
+    msg.textContent = label + "…";
+    const result = await api("/api/brain", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && result.error) || (label + "失败");
+      return;
+    }
+    const detail = action === "import"
+      ? `导入 ${result.imported || 0} 条`
+      : action === "prune"
+        ? `清理 ${result.removed || 0} 项`
+        : "已清空";
+    msg.className = "status-line ok";
+    msg.textContent = detail;
+    toast(detail);
+    if (result.stats) $("brain-count").textContent = brainSummaryText(result.stats);
+    if (action !== "import") renderBrainList([]);
+    await searchBrain().catch(() => {});
+  };
+  $("btn-brain-import").onclick = () => brainAction("import", "导入历史");
+  $("btn-brain-prune").onclick = () => brainAction("prune", "清理档案");
+  $("btn-brain-clear").onclick = () => brainAction(
+    "clear", "清空档案", "清空全部本地档案？聊天记录、存档原图都会删除，且不可恢复。"
+  );
+  $("btn-follow-due").onclick = async () => {
+    const data = await api("/api/followups");
+    if (!data || !data.ok) return;
+    const due = new Set((data.due || []).map((item) => item.id));
+    renderFollowups({
+      ...data,
+      items: (data.items || []).filter((item) => due.has(item.id) || (item.status === "open" && (item.day || 0) <= Date.now() / 1000)),
+    });
+    $("follow-msg").textContent = `${due.length} 条到期`;
+  };
+  $("btn-follow-all").onclick = () => loadFollowups();
+  if (brain && brain.recalled && brain.recalled.length) {
+    renderBrainList(brain.recalled);
+    $("brain-msg").textContent = `最近 ${brain.recalled.length} 条撤回原文（仅本机可见）`;
+  }
+}
+
+// 话题跟进：待办清单。到期的用暖色边框标出来，避免和普通记录混在一起。
+function followStatusLabel(status) {
+  return { open: "待跟进", prompted: "已带入对话", asked: "已问过", done: "已完成", expired: "已过期" }[status] || status;
+}
+
+function renderFollowups(data) {
+  const box = $("follow-list");
+  const label = $("follow-count");
+  if (!box) return;
+  const stats = (data && data.stats) || {};
+  label.textContent = `${stats.open || 0} 待跟进 · ${stats.asked || 0} 已问`;
+  const items = (data && data.items) || [];
+  box.replaceChildren();
+  if (!items.length) {
+    box.append(el("div", {
+      class: "empty",
+      text: data && data.enabled
+        ? "还没有记录。等有人说出带时间点的承诺就会出现。"
+        : "「话题跟进」还没开启，到左侧「主动能力」里打开。",
+    }));
+    return;
+  }
+  const now = Date.now() / 1000;
+  for (const item of items) {
+    const due = item.status === "open" && (item.day || 0) <= now;
+    const row = el("div", { class: "follow-item" + (due ? " due" : "") });
+    const meta = el("div", { class: "fmeta" },
+      `${item.day_label || ""} · ${item.chat_name || item.chat_key} · ${item.sender || ""}`
+      + (item.assignee ? ` → ${item.assignee}` : ""));
+    meta.append(el("span", { class: "tag", text: followStatusLabel(item.status) }));
+    row.append(el("div", {}, meta, el("div", { class: "ftopic", text: item.topic || "" })));
+    const buttons = el("div", { class: "fbtns" });
+    if (item.status === "open") {
+      buttons.append(el("button", {
+        type: "button",
+        onclick: async (event) => {
+          const btn = event.currentTarget;
+          if (!confirm("现在就在这个会话里问一句？")) return;
+          btn.disabled = true;
+          $("follow-msg").textContent = "生成中…";
+          const result = await api("/api/followups", {
+            method: "POST",
+            body: JSON.stringify({ action: "ask", id: item.id }),
+          });
+          btn.disabled = false;
+          if (!result || !result.ok) {
+            $("follow-msg").className = "status-line bad";
+            $("follow-msg").textContent = (result && result.error) || "发送失败";
+            return;
+          }
+          $("follow-msg").className = "status-line ok";
+          $("follow-msg").textContent = "已发送：" + (result.text || "");
+          if (result.followups) renderFollowups(result.followups);
+        },
+      }, "现在问"));
+    }
+    if (item.status !== "done") {
+      buttons.append(el("button", {
+        type: "button",
+        onclick: async () => {
+          await api("/api/followups", {
+            method: "POST",
+            body: JSON.stringify({ action: "done", id: item.id }),
+          });
+          await loadFollowups();
+        },
+      }, "标记完成"));
+    }
+    buttons.append(el("button", {
+      type: "button",
+      class: "danger",
+      onclick: async () => {
+        await api("/api/followups", {
+          method: "POST",
+          body: JSON.stringify({ action: "forget", id: item.id }),
+        });
+        await loadFollowups();
+      },
+    }, "删除"));
+    row.append(buttons);
+    box.append(row);
+  }
+}
+
+async function loadFollowups() {
+  const data = await api("/api/followups");
+  if (data && data.ok) renderFollowups(data);
+}
+
+let digestBuilt = false;
+
+function setupDigest() {
+  if (digestBuilt) return;
+  digestBuilt = true;
+  const run = async (useModel) => {
+    const msg = $("digest-msg");
+    msg.className = "status-line";
+    msg.textContent = useModel ? "正在调用模型…" : "正在统计…";
+    const data = await api("/api/digest" + (useModel ? "?model=1" : ""));
+    if (!data || !data.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (data && data.error) || "生成失败";
+      return;
+    }
+    $("digest-box").textContent = data.text || "（今天没有消息）";
+    $("digest-meta").textContent = `${data.chats || 0} 个会话 / ${data.count || 0} 条`
+      + (data.used_model ? " · 模型总结" : " · 纯统计");
+    msg.className = "status-line ok";
+    msg.textContent = "";
+  };
+  $("btn-digest-preview").onclick = () => run(false);
+  $("btn-digest-model").onclick = () => run(true);
+}
+
+// ---------------------------------------------------------------- 每日归档
+
+let journalBuilt = false;
+
+async function loadJournal() {
+  const msg = $("journal-msg");
+  msg.className = "status-line";
+  msg.textContent = "读取中…";
+  const data = await api("/api/journal");
+  const box = $("journal-list");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "读取失败";
+    return;
+  }
+  const items = data.items || [];
+  $("journal-meta").textContent = items.length ? `${items.length} 天` : "还没有";
+  msg.textContent = "";
+  if (!items.length) {
+    box.append(el("div", { class: "empty", text: "还没有归档。" }));
+    return;
+  }
+  for (const item of items) {
+    const row = el("div", { class: "brain-hit" });
+    const main = el("div", {});
+    main.append(
+      el("div", { class: "bmeta" },
+        el("span", { text: item.day }),
+        el("span", { text: " · " + Math.max(1, Math.round((item.size || 0) / 1024)) + " KB" })
+      )
+    );
+    const open = el("button", { type: "button", class: "primary" }, "查看");
+    open.onclick = () => openJournal(item.day);
+    row.append(main, el("div", { class: "fbtns" }, open));
+    box.append(row);
+  }
+}
+
+async function openJournal(day) {
+  const msg = $("journal-msg");
+  msg.className = "status-line";
+  msg.textContent = "打开 " + day + "…";
+  const data = await api(`/api/journal?day=${encodeURIComponent(day)}`);
+  if (!data || !data.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "这一天没有归档";
+    return;
+  }
+  $("journal-box").textContent = data.text || "（空）";
+  msg.textContent = "";
+}
+
+function setupJournal() {
+  if (journalBuilt) return;
+  journalBuilt = true;
+  $("btn-journal-load").onclick = () => loadJournal().catch(() => {});
+  loadJournal().catch(() => {});
 }
 
 // 了解面板：展示从这个会话里学到的东西，外加人工补充和清空。
@@ -1923,9 +5269,52 @@ async function refresh({ keepForms = true } = {}) {
     $("dirty").hidden = true;
   }
   renderMemory(data.memory);
+  if (data.brain) renderBrain(data.brain);
+  if (data.followups) renderFollowups(data.followups);
+  if (data.watches) renderWatches(data.watches);
+  if (data.facts) renderFacts(data.facts);
+  setupInsights();
+  setupPerson();
+  setupWatches();
+  setupMorning();
+  setupRadar();
+  setupInbox();
+  setupFacts();
+  setupGraph();
+  setupDoctor();
+  setupBackups();
+  setupThreads();
+  setupDecisions();
+  setupFaq();
+  setupKb();
+  setupSlang();
+  setupLive();
+  setupPolls();
+  setupMinutes();
+  setupReplay();
+  setupWeekly();
+  setupGuide();
+  setupAgenda();
+  setupBulletin();
+  setupLinks();
+  setupExport();
+  setupDigest();
+  setupJournal();
+  primePanels();
+  // 打开界面就把几块「只读、零成本」的面板填上，避免全是空态。
+  // 晨报和雷达不自动调模型；这里只取统计数据。
+  loadRadar(24).catch(() => {});
+  loadInbox().catch(() => {});
+  if (activeChatKey) {
+    loadThreads().catch(() => {});
+    loadGraph().catch(() => {});
+  }
   if (data.profile) renderProfile(data.profile);
   if (data.names) renderNames(data.names);
   renderPrompts(data.prompts);
+  await renderVoiceBinds();
+  await renderVoiceprints();
+  await renderWeekly();
   renderStickers(data.stickers);
   await loadSchedule();
   await loadMedia();
@@ -1935,6 +5324,232 @@ async function refresh({ keepForms = true } = {}) {
 }
 
 let activeChatKey = "";
+
+async function renderVoiceprints(force = false) {
+  const box = $("voiceprints");
+  if (!box) return;
+  const data = await api("/api/voiceprints", { method: "POST", body: JSON.stringify({ action: "read" }) });
+  if (!data || !data.ok) { box.textContent = (data && data.error) || "读取失败"; return; }
+  $("voiceprint-count").textContent = data.available
+    ? `${data.items.length} 人`
+    : "模型未下载";
+  if (!force && box.dataset.built === "1") return;
+  box.dataset.built = "1";
+
+  const msg = el("div", { class: "status-line", id: "vp-msg" });
+  if (!data.available) {
+    const download = el("button", { class: "primary" }, "下载声纹模型（约 38MB）");
+    download.onclick = async () => {
+      download.disabled = true;
+      msg.textContent = "正在下载…";
+      const result = await api("/api/voiceprints", {
+        method: "POST", body: JSON.stringify({ action: "download" }),
+      });
+      download.disabled = false;
+      if (!result.ok) { msg.textContent = result.error || "下载失败"; return; }
+      box.dataset.built = "";
+      await renderVoiceprints(true);
+    };
+    box.replaceChildren(
+      el("div", { class: "help", text: "声纹用来分辨群聊里每段语音是谁说的。模型只在本机跑，语音不上传。" }),
+      el("div", { class: "actions" }, download),
+      msg
+    );
+    return;
+  }
+
+  const list = el("div", { class: "chips" });
+  for (const item of data.items) {
+    list.append(el("span", { class: "voice-item" },
+      el("span", { class: "voice-pick" }, `${item.name}${item.wxid ? " · " + item.wxid : ""}`),
+      el("button", {
+        type: "button", class: "voice-play", title: "删除这个声纹",
+        onclick: async () => {
+          if (!confirm(`删除「${item.name}」的声纹？之后认不出这个人。`)) return;
+          await api("/api/voiceprints", { method: "POST", body: JSON.stringify({ action: "remove", name: item.name }) });
+          box.dataset.built = "";
+          await renderVoiceprints(true);
+        },
+      }, "×")
+    ));
+  }
+  if (!data.items.length) {
+    list.append(el("div", { class: "help", text: "还没有注册。私聊里对方发语音会自动登记；群里可以手动选一条。" }));
+  }
+
+  const sample = el("select", { id: "vp-file" });
+  sample.append(el("option", { value: "" }, "选一条微信语音…"));
+  const name = el("input", { id: "vp-name", type: "text", placeholder: "这个声音是谁", maxlength: "40" });
+  const enroll = el("button", { class: "primary" }, "注册声纹");
+  enroll.onclick = async () => {
+    if (!sample.value || !name.value.trim()) { msg.textContent = "先选语音并填名字"; return; }
+    enroll.disabled = true;
+    msg.textContent = "正在计算声纹…";
+    const result = await api("/api/voiceprints", {
+      method: "POST",
+      body: JSON.stringify({ action: "enroll", file: sample.value, name: name.value.trim() }),
+    });
+    enroll.disabled = false;
+    if (!result.ok) { msg.textContent = result.error || "注册失败"; return; }
+    box.dataset.built = "";
+    await renderVoiceprints(true);
+    toast("已注册声纹");
+  };
+  (async () => {
+    try {
+      const voices = await api("/api/voices/wechat", { method: "POST", body: JSON.stringify({ limit: 40 }) });
+      if (voices.ok) {
+        for (const item of voices.items) {
+          if (!item.usable) continue;
+          sample.append(el("option", { value: item.name }, `${item.name} · ${item.info.seconds}s`));
+        }
+      }
+    } catch (e) { /* 样本读取失败不影响已有声纹展示 */ }
+  })();
+
+  box.replaceChildren(
+    el("div", { class: "help", text: "群聊里会给每段语音标出说话人。私聊会自动学习；这里可以手动补。" }),
+    list,
+    el("div", { class: "field" },
+      el("label", { for: "vp-file" }, "从微信语音注册"),
+      sample,
+      el("label", { for: "vp-name" }, "名字"),
+      name,
+      el("div", { class: "actions" }, enroll)
+    ),
+    msg
+  );
+}
+
+async function renderWeekly() {
+  const box = $("weekly");
+  if (!box) return;
+  const data = await api("/api/voices/weekly", { method: "POST", body: JSON.stringify({ days: 7 }) });
+  if (!data || !data.ok) { box.textContent = (data && data.error) || "读取失败"; return; }
+  const report = data.report || {};
+  $("weekly-count").textContent = (report.totals && report.totals.count)
+    ? `${report.totals.count} 条语音`
+    : "这周还没有";
+  box.replaceChildren(
+    el("pre", { class: "weekly-text", text: report.text || "这周还没有语音记录。" })
+  );
+}
+
+let voiceBindDraft = { key: "", voiceId: "", dirty: false };
+
+async function renderVoiceBinds(force = false) {
+  const box = $("voice-bind");
+  if (!box) return;
+  let data;
+  try {
+    data = await api("/api/voices/bind", { method: "POST", body: JSON.stringify({ action: "read" }) });
+  } catch (error) {
+    box.textContent = String(error.message || error);
+    return;
+  }
+  if (!data || !data.ok) { box.textContent = (data && data.error) || "读取失败"; return; }
+  const entries = data.entries || [];
+  const chats = data.chats || [];
+  $("voice-bind-count").textContent = entries.length ? `${entries.length} 个会话` : "还没配置";
+
+  // 用户正在选/正在输的时候不重画，否则下拉会被定时刷新打回去。
+  if (!force && box.dataset.built === "1" && voiceBindDraft.dirty) return;
+  if (!force && box.dataset.built === "1") {
+    const live = $("bind-key");
+    if (live) {
+      const keep = live.value;
+      const wanted = chats.map((c) => c.key).join("\u0000");
+      if (live.dataset.options !== wanted) {
+        live.replaceChildren(el("option", { value: "" }, chats.length ? "选择群或私聊…" : "（还没有会话）"));
+        for (const chat of chats) live.append(el("option", { value: chat.key }, chat.name + " · " + chat.key));
+        live.dataset.options = wanted;
+      }
+      if (keep && live.value !== keep) live.value = keep;
+    }
+    return;
+  }
+
+  box.dataset.built = "1";
+  const select = el("select", { id: "bind-key" });
+  select.append(el("option", { value: "" }, chats.length ? "选择群或私聊…" : "（还没有会话）"));
+  for (const chat of chats) {
+    select.append(el("option", { value: chat.key }, chat.name + " · " + chat.key));
+  }
+  select.dataset.options = chats.map((c) => c.key).join("\u0000");
+
+  const voiceInput = el("input", { id: "bind-voice", type: "text", placeholder: "voice_id，或点上面「拉取音色」后复制" });
+  const voiceName = el("input", { id: "bind-voice-name", type: "text", placeholder: "备注（可选），例如「低沉男声」" });
+  const msg = el("div", { class: "status-line", id: "bind-msg" });
+
+  const load = (key) => {
+    const entry = entries.find((item) => item.key === key);
+    voiceInput.value = entry ? entry.voice_id : "";
+    voiceName.value = entry ? entry.voice_name : "";
+    msg.textContent = entry ? "已绑定：" + entry.voice_id : "";
+    msg.className = "status-line";
+    voiceBindDraft = { key, voiceId: voiceInput.value, dirty: false };
+  };
+  const touch = () => {
+    voiceBindDraft = { key: select.value, voiceId: voiceInput.value, dirty: true };
+    msg.className = "status-line warn";
+    msg.textContent = "有未保存修改";
+  };
+  voiceInput.addEventListener("input", touch);
+  voiceName.addEventListener("input", touch);
+  select.addEventListener("change", () => {
+    if (voiceBindDraft.dirty && voiceBindDraft.key && voiceBindDraft.key !== select.value) {
+      if (!confirm("还有没保存的修改，切换会丢掉。继续？")) { select.value = voiceBindDraft.key; return; }
+    }
+    load(select.value);
+  });
+  if (voiceBindDraft.key) select.value = voiceBindDraft.key;
+  if (select.value) load(select.value);
+
+  async function submit(action) {
+    const key = select.value;
+    if (!key) { toast("先选一个群或私聊", true); return; }
+    const result = await api("/api/voices/bind", {
+      method: "POST",
+      body: JSON.stringify({
+        action,
+        key,
+        voice_id: voiceInput.value.trim(),
+        voice_name: voiceName.value.trim(),
+      }),
+    });
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && result.error) || "保存失败";
+      return;
+    }
+    voiceBindDraft = { key: "", voiceId: "", dirty: false };
+    await renderVoiceBinds(true);
+    toast(action === "remove" ? "已解绑，这个会话恢复用全局音色" : "已保存，下一个请求就生效");
+  }
+
+  const tail = el("div", { class: "help" },
+    "没绑定的会话用「语音条」里的全局音色。同一句回复在不同群里可以是不同声音。");
+  box.replaceChildren(
+    el("div", { class: "field" },
+      el("label", { for: "bind-key" }, "会话"),
+      select,
+      el("label", { for: "bind-voice" }, "音色 ID"),
+      voiceInput,
+      el("label", { for: "bind-voice-name" }, "备注"),
+      voiceName,
+      el("div", { class: "actions" },
+        el("button", { class: "primary", onclick: () => submit("save") }, "保存"),
+        el("button", { class: "danger", onclick: () => {
+          if (!select.value) { toast("先选一个群或私聊", true); return; }
+          if (!confirm("解绑后这个会话会用全局音色。确定？")) return;
+          submit("remove");
+        } }, "解绑")
+      ),
+      msg,
+      tail
+    )
+  );
+}
 
 function hhmmss(ts) {
   if (!ts) return "";
@@ -2253,6 +5868,33 @@ async function control(action, label) {
 
 $("btn-start").onclick = () => control("start", "启动");
 $("btn-stop").onclick = () => control("stop", "停止");
+
+function setupMute() {
+  const call = async (payload) => {
+    const msg = $("mute-msg");
+    msg.className = "status-line";
+    msg.textContent = "处理中…";
+    const data = await api("/api/mute", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (!data || !data.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = "操作失败";
+      return;
+    }
+    msg.className = "status-line" + (data.muted ? " warn" : " ok");
+    msg.textContent = data.muted
+      ? `已静音，还剩 ${Math.max(1, Math.round(data.remain / 60))} 分钟`
+      : "已恢复";
+  };
+  $("btn-mute").onclick = () => call({
+    action: "mute",
+    minutes: Number($("mute-minutes").value || 60),
+  });
+  $("btn-unmute").onclick = () => call({ action: "unmute" });
+}
+setupMute();
 $("btn-restart").onclick = () => control("restart", "重启");
 $("btn-restart-stack").onclick = () => {
   const question = PLATFORM === "windows"
@@ -2285,22 +5927,39 @@ $("btn-test-send").onclick = async () => {
   const message = $("send-msg");
   const target = $("test-target").value.trim();
   const text = $("test-text").value.trim();
+  const kind = $("test-kind").value;
+  const mediaPath = $("test-media").value.trim();
   if (!target) { toast("先填发送目标", true); $("test-target").focus(); return; }
-  if (!text) { toast("填一下消息内容", true); return; }
+  if (kind === "text" && !text) { toast("填一下消息内容", true); return; }
+  if (kind !== "text" && !mediaPath) { toast("填一下媒体文件的相对路径", true); return; }
   button.disabled = true;
   message.className = "status-line";
   message.textContent = "发送中…（最多约 20 秒）";
+  const payload = {
+    target,
+    is_group: target.endsWith("@chatroom"),
+    at_self: $("test-at").checked,
+  };
+  if (kind === "text") {
+    payload.text = text;
+  } else if (kind === "combo") {
+    payload.parts = [{ text: text || "看图" }, { image: mediaPath }];
+  } else if (kind === "image") {
+    payload.media = { image: mediaPath };
+  } else if (kind === "video") {
+    payload.media = { video: mediaPath };
+  } else {
+    payload.media = { file: mediaPath };
+  }
   const result = await api("/api/test-send", {
     method: "POST",
-    body: JSON.stringify({
-      target,
-      text,
-      is_group: target.endsWith("@chatroom"),
-      at_self: $("test-at").checked,
-    }),
+    body: JSON.stringify(payload),
   });
   button.disabled = false;
-  if (result.ok) {
+  if (result.ok && result.items) {
+    message.className = "status-line ok";
+    message.textContent = `已发 ${result.sent}/${result.total} 条`;
+  } else if (result.ok) {
     message.className = "status-line ok";
     message.textContent = "已确认发出（" + result.state + "）";
   } else if (result.assumed) {
@@ -2311,6 +5970,13 @@ $("btn-test-send").onclick = async () => {
     message.textContent = result.detail || result.error || "发送失败";
   }
 };
+
+const testKind = $("test-kind");
+if (testKind) {
+  testKind.addEventListener("change", () => {
+    $("test-media-field").hidden = testKind.value === "text";
+  });
+}
 
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "s") {

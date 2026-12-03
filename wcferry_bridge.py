@@ -565,6 +565,18 @@ class WcfBridge:
             path = op.get("path") or self._materialize(op.get("base64"), ".png")
             code = self.wcf.send_image(path, target)
             return {"op": kind, "code": int(code or 0), "path": path}
+        if kind == "video":
+            path = op.get("path") or self._materialize(op.get("base64"), ".mp4")
+            sender = getattr(self.wcf, "send_video", None)
+            if not callable(sender):
+                # wcferry 的版本差异很大：有的版本根本没有 send_video。
+                # 明确报错，别让调用方以为视频发出去了。
+                raise BridgeError(
+                    "当前 wcferry 版本没有 send_video，无法发送视频。"
+                    "可以改用「文件」发送，或升级到带视频接口的版本。"
+                )
+            code = sender(path, target)
+            return {"op": kind, "code": int(code or 0), "path": path}
         if kind == "file":
             suffix = os.path.splitext(str(op.get("name") or ""))[1] or ".bin"
             path = op.get("path") or self._materialize(op.get("base64"), suffix)
@@ -576,6 +588,13 @@ class WcfBridge:
                 raise BridgeError("本地没有这张收藏表情的图（需要先缓存 md5）")
             code = self.wcf.send_emotion(path, target)
             return {"op": kind, "code": int(code or 0), "path": path}
+        if kind == "voice":
+            # 明确失败而不是静默跳过：静默跳过会让 bot 记成"已发送"，
+            # 而对方其实什么都没收到，事后也查不出原因。
+            raise BridgeError(
+                "wcferry 不支持发送语音（官方 SDK 没有 send_voice）。"
+                "Windows 上请关闭 voice_reply，或让 bot 退回文字。"
+            )
         raise BridgeError("不支持的发送动作: " + str(kind))
 
     def _materialize(self, encoded, suffix):

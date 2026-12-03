@@ -38,6 +38,11 @@ IMAGE_IP_HINT = (
 _OCR_LOCK = threading.Lock()
 _OCR_BIN = None
 _OCR_FAILED = False
+# OCR 是可选能力：连续失败后停用一段时间，避免每张图都等满 30 秒超时。
+_OCR_FAILED_COUNT = 0
+_OCR_COOLDOWN_UNTIL = 0.0
+OCR_COOLDOWN_SECONDS = 300
+OCR_MAX_FAILURES = 3
 
 
 def vision_supported(cfg):
@@ -215,16 +220,31 @@ def _ensure_ocr_binary():
 
 def ocr(path):
     """返回 (lines, error)。lines 是 [{"text":..., "confidence":...}]。"""
+    global _OCR_FAILED_COUNT, _OCR_COOLDOWN_UNTIL
+    import time as _time
+
+    if _time.time() < _OCR_COOLDOWN_UNTIL:
+        return [], "OCR 连续失败，暂时停用（稍后自动恢复）"
     binary = _ensure_ocr_binary()
     if not binary:
         return _tesseract_ocr(path)
     try:
         result = subprocess.run([binary, path], capture_output=True, timeout=30)
     except (subprocess.SubprocessError, OSError) as error:
+        _OCR_FAILED_COUNT += 1
+        if _OCR_FAILED_COUNT >= OCR_MAX_FAILURES:
+            _OCR_COOLDOWN_UNTIL = _time.time() + OCR_COOLDOWN_SECONDS
+            _OCR_FAILED_COUNT = 0
         return [], f"OCR 执行失败：{error}"
     if result.returncode != 0:
         detail = (result.stderr or b"").decode("utf-8", "ignore").strip()
+        _OCR_FAILED_COUNT += 1
+        if _OCR_FAILED_COUNT >= OCR_MAX_FAILURES:
+            _OCR_COOLDOWN_UNTIL = _time.time() + OCR_COOLDOWN_SECONDS
+            _OCR_FAILED_COUNT = 0
         return [], detail or "OCR 返回非零"
+    # 成功一次就把失败计数清零，偶发坏图不该拖累后面的图片。
+    _OCR_FAILED_COUNT = 0
     import json
 
     try:

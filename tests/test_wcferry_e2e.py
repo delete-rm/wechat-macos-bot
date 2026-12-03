@@ -292,12 +292,26 @@ class BridgeToBotTests(unittest.TestCase):
         线上出现过 `'NoneType' object is not subscriptable`：图片解密路径抛异常，
         结果连一句纯文字的回复都没了。这里把 collect_images 换成必炸的桩，
         断言 bot 仍然调用模型并发出回复。
+
+        限流是进程级全局状态：同一个类里前面的用例会消耗每分钟额度、
+        留下冷却时间，跑全量时这里就会被 allow_speak 拦掉，看起来像
+        「媒体失败后没回复」。所以先把限流状态清空，只验媒体降级这一条。
         """
         saved = self.bot.collect_images
+        saved_cfg = {
+            key: self.bot.CFG.get(key)
+            for key in ("cooldown_seconds", "group_cooldown_seconds",
+                        "max_replies_per_minute")
+        }
         self.bot.collect_images = lambda messages: (_ for _ in ()).throw(
             TypeError("'NoneType' object is not subscriptable")
         )
         try:
+            self.bot.LAST_REPLY.clear()
+            self.bot.GLOBAL_SENDS.clear()
+            self.bot.CFG["cooldown_seconds"] = 0
+            self.bot.CFG["group_cooldown_seconds"] = 0
+            self.bot.CFG["max_replies_per_minute"] = 0
             before = len(self.prompts)
             self.bridge.wcf.sent.clear()
             # 上一条用例刚发过言，全局「2 秒内不抢话」会把它压掉；
@@ -317,6 +331,7 @@ class BridgeToBotTests(unittest.TestCase):
             self.assertTrue(self.bridge.wcf.sent, "媒体失败后回复没有发出去")
         finally:
             self.bot.collect_images = saved
+            self.bot.CFG.update(saved_cfg)
 
     def test_recall_removes_pending_message(self):
         """Windows 的撤回是 type=10000 的 sysmsg，必须转成 raw_message 才能解析。"""

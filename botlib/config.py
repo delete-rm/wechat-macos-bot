@@ -50,6 +50,9 @@ DEFAULTS = {
     "at_keywords": ["@豆包", "豆包"],
     "group_whitelist": [],
     "group_proactive_probability": 1.0,
+    # 群聊夜间静默：`23-8` 表示 23:00 到次日 08:00 不主动接话。
+    # 被 @ 和私聊不受影响；留空 = 不静默。
+    "quiet_hours": "",
     # 限流
     "cooldown_seconds": 3,
     "group_cooldown_seconds": 20,
@@ -63,6 +66,128 @@ DEFAULTS = {
     "memory_max_entries": 40,
     "memory_prompt_entries": 3,
     "memory_prompt_chars": 1200,
+    # 本地第二大脑：跨会话检索 + 撤回原话/原图归档。纯本地 SQLite，不联网。
+    "brain_enabled": True,
+    "brain_prompt_entries": 4,
+    "brain_prompt_chars": 900,
+    "brain_ttl_days": 180,
+    "brain_max_mb": 2000,
+    "brain_resend_image": True,
+    # 图片一解析出来就复制进档案。「找回上次那张图」必须在微信清缓存前留住，
+    # 而且是按内容 sha1 去重，同一张表情反复发不会膨胀。
+    "brain_archive_media": True,
+    # 撤回即时告警：有人撤回时私聊告诉你撤了什么。目标只认配置，不接受外部指定。
+    "recall_alert": False,
+    "recall_alert_target": "",
+    # 关键词订阅：群里提到「报价」「招聘」等词时私聊提醒。只提醒管理员，
+    # 不在群里说话，也不触发模型回复。
+    "watch_enabled": False,
+    "watch_target": "",
+    # 未完成话题跟进：识别「明天发你」「下周三搬家」，到期主动问一句。
+    "followup_enabled": False,
+    "followup_grace_days": 2,
+    # 群聊日报：每天固定时间把当天的事压成一条私聊摘要。默认关闭，按需开启。
+    "digest_enabled": False,
+    "digest_time": "22:30",
+    # 摘要**包含哪些会话**。留空 = 全部；和收件人分开，避免填了自己的 wxid
+    # 之后摘要里反而一条记录都没有。
+    "digest_chats": "",
+    # 摘要**发给谁**。留空 = admin_target。
+    "digest_targets": "",
+    "digest_use_model": True,
+    # 每日归档：把当天摘要留成 Markdown，微信清缓存也不会丢。
+    # 和 digest_enabled 独立，不发消息也能每天留档。
+    "journal_enabled": True,
+    "journal_keep_days": 365,
+    # 晨间简报：醒来时告诉你「睡着之后发生了什么」。和日报互补：
+    # 日报是入睡前看今天，晨报是醒来后补夜间。
+    "morning_enabled": False,
+    "morning_time": "08:00",
+    "morning_start_hour": 23,
+    "morning_chats": "",
+    "morning_targets": "",
+    "morning_use_model": True,
+    # 重要消息雷达：只挑高分消息，实时私聊提醒。默认关闭。
+    "radar_enabled": False,
+    "radar_target": "",
+    "radar_min_score": 4,
+    "radar_cooldown_minutes": 30,
+    # 结构化事实记忆：从第一人称原话里抽「住哪/做什么/养什么」。
+    "facts_enabled": True,
+    "facts_prompt_lines": 3,
+    # 重复问题库：同一个问题被问过 N 次后，下次直接答以前的答案。
+    # 默认关闭；答案来自群里的原话，可拉黑、可置顶。
+    "faq_enabled": False,
+    "faq_min_asks": 3,
+    "faq_cooldown_hours": 12,
+    # 群聊纪要：问「记一下刚才聊的」时生成。关掉只给本地骨架，不花 token。
+    "minutes_use_model": True,
+    # 图片文字问答：问「截图里金额多少」时先跑本地 OCR。
+    # 关掉则直接让模型看图。
+    "ocr_qa": True,
+    # OCR 结果按文件内容缓存，同一张图不重复识别。关掉后每次都重新跑。
+    "ocr_cache": True,
+    # 群知识库：人工记住的固定答案（群规、报名方式、发版节奏）。
+    "kb_enabled": True,
+    # 被 @ 时顺带接手「还没人回的问题」。只提醒一次，不主动插话。
+    "handoff_enabled": True,
+    "handoff_hours": 12,
+    "handoff_max_items": 5,
+    # 定时群周报：每周固定时间把本周统计发到指定群。默认关闭。
+    "weekly_push_enabled": False,
+    "weekly_push_weekday": "周日",
+    "weekly_push_time": "18:00",
+    "weekly_push_chats": "",
+    "weekly_push_grace_minutes": 180,
+    # 「往年今天」往回看几年。纯本地查询，不花 token。
+    "onthisday_enabled": True,
+    "onthisday_years": 3,
+    # 新人指南：用群知识库 + 高频问题 + 最近结论拼一页，纯本地。
+    "guide_enabled": True,
+    "guide_days": 180,
+    # 群内黑话：从「X 就是 Y」里学，问「X 是什么」时本地作答。
+    "slang_enabled": True,
+    # 微信内自然语言提醒：「提醒我明天下午三点开会」直接建定时任务。
+    "chat_remind_enabled": True,
+    # 群公告版本追踪：长公告按版本存，问「公告改了什么」时做行级对比。
+    "notice_track_enabled": True,
+    # 新版本公告自动拆条目进知识库。之后「怎么报名」这类问题能直接答上。
+    "notice_to_kb": True,
+    # bot 自己发起投票：群里说「发起投票 A / B」就建一个，按编号收票。
+    "poll_create_enabled": True,
+    # 评评理：只摊开双方原话和共同/分歧点，不判对错。
+    "arbitrate_enabled": True,
+    # 群内接龙：报名名单，按群独立，3 天过期。
+    "roster_enabled": True,
+    # 周会准备：把结论、断线约定、没人接的问题排成议程。纯本地。
+    "agenda_enabled": True,
+    "agenda_days": 7,
+    # 群规考试：把知识库/公告变成选择题，答完给分。纯本地。
+    "quiz_enabled": True,
+    "quiz_questions": 3,
+    # 公告草稿：用本周结论和改过的规则起草，先给草稿不直接发。
+    "bulletin_enabled": True,
+    "bulletin_days": 7,
+    # 定时重发群规：默认关闭，只发显式配置的群。
+    "repush_enabled": False,
+    "repush_chats": "",
+    "repush_time": "10:00",
+    "repush_days": 7,
+    "repush_grace_minutes": 180,
+    # 沉默成员盘点：按本地档案统计谁很久没说话，不 @ 人。
+    "silent_enabled": True,
+    "silent_days": 30,
+    # 公告变更私聊管理员：默认关闭，目标只认 admin_target。
+    "notice_alert_enabled": False,
+    # 速览卡：把最新公告、群知识库、最近结论压成一小段，每轮跟着 system 走。
+    # 关掉之后只有被明确问到才检索，省 token 但模型容易对群规/约定没概念。
+    "glance_enabled": True,
+    "glance_max_chars": 600,
+    # 约定兑现核查：定了日期的事，后来有没有下文。
+    "ontrack_enabled": True,
+    "ontrack_days": 60,
+    # 高危请求拦截：群里让 bot 发文件/转账/给密码时，明确拒绝而不是照做。
+    "guard_enabled": True,
     # 了解一个人：学他的处境和关注点（不是说话方式），和长期记忆分开注入。
     "profile_learning": True,
     # 少于这个条数不下结论。样本太少时任何"了解"都是编的。
@@ -82,6 +207,9 @@ DEFAULTS = {
     # 图片理解
     "image_understanding": True,
     "image_ocr": True,
+    # 图片里的文字也写进档案，之后能用一句话搜到那张图。
+    "image_ocr_archive": True,
+    "image_ocr_archive_chars": 400,
     "image_max_width": 1000,
     # 看图时先要求模型认有名的 IP/吉祥物（奶龙、皮卡丘…），别用"小章鱼"顶替。
     # 关掉 = 只描述外形，省几十个 token。
@@ -122,6 +250,35 @@ DEFAULTS = {
     # 语音/视频/文件
     "voice_understanding": True,
     "voice_num_threads": 2,
+    # 出站语音（bot 用语音条说话）。默认关闭：不是所有场景都适合突然开口。
+    "voice_reply": False,
+    "voice_reply_mode": "command",
+    "voice_reply_probability": 0.2,
+    # 对方发语音时我也回语音（镜像）。和 voice_reply_mode 正交，单独开关。
+    "voice_reply_mirror": False,
+    # 按对方语速微调自己回语音的语速，更像同一个人。
+    "voice_reply_adapt_speed": False,
+    # 声纹：认出群里的语音是谁说的。模型 38MB，首次用到时下载。
+    "voiceprint": True,
+    "voiceprint_threshold": 0.68,
+    "voiceprint_auto_enroll": True,
+    # 情绪驱动语气：对方开心/低落时，自己回语音的语速跟着变。
+    "voice_reply_emotion": False,
+    # 情绪关怀：连续多条低落时主动问一句。
+    "care_mode": False,
+    "care_min_hits": 2,
+    "care_window_minutes": 30,
+    "care_style": "gentle",
+    "tts_backend": "auto",
+    "tts_voice": "",
+    "tts_model": "",
+    "tts_speed": 1.0,
+    "tts_rate": 180,
+    "tts_say_voice": "",
+    "tts_voicestudio_base": "",
+    "tts_voicestudio_auto": True,
+    "tts_api_base": "",
+    "tts_api_key": "",
     "video_understanding": True,
     "video_frame_position": 0.25,
     "file_understanding": True,
@@ -159,11 +316,123 @@ def normalize(raw, base_dir="."):
     cfg["group_proactive_probability"] = _clamp(
         _as_float(cfg.get("group_proactive_probability"), 1.0), 0.0, 1.0
     )
+    cfg["quiet_hours"] = str(cfg.get("quiet_hours") or "").strip()
     cfg["max_replies_per_minute"] = max(0, _as_int(cfg.get("max_replies_per_minute"), 8))
     cfg["max_prompt_chars"] = _clamp(_as_int(cfg.get("max_prompt_chars"), 12000), 2000, 200000)
     cfg["memory_max_entries"] = _clamp(_as_int(cfg.get("memory_max_entries"), 40), 5, 500)
     cfg["memory_prompt_entries"] = _clamp(_as_int(cfg.get("memory_prompt_entries"), 3), 0, 20)
     cfg["profile_learning"] = bool(cfg.get("profile_learning", True))
+    cfg["brain_enabled"] = bool(cfg.get("brain_enabled", True))
+    cfg["brain_prompt_entries"] = _clamp(
+        _as_int(cfg.get("brain_prompt_entries"), 4), 0, 12
+    )
+    cfg["brain_prompt_chars"] = _clamp(
+        _as_int(cfg.get("brain_prompt_chars"), 900), 200, 6000
+    )
+    cfg["brain_ttl_days"] = _clamp(_as_int(cfg.get("brain_ttl_days"), 180), 0, 3650)
+    cfg["brain_max_mb"] = _clamp(_as_int(cfg.get("brain_max_mb"), 2000), 50, 50000)
+    cfg["brain_resend_image"] = bool(cfg.get("brain_resend_image", True))
+    cfg["brain_archive_media"] = bool(cfg.get("brain_archive_media", True))
+    cfg["recall_alert"] = bool(cfg.get("recall_alert", False))
+    cfg["recall_alert_target"] = str(cfg.get("recall_alert_target") or "").strip()
+    cfg["watch_enabled"] = bool(cfg.get("watch_enabled", False))
+    cfg["watch_target"] = str(cfg.get("watch_target") or "").strip()
+    cfg["followup_enabled"] = bool(cfg.get("followup_enabled", False))
+    cfg["followup_grace_days"] = _clamp(
+        _as_int(cfg.get("followup_grace_days"), 2), 0, 30
+    )
+    cfg["digest_enabled"] = bool(cfg.get("digest_enabled", False))
+    cfg["digest_time"] = str(cfg.get("digest_time") or "22:30").strip()
+    cfg["digest_chats"] = str(cfg.get("digest_chats") or "").strip()
+    cfg["digest_targets"] = str(cfg.get("digest_targets") or "").strip()
+    cfg["digest_use_model"] = bool(cfg.get("digest_use_model", True))
+    cfg["journal_enabled"] = bool(cfg.get("journal_enabled", True))
+    cfg["journal_keep_days"] = _clamp(
+        _as_int(cfg.get("journal_keep_days"), 365), 7, 3650
+    )
+    cfg["morning_enabled"] = bool(cfg.get("morning_enabled", False))
+    cfg["morning_time"] = str(cfg.get("morning_time") or "08:00").strip()
+    cfg["morning_start_hour"] = _clamp(
+        _as_int(cfg.get("morning_start_hour"), 23), 18, 23
+    )
+    cfg["morning_chats"] = str(cfg.get("morning_chats") or "").strip()
+    cfg["morning_targets"] = str(cfg.get("morning_targets") or "").strip()
+    cfg["morning_use_model"] = bool(cfg.get("morning_use_model", True))
+    cfg["radar_enabled"] = bool(cfg.get("radar_enabled", False))
+    cfg["radar_target"] = str(cfg.get("radar_target") or "").strip()
+    cfg["radar_min_score"] = _clamp(_as_int(cfg.get("radar_min_score"), 4), 2, 12)
+    cfg["radar_cooldown_minutes"] = _clamp(
+        _as_int(cfg.get("radar_cooldown_minutes"), 30), 5, 720
+    )
+    cfg["facts_enabled"] = bool(cfg.get("facts_enabled", True))
+    cfg["facts_prompt_lines"] = _clamp(
+        _as_int(cfg.get("facts_prompt_lines"), 3), 0, 10
+    )
+    cfg["faq_enabled"] = bool(cfg.get("faq_enabled", False))
+    cfg["faq_min_asks"] = _clamp(_as_int(cfg.get("faq_min_asks"), 3), 2, 20)
+    cfg["faq_cooldown_hours"] = _clamp(
+        _as_int(cfg.get("faq_cooldown_hours"), 12), 1, 720
+    )
+    cfg["minutes_use_model"] = bool(cfg.get("minutes_use_model", True))
+    cfg["ocr_qa"] = bool(cfg.get("ocr_qa", True))
+    cfg["ocr_cache"] = bool(cfg.get("ocr_cache", True))
+    cfg["kb_enabled"] = bool(cfg.get("kb_enabled", True))
+    cfg["handoff_enabled"] = bool(cfg.get("handoff_enabled", True))
+    cfg["handoff_hours"] = _clamp(_as_int(cfg.get("handoff_hours"), 12), 1, 72)
+    cfg["handoff_max_items"] = _clamp(
+        _as_int(cfg.get("handoff_max_items"), 5), 1, 10
+    )
+    cfg["weekly_push_enabled"] = bool(cfg.get("weekly_push_enabled", False))
+    cfg["weekly_push_weekday"] = str(
+        cfg.get("weekly_push_weekday") or "周日"
+    ).strip()
+    cfg["weekly_push_time"] = str(cfg.get("weekly_push_time") or "18:00").strip()
+    if isinstance(cfg.get("weekly_push_chats"), (list, tuple)):
+        cfg["weekly_push_chats"] = ",".join(
+            str(item) for item in cfg["weekly_push_chats"] if str(item).strip()
+        )
+    cfg["weekly_push_chats"] = str(cfg.get("weekly_push_chats") or "").strip()
+    cfg["weekly_push_grace_minutes"] = _clamp(
+        _as_int(cfg.get("weekly_push_grace_minutes"), 180), 0, 720
+    )
+    cfg["onthisday_enabled"] = bool(cfg.get("onthisday_enabled", True))
+    cfg["onthisday_years"] = _clamp(_as_int(cfg.get("onthisday_years"), 3), 1, 10)
+    cfg["guide_enabled"] = bool(cfg.get("guide_enabled", True))
+    cfg["guide_days"] = _clamp(_as_int(cfg.get("guide_days"), 180), 7, 3650)
+    cfg["slang_enabled"] = bool(cfg.get("slang_enabled", True))
+    cfg["chat_remind_enabled"] = bool(cfg.get("chat_remind_enabled", True))
+    cfg["notice_track_enabled"] = bool(cfg.get("notice_track_enabled", True))
+    cfg["notice_to_kb"] = bool(cfg.get("notice_to_kb", True))
+    cfg["poll_create_enabled"] = bool(cfg.get("poll_create_enabled", True))
+    cfg["arbitrate_enabled"] = bool(cfg.get("arbitrate_enabled", True))
+    cfg["roster_enabled"] = bool(cfg.get("roster_enabled", True))
+    cfg["agenda_enabled"] = bool(cfg.get("agenda_enabled", True))
+    cfg["agenda_days"] = _clamp(_as_int(cfg.get("agenda_days"), 7), 1, 60)
+    cfg["quiz_enabled"] = bool(cfg.get("quiz_enabled", True))
+    cfg["quiz_questions"] = _clamp(_as_int(cfg.get("quiz_questions"), 3), 2, 8)
+    cfg["bulletin_enabled"] = bool(cfg.get("bulletin_enabled", True))
+    cfg["bulletin_days"] = _clamp(_as_int(cfg.get("bulletin_days"), 7), 1, 60)
+    cfg["repush_enabled"] = bool(cfg.get("repush_enabled", False))
+    if isinstance(cfg.get("repush_chats"), (list, tuple)):
+        cfg["repush_chats"] = ",".join(
+            str(item) for item in cfg["repush_chats"] if str(item).strip()
+        )
+    cfg["repush_chats"] = str(cfg.get("repush_chats") or "").strip()
+    cfg["repush_time"] = str(cfg.get("repush_time") or "10:00").strip()
+    cfg["repush_days"] = _clamp(_as_int(cfg.get("repush_days"), 7), 1, 365)
+    cfg["repush_grace_minutes"] = _clamp(
+        _as_int(cfg.get("repush_grace_minutes"), 180), 0, 720
+    )
+    cfg["silent_enabled"] = bool(cfg.get("silent_enabled", True))
+    cfg["silent_days"] = _clamp(_as_int(cfg.get("silent_days"), 30), 7, 365)
+    cfg["notice_alert_enabled"] = bool(cfg.get("notice_alert_enabled", False))
+    cfg["glance_enabled"] = bool(cfg.get("glance_enabled", True))
+    cfg["glance_max_chars"] = _clamp(
+        _as_int(cfg.get("glance_max_chars"), 600), 120, 3000
+    )
+    cfg["ontrack_enabled"] = bool(cfg.get("ontrack_enabled", True))
+    cfg["ontrack_days"] = _clamp(_as_int(cfg.get("ontrack_days"), 60), 7, 365)
+    cfg["guard_enabled"] = bool(cfg.get("guard_enabled", True))
     cfg["profile_min_samples"] = _clamp(_as_int(cfg.get("profile_min_samples"), 15), 5, 200)
     cfg["profile_prompt_lines"] = _clamp(_as_int(cfg.get("profile_prompt_lines"), 4), 0, 12)
     # 晚安：只做形式校验，具体时间解析在 botlib/night.py（写错退回 23:30）。
@@ -195,6 +464,10 @@ def normalize(raw, base_dir="."):
         _as_int(cfg.get("schedule_poll_seconds"), 15), 5, 300
     )
     cfg["image_max_width"] = _clamp(_as_int(cfg.get("image_max_width"), 1000), 320, 2000)
+    cfg["image_ocr_archive"] = bool(cfg.get("image_ocr_archive", True))
+    cfg["image_ocr_archive_chars"] = _clamp(
+        _as_int(cfg.get("image_ocr_archive_chars"), 400), 80, 2000
+    )
     cfg["image_index_ttl_days"] = _clamp(_as_int(cfg.get("image_index_ttl_days"), 30), 0, 3650)
     cfg["image_store_max_mb"] = _clamp(_as_int(cfg.get("image_store_max_mb"), 500), 20, 20000)
     cfg["sticker_understanding"] = bool(cfg.get("sticker_understanding", True))
@@ -202,6 +475,36 @@ def normalize(raw, base_dir="."):
     cfg["max_images_per_turn"] = _clamp(_as_int(cfg.get("max_images_per_turn"), 3), 1, 8)
     cfg["voice_understanding"] = bool(cfg.get("voice_understanding", True))
     cfg["voice_num_threads"] = _clamp(_as_int(cfg.get("voice_num_threads"), 2), 1, 8)
+    cfg["voice_reply"] = bool(cfg.get("voice_reply", False))
+    mode = str(cfg.get("voice_reply_mode") or "command").strip().lower()
+    cfg["voice_reply_mode"] = mode if mode in ("command", "always", "random") else "command"
+    cfg["voice_reply_probability"] = _clamp(
+        _as_float(cfg.get("voice_reply_probability"), 0.2), 0.0, 1.0
+    )
+    cfg["voice_reply_mirror"] = bool(cfg.get("voice_reply_mirror", False))
+    cfg["voice_reply_adapt_speed"] = bool(cfg.get("voice_reply_adapt_speed", False))
+    cfg["voiceprint"] = bool(cfg.get("voiceprint", True))
+    cfg["voiceprint_threshold"] = _clamp(
+        _as_float(cfg.get("voiceprint_threshold"), 0.68), 0.5, 0.95
+    )
+    cfg["voiceprint_auto_enroll"] = bool(cfg.get("voiceprint_auto_enroll", True))
+    cfg["voice_reply_emotion"] = bool(cfg.get("voice_reply_emotion", False))
+    cfg["care_mode"] = bool(cfg.get("care_mode", False))
+    cfg["care_min_hits"] = _clamp(_as_int(cfg.get("care_min_hits"), 2), 1, 5)
+    cfg["care_window_minutes"] = _clamp(
+        _as_int(cfg.get("care_window_minutes"), 30), 5, 240
+    )
+    style = str(cfg.get("care_style") or "gentle").strip().lower()
+    cfg["care_style"] = style if style in ("gentle", "playful", "direct") else "gentle"
+    cfg["tts_backend"] = str(cfg.get("tts_backend") or "auto").strip().lower()
+    if cfg["tts_backend"] not in ("auto", "voicestudio", "say", "api"):
+        cfg["tts_backend"] = "auto"
+    for key in ("tts_voice", "tts_model", "tts_say_voice", "tts_voicestudio_base",
+                "tts_api_base", "tts_api_key"):
+        cfg[key] = str(cfg.get(key) or "").strip()
+    cfg["tts_voicestudio_auto"] = bool(cfg.get("tts_voicestudio_auto", True))
+    cfg["tts_rate"] = _clamp(_as_int(cfg.get("tts_rate"), 180), 90, 400)
+    cfg["tts_speed"] = _clamp(_as_float(cfg.get("tts_speed"), 1.0), 0.7, 1.2)
     cfg["video_understanding"] = bool(cfg.get("video_understanding", True))
     cfg["video_frame_position"] = _clamp(
         _as_float(cfg.get("video_frame_position"), 0.25), 0.0, 0.9

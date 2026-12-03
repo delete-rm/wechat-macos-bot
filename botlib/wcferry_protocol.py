@@ -329,6 +329,19 @@ def send_plan(segments, has_emoji_file=None):
             value = str(data.get("text") or "")
             if value.startswith("#emoji:"):
                 ops.append({"op": "emoji", "md5": value[len("#emoji:"):].strip().lower()})
+        elif kind in ("record", "voice"):
+            # wcferry 没有发送语音的接口（SDK 里只有 text/image/file/xml/emotion）。
+            # 这里不能悄悄跳过：跳过会让 bot 以为"发成功了"，而对面什么都没收到。
+            ops.append({"op": "voice", "unsupported": True})
+        elif kind == "video":
+            file_value = str(data.get("file") or "")
+            if file_value.startswith("data:"):
+                ops.append({"op": "video", "base64": _strip_data_url(file_value)})
+            elif file_value:
+                if _is_local_path(file_value):
+                    ops.append({"op": "video", "path": _strip_file_uri(file_value)})
+                else:
+                    ops.append({"op": "video", "base64": file_value})
 
     ops.extend(emoji_only)
     text = "".join(text_parts)

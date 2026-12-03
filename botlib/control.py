@@ -17,6 +17,7 @@ import os
 import re
 
 from botlib import transcript as transcript_mod
+from botlib import voiceout
 from botlib.memory import MemoryStore
 from botlib.schedule import ScheduleBook, ScheduleError
 from botlib.stickers import StickerBook
@@ -28,6 +29,7 @@ MAX_READ_LIST = 50
 MAX_MEMORY_ENTRIES = 20
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".flv"}
 FILE_EXTENSIONS = {
     ".pdf", ".txt", ".md", ".csv", ".json", ".zip",
     ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
@@ -124,10 +126,18 @@ def _read_media(cfg, ref, *, image):
     if not os.path.isfile(path):
         raise ControlError("找不到媒体文件")
     ext = os.path.splitext(path)[1].lower()
-    allowed = IMAGE_EXTENSIONS if image else FILE_EXTENSIONS
+    if image is True:
+        allowed = IMAGE_EXTENSIONS
+        limit_key = "control_max_image_mb"
+    elif image == "video":
+        allowed = VIDEO_EXTENSIONS
+        limit_key = "control_max_file_mb"
+    else:
+        allowed = FILE_EXTENSIONS
+        limit_key = "control_max_file_mb"
     if ext not in allowed:
         raise ControlError(f"不允许发送 {ext or '无扩展名'} 文件")
-    limit_mb = int(cfg.get("control_max_image_mb" if image else "control_max_file_mb") or 0)
+    limit_mb = int(cfg.get(limit_key) or 0)
     if limit_mb <= 0:
         raise ControlError("控制端媒体发送已关闭")
     size = os.path.getsize(path)
@@ -306,25 +316,224 @@ def _send_text(cfg, transport, target, texts, at):
     }
 
 
+def _send_parts(cfg, transport, target, parts):
+    """按顺序发多条气泡。每条只允许一种类型，和微信的限制保持一致。
+
+    为什么要一个"组合"接口：模型经常想发"一句话 + 一张图"。如果让调用方
+    拆成两次 HTTP，中间一次失败就会留下半截对话；这里一次调用里串起来，
+    失败时明确告诉对方"发到第几条、后面没发"，不会假装全成功。
+    """
+    if not isinstance(parts, list) or not parts:
+        raise ControlError("parts 必须是非空数组")
+    limit = int(cfg.get("control_max_parts") or 6)
+    if len(parts) > limit:
+        raise ControlError(f"一次最多 %d 个 part" % limit)
+    handled = []
+    for index, part in enumerate(parts):
+        if not isinstance(part, dict):
+            raise ControlError(f"第 {index + 1} 个 part 不是对象")
+        inner = dict(part)
+        inner["target"] = target
+        kind = _part_kind(inner)
+        try:
+            # 复用单类型发送：校验、读取、编码、发送全在一处，不会两套逻辑漂移。
+            result = _send_one(cfg, transport, target, inner)
+        except ControlError as error:
+            return {
+                "ok": False,
+                "state": "partial" if handled else "failed",
+                "detail": f"第 {index + 1} 个 part 失败：{error}",
+                "items": handled,
+                "sent": len(handled),
+                "total": len(parts),
+            }
+        item = dict(result)
+        item["kind"] = kind
+        handled.append(item)
+        if not item.get("ok"):
+            return {
+                "ok": False,
+                "state": "partial" if len(handled) > 1 else item.get("state") or "failed",
+                "detail": f"第 {index + 1} 个 part 未发出：{item.get('detail') or ''}",
+                "items": handled,
+                "sent": sum(1 for row in handled if row.get("ok")),
+                "total": len(parts),
+            }
+    return {
+        "ok": True,
+        "state": "sent",
+        "detail": "",
+        "items": handled,
+        "sent": len(handled),
+        "total": len(parts),
+    }
+
+
+def _part_kind(part):
+    for key in ("text", "bubbles", "image", "sticker", "video", "file", "voice", "native_sticker"):
+        if part.get(key):
+            return key
+    return "unknown"
+
+
+def _send_one(cfg, transport, target, payload):
+    """发送一个单类型 part。抽出来是为了让 parts 复用同一套校验。"""
+    at = _at_list(payload, target)
+    has_text = bool(payload.get("text") or payload.get("bubbles"))
+    has_image = bool(payload.get("image") or payload.get("sticker"))
+    has_video = bool(payload.get("video"))
+    has_file = bool(payload.get("file"))
+    has_native = bool(payload.get("native_sticker"))
+    has_voice = bool(payload.get("voice"))
+    if sum((has_text, has_image, has_video, has_file, has_native, has_voice)) != 1:
+        raise ControlError("每个 part 只能是一种类型")
+
+    if has_text:
+        return _send_text(cfg, transport, target, _bubbles(payload, cfg), at)
+    if has_voice:
+        return send_voice(cfg, transport, target, payload.get("voice"), at)
+    if has_native:
+        if at:
+            raise ControlError("原生收藏表情不能带 @")
+        sticker = _read_native_sticker(cfg, payload.get("native_sticker"))
+        outcome = transport.send_face(target, sticker["md5"], confirm_seconds=0)
+        result = outcome.as_dict()
+        result.update({
+            "md5": sticker["md5"],
+            "key": sticker["key"],
+            "name": sticker["name"] or sticker["key"],
+        })
+        return result
+    if has_image:
+        if payload.get("image") and payload.get("sticker"):
+            raise ControlError("image 和 sticker 只能选一个")
+        media = (
+            _read_media(cfg, payload.get("image"), image=True)
+            if payload.get("image")
+            else _read_sticker(cfg, payload.get("sticker"))
+        )
+        outcome = transport.send_media(
+            target,
+            image_base64=media["base64"],
+            at_list=at,
+            confirm_seconds=cfg["echo_confirm_seconds"],
+        )
+        result = outcome.as_dict()
+        result.update({"name": media.get("name") or media.get("key") or "",
+                       "bytes": media.get("size") or 0})
+        return result
+    if has_video:
+        media = _read_media(cfg, payload.get("video"), image="video")
+        outcome = transport.send_media(
+            target,
+            video_base64=media["base64"],
+            at_list=at,
+            confirm_seconds=cfg["echo_confirm_seconds"],
+        )
+        result = outcome.as_dict()
+        result.update({"name": media["name"], "bytes": media["size"]})
+        return result
+    media = _read_media(cfg, payload.get("file"), image=False)
+    outcome = transport.send_media(
+        target,
+        file_base64=media["base64"],
+        file_name=media["name"],
+        at_list=at,
+        confirm_seconds=cfg["echo_confirm_seconds"],
+    )
+    result = outcome.as_dict()
+    result.update({"name": media["name"], "bytes": media["size"]})
+    return result
+
+
+def send_voice(cfg, transport, target, text, at):
+    """把一段文字合成语音条发出去。
+
+    @ 只带在语音前面没有意义（微信语音条不显示 @），所以群里明确拒绝，
+    避免用户以为提醒到了但其实没有。
+    """
+    if at:
+        raise ControlError("语音条不能带 @（微信不显示），请先发一条文字再补语音")
+    if not hasattr(transport, "send_voice"):
+        raise ControlError("当前发送通道不支持语音", 501)
+    spoken = str(text or "").strip()
+    if not spoken:
+        raise ControlError("text 不能为空")
+    if len(spoken) > MAX_TEXT_CHARS:
+        raise ControlError(f"单条语音文本超过 {MAX_TEXT_CHARS} 字上限")
+    try:
+        audio = voiceout.synthesize(spoken, cfg)
+    except voiceout.VoiceError as error:
+        raise ControlError(f"语音合成失败：{error}", 409)
+    outcome = transport.send_voice(
+        target,
+        base64.b64decode(audio["base64"]),
+        audio["seconds"],
+    )
+    result = outcome.as_dict()
+    result.update({
+        "kind": "voice",
+        "seconds": audio["seconds"],
+        "backend": audio["backend"],
+        "truncated": audio["truncated"],
+        "spoken": audio["spoken"][:120],
+    })
+    if not result.get("ok"):
+        hint = _voice_failure_hint(cfg, result)
+        if hint:
+            result["hint"] = hint
+    return result
+
+
+def _voice_failure_hint(cfg, result):
+    """把"失败"翻译成用户能动手改的一句话。"""
+    detail = str(result.get("detail") or "").lower()
+    state = str(result.get("state") or "")
+    if state == "not-ready":
+        return "发送通道还没就绪：先在补丁版微信里手动发一条消息，再重试"
+    if "voice" in detail or "silk" in detail or "audio" in detail:
+        return "微信侧语音上传失败。确认 onebot 是带语音补丁的版本，且微信未升级"
+    return ""
+
+
 def send(cfg, headers, raw, transport):
-    """发送纯文本、多气泡、图片、文件、本地图片表情或原生收藏表情。
+    """发送纯文本、多气泡、图片、视频、文件、语音、表情。
 
     一条微信消息里不会同时有图片和文字，所以这里也拒绝把 image/file 与
     text/bubbles 混在一次请求里。原生收藏表情同样独占一条消息。
+
+    需要"图 + 文字"这种组合时用 parts：一次请求里按顺序发多条气泡，
+    每条自己仍是"单一类型"——这样既符合微信的限制，又不用调用方自己
+    拆成多次 HTTP（多次请求中间可能失败，留下半截对话）。
     """
     _authorize(cfg, headers)
     payload = _json_body(raw)
     target = _target(payload.get("target"))
     at = _at_list(payload, target)
+
+    # 组合发送优先：每个 part 自己校验、自己发，失败就停在那一part。
+    parts = payload.get("parts")
+    if parts is not None:
+        if at:
+            raise ControlError("组合发送不能带 @，请把 @ 放在第一个文字 part 里")
+        return _send_parts(cfg, transport, target, parts)
+
     has_text = bool(payload.get("text") or payload.get("bubbles"))
     has_image = bool(payload.get("image") or payload.get("sticker"))
+    has_video = bool(payload.get("video"))
     has_file = bool(payload.get("file"))
     has_native = bool(payload.get("native_sticker"))
-    if sum((has_text, has_image, has_file, has_native)) != 1:
-        raise ControlError("text/bubbles、image/sticker、file、native_sticker 每次只能选一种")
+    has_voice = bool(payload.get("voice"))
+    if sum((has_text, has_image, has_video, has_file, has_native, has_voice)) != 1:
+        raise ControlError(
+            "text/bubbles、image/sticker、video、file、native_sticker、voice 每次只能选一种"
+        )
 
     if has_text:
         return _send_text(cfg, transport, target, _bubbles(payload, cfg), at)
+
+    if has_voice:
+        return send_voice(cfg, transport, target, payload.get("voice"), at)
 
     if has_native:
         if at:
@@ -369,6 +578,20 @@ def send(cfg, headers, raw, transport):
         result.update({"kind": "sticker" if payload.get("sticker") else "image",
                        "name": media.get("name") or media.get("key") or "",
                        "bytes": media.get("size") or 0})
+        return result
+
+    if has_video:
+        media = _read_media(cfg, payload.get("video"), image="video")
+        if not hasattr(transport, "send_media"):
+            raise ControlError("发送器不支持媒体", 500)
+        outcome = transport.send_media(
+            target,
+            video_base64=media["base64"],
+            at_list=at,
+            confirm_seconds=cfg["echo_confirm_seconds"],
+        )
+        result = outcome.as_dict()
+        result.update({"kind": "video", "name": media["name"], "bytes": media["size"]})
         return result
 
     media = _read_media(cfg, payload.get("file"), image=False)

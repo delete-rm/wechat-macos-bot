@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -23,6 +24,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+# sherpa-onnx 装在项目内 vendor/python（和 bot.py 一样），GUI 里试听/注册
+# 声纹也要用它。不加这一步，界面会报 "No module named 'sherpa_onnx'"。
+_VENDOR_PY = os.path.join(ROOT, "vendor", "python")
+if os.path.isdir(_VENDOR_PY) and _VENDOR_PY not in sys.path:
+    sys.path.insert(0, _VENDOR_PY)
 
 from botlib import config as config_mod  # noqa: E402
 from botlib import console_io  # noqa: E402
@@ -39,6 +45,36 @@ from botlib import profile as profile_mod  # noqa: E402
 from botlib import names as names_mod  # noqa: E402
 from botlib import contacts as contacts_mod  # noqa: E402
 from botlib import media as media_mod  # noqa: E402
+from botlib import brain as brain_mod  # noqa: E402
+from botlib import digest as digest_mod  # noqa: E402
+from botlib import decisions as decisions_mod  # noqa: E402
+from botlib import backup as backup_mod  # noqa: E402
+from botlib import doctor as doctor_mod  # noqa: E402
+from botlib import followup as followup_mod  # noqa: E402
+from botlib import insight as insight_mod  # noqa: E402
+from botlib import facts as facts_mod  # noqa: E402
+from botlib import journal as journal_mod  # noqa: E402
+from botlib import kb as kb_mod  # noqa: E402
+from botlib import guide as guide_mod  # noqa: E402
+from botlib import slang as slang_mod  # noqa: E402
+from botlib import ics as ics_mod  # noqa: E402
+from botlib import pollbook as pollbook_mod  # noqa: E402
+from botlib import roster as roster_mod  # noqa: E402
+from botlib import agenda as agenda_mod  # noqa: E402
+from botlib import bulletin as bulletin_mod  # noqa: E402
+from botlib import notice as notice_mod  # noqa: E402
+from botlib import faq as faq_mod  # noqa: E402
+from botlib import commands as commands_mod  # noqa: E402
+from botlib import morning as morning_mod  # noqa: E402
+from botlib import minutes as minutes_mod  # noqa: E402
+from botlib import polls as polls_mod  # noqa: E402
+from botlib import replay as replay_mod  # noqa: E402
+from botlib import selftest as selftest_mod  # noqa: E402
+from botlib import why as why_mod  # noqa: E402
+from botlib import groupweekly as groupweekly_mod  # noqa: E402
+from botlib import health as health_mod  # noqa: E402
+from botlib import notify as notify_mod  # noqa: E402
+from botlib import radar as radar_mod  # noqa: E402
 from botlib import tasks as tasks_mod  # noqa: E402
 from botlib.memory import MemoryStore  # noqa: E402
 from botlib.schedule import ScheduleBook, ScheduleError  # noqa: E402
@@ -60,6 +96,7 @@ MAX_TRANSCRIPT_BYTES = 400_000
 # 不把整份历史塞进 HTTP 响应。
 MAX_SCHEDULE_ITEMS = 100
 MAX_MEDIA_FILES = 200
+MAX_FOLLOWUP_ITEMS = 200
 
 _write_lock = threading.Lock()
 IS_WINDOWS = sys.platform.startswith("win")
@@ -69,6 +106,540 @@ def state_dir():
     # 和 bot 用同一个函数：双开时界面的台账必须跟着自己的实例目录走，
     # 否则会读到另一个实例的对话和记忆。
     return instance_mod.state_dir(read_config())
+
+
+def brain():
+    """档案库跟随实例目录，双开时各查各的，不会互相串。"""
+    return brain_mod.Brain(state_dir())
+
+
+def followups():
+    return followup_mod.FollowUpBook(os.path.join(state_dir(), "followups.json"))
+
+
+def read_followups(limit=60):
+    """话题跟进面板：待办清单 + 状态统计 + 到期的有哪些。"""
+    book = followups()
+    items = book.list(limit=limit)
+    for item in items:
+        item["day_label"] = followup_mod.day_label(item.get("day") or 0)
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    return {
+        "ok": True,
+        "enabled": bool(cfg.get("followup_enabled")),
+        "stats": book.stats(),
+        "items": items,
+        "due": [
+            {**item, "day_label": followup_mod.day_label(item.get("day") or 0)}
+            for item in book.due(grace_days=cfg.get("followup_grace_days", 2))
+        ][:10],
+    }
+
+
+def watches():
+    return insight_mod.WatchBook(os.path.join(state_dir(), "watches.json"))
+
+
+def facts():
+    return facts_mod.FactBook(os.path.join(state_dir(), "facts.json"))
+
+
+def read_facts(subject=""):
+    book = facts()
+    items = book.list(subject=subject, limit=300)
+    for item in items:
+        item["updated_label"] = (
+            time.strftime("%m-%d %H:%M", time.localtime(float(item["updated_at"])))
+            if item.get("updated_at") else ""
+        )
+    return {"ok": True, "items": items, "stats": book.stats()}
+
+
+def build_morning_preview(use_model=False, now=None):
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    data = morning_mod.collect(
+        brain(), now=now, start_hour=cfg.get("morning_start_hour", 23)
+    )
+    raw = str(cfg.get("morning_chats") or "").strip()
+    if raw:
+        allowed = set()
+        for target, is_group in notify_mod.target_list(raw)[0]:
+            allowed.add(("group:" if is_group else "user:") + target)
+        data["chats"] = [b for b in data["chats"] if b.get("key") in allowed]
+        data["total"] = sum(b["count"] for b in data["chats"])
+        data["important"] = [
+            item for item in data["important"] if item.get("chat_key") in allowed
+        ]
+    summary = ""
+    if use_model and data.get("total"):
+        from botlib import llm
+
+        summary = llm.complete(
+            cfg=dict(cfg, max_tokens=max(500, int(cfg.get("max_tokens") or 400))),
+            messages=[
+                {"role": "system", "content": "你是一个记事准确、说话干脆的助理。只写事实。"},
+                {"role": "user", "content": morning_mod.build_prompt(data)},
+            ],
+            timeout=90,
+        )
+    return {
+        "ok": True,
+        "text": morning_mod.render(data, summary, now=now),
+        "used_model": bool(summary),
+        "chats": len(data.get("chats") or []),
+        "count": data.get("total") or 0,
+        "important": data.get("important") or [],
+    }
+
+
+def read_radar(hours=24):
+    """最近 N 小时的高分消息，给界面「重要消息」面板。"""
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    now = time.time()
+    items = radar_mod.collect(
+        brain(),
+        since=now - max(1, min(168, int(hours or 24))) * 3600,
+        min_score=cfg.get("radar_min_score", 4),
+        limit=60,
+    )
+    return {
+        "ok": True,
+        "hours": hours,
+        "items": items,
+        "enabled": bool(cfg.get("radar_enabled")),
+        "target": cfg.get("radar_target") or cfg.get("admin_target") or "",
+    }
+
+
+def read_inbox(hours=48):
+    from botlib import inbox as inbox_mod
+
+    items = inbox_mod.pending(brain(), max_age_hours=hours)
+    return {"ok": True, "hours": hours, "items": items}
+
+
+def read_graph(chat_key, days=14):
+    from botlib import graph as graph_mod
+
+    if not chat_key:
+        return {"ok": False, "error": "先选一个会话"}
+    data = graph_mod.build(brain(), chat_key=chat_key, days=days)
+    data["ok"] = True
+    data["chat_key"] = chat_key
+    return data
+
+
+def export_chat(chat_key, *, days=7, limit=500, redact=True, fmt="md"):
+    from botlib import export as export_mod
+
+    since = time.time() - max(1, min(365, int(days or 7))) * 86400
+    items = brain().events_since(
+        since, chat_key=chat_key, limit=max(1, min(2000, int(limit or 500))),
+        max_chars=2000,
+    )
+    title = "聊天记录"
+    if items:
+        title = str(items[0].get("chat_name") or chat_key or "聊天记录")
+        if redact:
+            title = "聊天记录"
+    if fmt == "json":
+        return {
+            "ok": True,
+            "format": "json",
+            "count": len(items),
+            "data": export_mod.to_json(items, redact=redact),
+        }
+    return {
+        "ok": True,
+        "format": "md",
+        "count": len(items),
+        "text": export_mod.to_markdown(items, title=title, redact=redact),
+    }
+
+
+def read_threads(chat_key, hours=6):
+    from botlib import threads as threads_mod
+
+    if not chat_key:
+        return {"ok": False, "error": "先选一个会话"}
+    topics = threads_mod.build(brain(), chat_key=chat_key, hours=hours)
+    return {"ok": True, "items": topics, "hours": hours, "chat_key": chat_key}
+
+
+def read_links(days=30, chat_key=""):
+    from botlib import links as links_mod
+
+    items = links_mod.collect(brain(), days=days, chat_key=chat_key)
+    return {"ok": True, "items": items, "days": days}
+
+
+def read_decisions(days=90, chat_key="", keyword=""):
+    if keyword:
+        items = decisions_mod.relevant(
+            brain(), keyword, chat_key=chat_key, days=days, limit=30
+        )
+    else:
+        items = decisions_mod.collect(
+            brain(), chat_key=chat_key, days=days, limit=40
+        )
+    return {
+        "ok": True,
+        "items": items,
+        "days": days,
+        "confirmed": sum(1 for item in items if item.get("confirmed")),
+        "conflicts": decisions_mod.conflicts(
+            brain(), chat_key=chat_key, days=days, limit=10
+        ),
+    }
+
+
+def faq_state():
+    return faq_mod.FAQState(os.path.join(state_dir(), "faq_state.json"))
+
+
+def read_faq(days=180, chat_key=""):
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    items = faq_mod.collect(
+        brain(),
+        chat_key=chat_key,
+        days=days,
+        min_asks=cfg.get("faq_min_asks", 3),
+    )
+    state = faq_state().view()
+    for item in items:
+        item["blocked"] = item["key"] in state["blocked"]
+        item["pinned"] = state["pinned"].get(item["key"], "")
+    return {
+        "ok": True,
+        "items": items,
+        "enabled": bool(cfg.get("faq_enabled")),
+        "min_asks": cfg.get("faq_min_asks", 3),
+        "ready": sum(1 for item in items if item["ready"] and not item["blocked"]),
+    }
+
+
+def read_polls(chat_key="", days=7):
+    items = polls_mod.collect(brain(), chat_key=chat_key, days=days, limit=10)
+    return {"ok": True, "items": items, "days": days}
+
+
+def build_minutes(chat_key, hours=3, use_model=False):
+    if not chat_key:
+        return {"ok": False, "error": "先选一个会话"}
+    data = minutes_mod.build(brain(), chat_key=chat_key, hours=hours)
+    summary = ""
+    if use_model and data["stats"]["messages"]:
+        cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+        try:
+            from botlib import llm as llm_mod
+
+            summary = llm_mod.complete(
+                cfg=dict(cfg, max_tokens=max(300, int(cfg.get("max_tokens") or 400))),
+                messages=[
+                    {"role": "system", "content": "你只根据给定材料写纪要，不补充任何未出现的事实。"},
+                    {"role": "user", "content": minutes_mod.build_prompt(data)},
+                ],
+                timeout=60,
+            )
+        except Exception as error:
+            return {
+                "ok": False,
+                "error": f"模型不可用：{str(error)[:120]}",
+                "data": data,
+            }
+    return {
+        "ok": True,
+        "hours": hours,
+        "stats": data["stats"],
+        "summary": summary,
+        "decisions": data["decisions"],
+        "promises": data["promises"],
+        "questions": data["questions"],
+        "text": minutes_mod.render(data, summary),
+    }
+
+
+def read_replay(chat_key="", hours=0):
+    data = replay_mod.build(brain(), chat_key=chat_key, hours=hours)
+    data["ok"] = True
+    data["text"] = replay_mod.render(data)
+    return data
+
+
+def read_group_weekly(chat_key):
+    if not chat_key:
+        return {"ok": False, "error": "先选一个群"}
+    data = groupweekly_mod.build(brain(), chat_key=chat_key)
+    data["ok"] = True
+    data["text"] = groupweekly_mod.render(data)
+    return data
+
+
+def read_guide(chat_key):
+    if not chat_key:
+        return {"ok": False, "error": "先选一个群"}
+    result = guide_mod.build(brain(), knowledge(), chat_key=chat_key)
+    return {"ok": True, **result}
+
+
+def read_agenda(chat_key, days=7):
+    if not chat_key:
+        return {"ok": False, "error": "先选一个群"}
+    result = agenda_mod.build(
+        brain(), chat_key, days=max(1, min(60, int(days or 7)))
+    )
+    return {"ok": True, **result}
+
+
+def read_bulletin(chat_key, days=7):
+    if not chat_key:
+        return {"ok": False, "error": "先选一个群"}
+    result = bulletin_mod.build(
+        decisions=decisions_mod,
+        kb=knowledge(),
+        notices=notice_mod.NoticeBook(os.path.join(state_dir(), "notices.json")),
+        chat_key=chat_key,
+        days=max(1, min(60, int(days or 7))),
+    )
+    return {"ok": True, **result}
+
+
+def send_generated(chat_key, text, kind="weekly"):
+    """把界面生成的周报 / 新人指南发到对应群。"""
+    if not chat_key.startswith("group:"):
+        return {"ok": False, "error": "只能发到群聊"}
+    target = chat_key.split(":", 1)[1]
+    body = str(text or "").strip()
+    if not target or not body:
+        return {"ok": False, "error": "内容为空"}
+    outcome = test_send(target, body[:2000], True, False)
+    if outcome.get("ok"):
+        # 记进本地台账，和 bot 自己发的消息一样能在会话里看到。
+        # source 用 live：这确实是发到微信里的真实消息，不是测试数据。
+        try:
+            transcript_mod.append(state_dir(), chat_key, {
+                "role": "bot",
+                "key": chat_key,
+                "chat_type": "group",
+                "chat_name": chat_key,
+                "sender": "bot",
+                "text": body[:2000],
+                "state": outcome.get("state") or "",
+                "ok": True,
+                "detail": kind,
+            })
+        except Exception:
+            pass
+    return {"ok": bool(outcome.get("ok")), "detail": outcome.get("detail") or outcome.get("state")}
+
+
+def read_health():
+    raw = read_config()
+    cfg = config_mod.normalize(raw, base_dir=ROOT)
+    return health_mod.check(
+        brain(), state_dir=state_dir(), ttl_days=cfg.get("brain_ttl_days", 180)
+    )
+
+
+def knowledge():
+    return kb_mod.KnowledgeBase(os.path.join(state_dir(), "kb.json"))
+
+
+def slangs():
+    return slang_mod.SlangBook(os.path.join(state_dir(), "slang.json"))
+
+
+def read_slang(chat_key=""):
+    items = slangs().list(chat_key)
+    for item in items:
+        item["updated_label"] = (
+            time.strftime("%m-%d %H:%M", time.localtime(item["updated_at"]))
+            if item.get("updated_at") else ""
+        )
+    return {
+        "ok": True,
+        "items": items,
+        "enabled": bool(
+            config_mod.normalize(read_config(), base_dir=ROOT).get("slang_enabled", True)
+        ),
+    }
+
+
+def read_live_poll(chat_key=""):
+    """bot 自己发起的投票：当前票数。只读。"""
+    try:
+        book = pollbook_mod.PollBook(os.path.join(state_dir(), "pollbook.json"))
+        poll = book.latest(chat_key) if chat_key else None
+    except Exception as error:
+        return {"ok": False, "error": str(error)[:200]}
+    return {"ok": True, "poll": poll}
+
+
+def read_live_roster(chat_key=""):
+    """bot 自己发起的接龙：当前名单。只读。"""
+    try:
+        book = roster_mod.RosterBook(os.path.join(state_dir(), "roster.json"))
+        roster = book.active(chat_key) if chat_key else None
+    except Exception as error:
+        return {"ok": False, "error": str(error)[:200]}
+    return {"ok": True, "roster": roster}
+
+
+def read_kb(chat_key=""):
+    items = knowledge().list(chat_key)
+    for item in items:
+        item["updated_label"] = (
+            time.strftime("%m-%d %H:%M", time.localtime(item["updated_at"]))
+            if item.get("updated_at") else ""
+        )
+    return {
+        "ok": True,
+        "items": items,
+        "enabled": bool(
+            config_mod.normalize(read_config(), base_dir=ROOT).get("kb_enabled", True)
+        ),
+    }
+
+
+def read_mute():
+    book = commands_mod.MuteBook(os.path.join(state_dir(), "mute.json"))
+    muted, remain = book.muted()
+    return {"ok": True, "muted": muted, "remain": remain}
+
+
+def read_watches():
+    items = watches().list()
+    for item in items:
+        item["hit_label"] = (
+            time.strftime("%m-%d %H:%M", time.localtime(float(item["last_hit"])))
+            if item.get("last_hit") else ""
+        )
+    return {
+        "ok": True,
+        "enabled": bool(config_mod.normalize(read_config(), base_dir=ROOT).get("watch_enabled")),
+        "items": items,
+        "stats": {
+            "total": len(items),
+            "hits": sum(int(item.get("hits") or 0) for item in items),
+        },
+    }
+
+
+def read_insights(days=7):
+    """热词 + 活跃脉冲 + 会话排行。纯本地聚合，不调模型。"""
+    days = max(1, min(30, int(days or 7)))
+    store = brain()
+    return {
+        "ok": True,
+        "days": days,
+        "hotspots": insight_mod.hotspots(store, days=min(days, 7)),
+        "pulse": insight_mod.pulse(store, days=days),
+        "chats": insight_mod.timerange_stats(store, days=days),
+    }
+
+
+def read_person(name, use_model=False):
+    """人物速查卡。默认只返回材料；点「用模型概括」才花 token。"""
+    store = brain()
+    card = store.profile_card(name)
+    if not card:
+        return {"ok": False, "error": "档案里没有这个人的原话"}
+    card["ok"] = True
+    if use_model and card.get("recent"):
+        cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+        from botlib import llm
+
+        try:
+            card["summary"] = llm.complete(
+                cfg=dict(cfg, max_tokens=min(500, int(cfg.get("max_tokens") or 400))),
+                messages=[
+                    {"role": "system", "content": "你是一个只依据材料说话的助理。"},
+                    {"role": "user", "content": insight_mod.card_prompt(card)},
+                ],
+                timeout=60,
+            )
+        except Exception as error:
+            card["summary_error"] = str(error)[:160]
+    return card
+
+
+def read_timeline(event_id):
+    store = brain()
+    rows = store.timeline(event_id)
+    if not rows:
+        return {"ok": False, "error": "这条档案不存在，或已经被清理"}
+    return {"ok": True, "items": rows, "event": store.event(event_id)}
+
+
+def build_digest_preview(use_model=False):
+    """生成今天的摘要预览。默认不调模型，界面点「用模型」才花 token。"""
+    buckets = digest_mod.collect(brain(), chats=_digest_chat_filter())
+    summary = ""
+    if use_model and buckets:
+        cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+        from botlib import llm
+
+        summary = llm.complete(
+            cfg=dict(cfg, max_tokens=max(400, int(cfg.get("max_tokens") or 400))),
+            messages=[
+                {"role": "system", "content": "你是一个做事干练的助理，只写事实，不写客套话。"},
+                {"role": "user", "content": digest_mod.build_prompt(buckets)},
+            ],
+            timeout=90,
+        )
+    return {
+        "ok": True,
+        "text": digest_mod.render(buckets, summary),
+        "used_model": bool(summary),
+        "count": sum(bucket["count"] for bucket in buckets),
+        "chats": len(buckets),
+    }
+
+
+def ask_followup_now(item_id):
+    """从界面手动触发一次跟进：立刻生成并发送，不等轮询。"""
+    book = followups()
+    item = next((row for row in book.list(limit=MAX_FOLLOWUP_ITEMS) if row.get("id") == item_id), None)
+    if not item:
+        return {"ok": False, "error": "这条待办不存在"}
+    key = str(item.get("chat_key") or "")
+    target = key.split(":", 1)[1] if ":" in key else key
+    if not target:
+        return {"ok": False, "error": "待办没有可发送的会话"}
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    from botlib import llm
+
+    try:
+        raw = llm.complete(
+            cfg=cfg,
+            messages=[
+                {"role": "system", "content": cfg.get("persona") or ""},
+                {"role": "system", "content": followup_mod.build_prompt(item)},
+            ],
+            timeout=60,
+        )
+    except Exception as error:
+        return {"ok": False, "error": f"生成失败：{str(error)[:120]}"}
+    text = llm.flatten_reply(raw, limit=80)
+    if not text:
+        return {"ok": False, "error": "模型没给出可用内容"}
+    outcome = OneBotTransport(cfg["onebot"], cfg["token"], timeout_seconds=15).send(
+        target, text, confirm_seconds=0
+    )
+    if not outcome.ok:
+        return {"ok": False, "error": outcome.detail or outcome.state, "state": outcome.state}
+    book.mark(item_id, "asked")
+    return {"ok": True, "text": text, "state": outcome.state, "followups": read_followups()}
+
+
+def _digest_chat_filter():
+    raw = str(read_config().get("digest_chats") or "").strip()
+    if not raw:
+        return None
+    keys = set()
+    for target, is_group in notify_mod.target_list(raw)[0]:
+        keys.add(("group:" if is_group else "user:") + target)
+    return keys or None
 
 
 def stdout_path():
@@ -170,6 +741,11 @@ def apply_config(patch):
         raise ValueError("未知配置项：" + ", ".join(sorted(unknown)))
 
     with _write_lock:
+        # 写之前留一份旧配置。改坏 JSON 或填错值时，界面还能一键回滚。
+        try:
+            backup_mod.snapshot(CONFIG_PATH, state_dir(), reason="save")
+        except Exception:
+            pass
         raw = read_config()
         for key, value in patch.items():
             if key in schema.SECRET_KEYS:
@@ -185,6 +761,63 @@ def apply_config(patch):
             merged[field["key"]] = normalized[field["key"]]
         write_config(merged)
     return config_view()
+
+
+def read_doctor():
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    result = doctor_mod.check(cfg)
+    extra = doctor_mod.check_state_dir(state_dir())
+    if extra:
+        result["items"].extend(extra)
+        result["warnings"] += len(extra)
+        result["score"] = max(0, result["score"] - 5 * len(extra))
+    result["ok"] = True
+    return result
+
+
+def run_selftest():
+    try:
+        result = selftest_mod.run()
+        # 自检结果自己带 ok（全部通过才为 True），不能被这里覆盖成成功。
+        return result
+    except Exception as error:
+        return {"ok": False, "error": f"{type(error).__name__}: {str(error)[:200]}"}
+
+
+def read_why(lines=4000):
+    data = read_log(lines)
+    rows = why_mod.parse(data.get("text") or "", limit=300)
+    return {
+        "ok": True,
+        "total": len(rows),
+        "items": rows[-60:],
+        "summary": why_mod.summarize(rows),
+        "text": why_mod.render(why_mod.summarize(rows), len(rows)),
+    }
+
+
+def read_backups():
+    return {"ok": True, "items": backup_mod.list_backups(state_dir())}
+
+
+def read_journal(limit=60):
+    items = journal_mod.list_days(state_dir(), limit=limit)
+    for item in items:
+        # 标签就是归档日期本身；用 mtime 会显示成「写入时间」，和文件名对不上。
+        item["label"] = item.get("day") or ""
+    return {"ok": True, "items": items}
+
+
+def read_journal_day(day):
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(day or "")):
+        return {"ok": False, "error": "日期格式应为 YYYY-MM-DD"}
+    text = journal_mod.read(state_dir(), day)
+    return {"ok": bool(text), "day": day, "text": text}
+
+
+def restore_backup(name):
+    ok, detail = backup_mod.restore(CONFIG_PATH, state_dir(), str(name or ""))
+    return {"ok": ok, "detail": detail, "config": config_view() if ok else None}
 
 
 # ---------------------------------------------------------------- 进程控制
@@ -661,6 +1294,20 @@ def read_memory():
         "count": len(entries),
         "text": store.read(),
     }
+
+
+def brain_summary():
+    """界面上的「记忆大脑」：规模统计 + 最近撤回的原话。
+
+    撤回内容是这块最独有的价值：微信客户端里已经看不到了，这里还能翻出来。
+    """
+    store = brain()
+    try:
+        stats = store.stats()
+        recent = store.search("", kind="recalled", limit=8, max_chars=160)
+    except Exception as error:
+        return {"ok": False, "error": str(error), "stats": {}, "recalled": []}
+    return {"ok": True, "stats": stats, "recalled": recent}
 
 
 # ---------------------------------------------------------------- 了解这个人
@@ -1144,6 +1791,7 @@ def _chat_index():
     """
     book = name_book()
     items = []
+    seen = set()
     for item in transcript_mod.index(state_dir()):
         # 私聊的 key 是 user:<wxid>：台账里记的名字可能是几天前写的 wxid，
         # 现在学到了名字就换成名字，界面和提示词面板才一致。
@@ -1159,6 +1807,28 @@ def _chat_index():
                 "last_ts": item.get("last_ts") or 0,
             }
         )
+        seen.add(key)
+    # 台账只记「触发过回复」的窗口；群里没 @ bot 的消息、撤回原文和导入的
+    # 历史都只在档案里。不把档案里的会话补进来，界面会显示「还没有对话」，
+    # 关系图/话题/导出也跟着选不到会话。
+    try:
+        for row in brain().chat_index(limit=200):
+            key = str(row.get("key") or "")
+            if not key or key in seen:
+                continue
+            name = str(row.get("name") or key)
+            if key.startswith("user:"):
+                name = book.resolve(key[5:], name)
+            items.append({
+                "key": key,
+                "name": name,
+                "chat_type": "group" if key.startswith("group:") else "private",
+                "last_ts": row.get("last_ts") or 0,
+            })
+            seen.add(key)
+    except Exception:
+        pass
+    items.sort(key=lambda item: item.get("last_ts") or 0, reverse=True)
     return items
 
 
@@ -1247,7 +1917,8 @@ def delete_prompt(payload):
 # ---------------------------------------------------------------- 试发
 
 
-def test_send(target, text, is_group, at_self):
+def test_send(target, text, is_group, at_self, media=None, parts=None):
+    """把一条消息真正发到微信。档案回放和「连通测试」共用这一条路径。"""
     raw = read_config()
     cfg = config_mod.normalize(raw, base_dir=ROOT)
     from botlib.transport import OneBotTransport
@@ -1257,6 +1928,24 @@ def test_send(target, text, is_group, at_self):
         cfg["onebot"], cfg["token"], timeout_seconds=min(12, cfg["send_timeout_seconds"])
     )
     at_list = [cfg["bot_wxid"]] if (is_group and at_self and cfg["bot_wxid"]) else []
+    # 媒体和组合发送走控制层：它已经有"只读 control_media_dir、校验扩展名大小"
+    # 那套边界，GUI 不该另写一份。
+    if media or parts:
+        from botlib import control as control_mod
+
+        headers = {"Authorization": "Bearer " + str(cfg.get("control_token") or "")}
+        payload = {"target": target}
+        if parts:
+            payload["parts"] = parts
+        else:
+            payload.update(media or {})
+            if text:
+                payload["text"] = text
+        raw_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            return control_mod.send(cfg, headers, raw_body, transport)
+        except control_mod.ControlError as error:
+            return {"ok": False, "state": "failed", "detail": str(error)}
     outcome = transport.send(
         target,
         text,
@@ -1264,6 +1953,48 @@ def test_send(target, text, is_group, at_self):
         confirm_seconds=min(8.0, cfg["echo_confirm_seconds"]),
     )
     return outcome.as_dict()
+
+
+def resend_archived(payload):
+    """把档案里的一条消息重新发回原会话。媒体走 base64，避免暴露任意路径。"""
+    try:
+        event_id = int(payload.get("id") or 0)
+    except (TypeError, ValueError):
+        event_id = 0
+    if not event_id:
+        return {"ok": False, "error": "缺少档案 id"}
+    store = brain()
+    item = store.event(event_id)
+    if not item:
+        return {"ok": False, "error": "这条档案不存在"}
+    chat_key = item.get("chat_key") or ""
+    chat_type = item.get("chat_type") or ""
+    text = item.get("text") or ""
+    media_kind = item.get("media_kind") or ""
+    key = str(chat_key or "")
+    is_group = key.startswith("group:") or chat_type == "group"
+    target = key.split(":", 1)[1] if ":" in key else key
+    if not target:
+        return {"ok": False, "error": "档案里没有可发送的会话"}
+    if media_kind in ("image", "sticker"):
+        path = store.blob_path(event_id)
+        if not path:
+            return {"ok": False, "error": "这条消息没有可回发的原图"}
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError as error:
+            return {"ok": False, "error": f"读原图失败：{error}"}
+        cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+        transport = OneBotTransport(cfg["onebot"], cfg["token"], timeout_seconds=12)
+        outcome = transport.send_media(
+            target, image_base64=base64.b64encode(data).decode("ascii")
+        )
+        return outcome.as_dict()
+    body = str(text or "").strip()
+    if not body:
+        return {"ok": False, "error": "这条档案没有正文"}
+    return test_send(target, body[:2000], is_group, False)
 
 
 def probe_model():
@@ -1283,6 +2014,294 @@ def probe_model():
     return {"ok": True, "ms": int((time.time() - started) * 1000), "reply": reply[:120]}
 
 
+def read_voices(payload=None):
+    """列出 TTS 音色。payload 可以覆盖未保存的表单值，方便边改边试。"""
+    cfg = _config_with_overrides(payload)
+    from botlib import voiceout
+
+    try:
+        voices = voiceout.list_voices(cfg)
+    except voiceout.VoiceError as error:
+        return {"ok": False, "error": str(error), "available": _tts_state(cfg)}
+    return {"ok": True, "voices": voices, "available": _tts_state(cfg)}
+
+
+def test_voice(payload=None):
+    """合成一段示例语音，返回时长与后端，不发送到微信。"""
+    payload = payload or {}
+    cfg = _config_with_overrides(payload)
+    from botlib import voiceout
+
+    text = str(payload.get("text") or "这是一条语音测试，听得到我吗？").strip()
+    try:
+        audio = voiceout.synthesize(text, cfg)
+    except voiceout.VoiceError as error:
+        return {"ok": False, "error": str(error), "available": _tts_state(cfg)}
+    # 直接把 wav 给浏览器：<audio> 能原生播 pcm 包装后的 wav。
+    import base64 as _b64
+
+    wav = voiceout.wav_header(_b64.b64decode(audio["base64"]))
+    return {
+        "ok": True,
+        "seconds": audio["seconds"],
+        "backend": audio["backend"],
+        "truncated": audio["truncated"],
+        "spoken": audio["spoken"],
+        "wav_base64": _b64.b64encode(wav).decode("ascii"),
+    }
+
+
+def clone_from_request(handler, payload):
+    """处理一次克隆请求：上传文件优先，否则用服务端已有的微信语音。
+
+    GUI 只允许本机访问，但上传内容仍然当成不可信输入：大小、扩展名、能否
+    解码都在 voiceclone 里过一遍，绝不用客户端给的文件名拼路径。
+    """
+    from botlib import voiceclone
+
+    cfg = _config_with_overrides(payload)
+    name = str(payload.get("name") or "").strip()
+    language = str(payload.get("language") or "zh").strip() or "zh"
+    source = str(payload.get("source") or "upload").strip().lower()
+
+    tempfile_path = ""
+    try:
+        if source == "wechat":
+            # 只接受列表里真实存在的文件，不接受客户端提交任意路径。
+            wanted = str(payload.get("file") or "").strip()
+            matches = [
+                item for item in voiceclone.wechat_voice_samples(limit=500, root=ROOT)
+                if item["name"] == wanted
+            ]
+            if not matches:
+                return {"ok": False, "error": "找不到这条微信语音，可能已被清理"}
+            path = matches[0]["path"]
+        else:
+            upload = payload.get("file")
+            if not isinstance(upload, dict) or not upload.get("data"):
+                return {"ok": False, "error": "没有收到音频文件"}
+            suffix = os.path.splitext(str(upload.get("filename") or ""))[1].lower()
+            if suffix not in voiceclone.ALLOWED_SUFFIXES:
+                return {
+                    "ok": False,
+                    "error": "不支持的格式 %s，用 wav/mp3/m4a/ogg/amr 等" % (suffix or "（无扩展名）"),
+                }
+            data = upload["data"]
+            if len(data) > voiceclone.MAX_UPLOAD_BYTES:
+                return {"ok": False, "error": "文件超过 40MB，先剪一段 10–30 秒的"}
+            handle, tempfile_path = tempfile.mkstemp(prefix="wxbot-upload-", suffix=suffix)
+            with os.fdopen(handle, "wb") as out:
+                out.write(data)
+            path = tempfile_path
+
+        result = voiceclone.clone_voice(cfg, path, name, language=language)
+        result["ok"] = True
+        return result
+    except voiceclone.CloneError as error:
+        return {"ok": False, "error": str(error)}
+    finally:
+        if tempfile_path:
+            try:
+                os.unlink(tempfile_path)
+            except OSError:
+                pass
+
+
+def _config_with_overrides(payload):
+    """把界面里还没保存的 TTS 字段合并进来，避免"改完要先存才能试"。"""
+    raw = dict(read_config())
+    if isinstance(payload, dict):
+        # 按 payload 遍历，不是按已存配置遍历：新装的 bot_config.json 往往只写了
+        # 几个键，按 raw 遍历会让界面上填的 TTS 参数一个都传不进来。
+        for key, value in payload.items():
+            if key.startswith("tts_") and value not in (None, ""):
+                raw[key] = value
+        for key in ("voice_reply", "voice_reply_mode"):
+            if payload.get(key) is not None:
+                raw[key] = payload[key]
+    return config_mod.normalize(raw, base_dir=ROOT)
+
+
+def _tts_state(cfg):
+    from botlib import voiceout
+
+    ok, detail = voiceout.tts_available(cfg)
+    return {"ok": ok, "detail": detail}
+
+
+def voice_profiles_path():
+    return os.path.join(state_dir(), "voice_profiles.json")
+
+
+def read_voice_profiles():
+    """会话 ↔ 音色绑定，附带会话列表方便界面直接选。"""
+    from botlib import voiceprofiles as voiceprofiles_mod
+
+    book = voiceprofiles_mod.VoiceBook(voice_profiles_path())
+    entries = []
+    chats = {item["key"]: item for item in _chat_index()}
+    for key, value in sorted(book.items().items()):
+        chat = chats.get(key) or {}
+        entries.append({
+            "key": key,
+            "name": chat.get("name") or key,
+            "voice_id": value.get("voice_id"),
+            "voice_name": value.get("name") or "",
+        })
+    return {
+        "ok": True,
+        "path": voice_profiles_path(),
+        "entries": entries,
+        "chats": list(chats.values()),
+    }
+
+
+def save_voice_profile(payload):
+    from botlib import voiceprofiles as voiceprofiles_mod
+
+    book = voiceprofiles_mod.VoiceBook(voice_profiles_path())
+    action = str(payload.get("action") or "save")
+    key = str(payload.get("key") or "").strip()
+    if action == "read":
+        return read_voice_profiles()
+    if action == "remove":
+        book.remove(key)
+        return read_voice_profiles()
+    try:
+        book.save(key, payload.get("voice_id"), payload.get("voice_name") or "")
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    return read_voice_profiles()
+
+
+def list_wechat_voices(payload=None):
+    """列微信里收到的语音，作为克隆样本候选。"""
+    from botlib import voiceclone
+
+    limit = 50
+    if isinstance(payload, dict):
+        try:
+            limit = max(1, min(200, int(payload.get("limit") or 50)))
+        except (TypeError, ValueError):
+            pass
+    items = voiceclone.wechat_voice_samples(limit=limit, root=ROOT)
+    out = []
+    for item in items:
+        row = dict(item)
+        try:
+            row["info"] = voiceclone.inspect_audio(item["path"])
+            row["usable"] = not voiceclone._judge(row["info"])
+        except Exception as error:
+            row["info"] = None
+            row["usable"] = False
+            row["error"] = str(error)
+        # 路径是本地绝对路径，界面只需要名字和指标；不能把整条路径写进页面。
+        row.pop("path", None)
+        out.append(row)
+    return {"ok": True, "items": out, "dir": os.path.join(ROOT, "onebot_release", "onebot", "audio")}
+
+
+def preview_wechat_voice(payload):
+    """把一条微信语音转成 WAV 给浏览器试听（不发送、不克隆）。"""
+    from botlib import voiceclone
+
+    wanted = str((payload or {}).get("file") or "").strip()
+    if not wanted:
+        return {"ok": False, "error": "缺少文件名"}
+    matches = [
+        item for item in voiceclone.wechat_voice_samples(limit=500, root=ROOT)
+        if item["name"] == wanted
+    ]
+    if not matches:
+        return {"ok": False, "error": "找不到这条语音，可能已被清理"}
+    try:
+        data = voiceclone.preview_wav(matches[0]["path"])
+    except voiceclone.CloneError as error:
+        return {"ok": False, "error": str(error)}
+    import base64 as _b64
+
+    return {"ok": True, "wav_base64": _b64.b64encode(data).decode("ascii")}
+
+
+def voice_weekly(payload=None):
+    """语音周报：最近 N 天的语音使用量。"""
+    from botlib import weekly
+
+    days = 7
+    if isinstance(payload, dict):
+        try:
+            days = max(1, min(30, int(payload.get("days") or 7)))
+        except (TypeError, ValueError):
+            pass
+    report = weekly.collect(state_dir(), days=days)
+    names = {item["key"]: item.get("name") or item["key"] for item in _chat_index()}
+    report["text"] = weekly.render_text(report, names)
+    return {"ok": True, "report": report}
+
+
+def voiceprints_path():
+    return os.path.join(state_dir(), "voiceprints.json")
+
+
+def read_voiceprints():
+    from botlib import voiceprint
+
+    book = voiceprint.VoiceBook(voiceprints_path())
+    return {
+        "ok": True,
+        "available": voiceprint.available(ROOT),
+        "model_url": voiceprint.MODEL_URL,
+        "items": [
+            {
+                "name": name,
+                "wxid": (value.get("wxid") or ""),
+                "updated": value.get("updated") or 0,
+            }
+            for name, value in sorted(book.items().items())
+        ],
+    }
+
+
+def voiceprint_action(payload):
+    """声纹注册/删除/下载模型。注册只接受微信语音列表里的文件。"""
+    from botlib import voiceprint
+    from botlib import voiceclone
+
+    action = str((payload or {}).get("action") or "read")
+    if action == "read":
+        return read_voiceprints()
+    if action == "download":
+        try:
+            voiceprint.download_model(ROOT, log=print)
+        except voiceprint.VoiceprintError as error:
+            return {"ok": False, "error": str(error)}
+        return read_voiceprints()
+
+    book = voiceprint.VoiceBook(voiceprints_path())
+    if action == "remove":
+        book.remove(payload.get("name"))
+        return read_voiceprints()
+    if action == "enroll":
+        name = str(payload.get("name") or "").strip()
+        wanted = str(payload.get("file") or "").strip()
+        if not name:
+            return {"ok": False, "error": "先给这个声音起个名字"}
+        matches = [
+            item for item in voiceclone.wechat_voice_samples(limit=500, root=ROOT)
+            if item["name"] == wanted
+        ]
+        if not matches:
+            return {"ok": False, "error": "找不到这条语音，可能已被清理"}
+        try:
+            cfg = _config_with_overrides(payload)
+            vector = voiceprint.embed(cfg, matches[0]["path"], ROOT)
+            book.enroll(name, vector, payload.get("wxid") or "")
+        except (voiceprint.VoiceprintError, ValueError) as error:
+            return {"ok": False, "error": str(error)}
+        return read_voiceprints()
+    return {"ok": False, "error": "未知操作 " + action}
+
+
 # ---------------------------------------------------------------- HTTP
 
 
@@ -1299,8 +2318,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(
                 {
                     "config": config_view(),
-                    "probe": probe.collect(read_config()),
+                    "probe": dict(
+                        probe.collect(read_config()), mute=read_mute()
+                    ),
                     "memory": read_memory(),
+                    "brain": brain_summary(),
+                    "followups": read_followups(),
+                    "watches": read_watches(),
+                    "facts": read_facts(),
                     "profile": read_profile(),
                     "names": read_names(),
                     "stickers": read_stickers(),
@@ -1313,6 +2338,268 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/schedule":
             self._json(read_schedule())
+        elif path == "/api/brain":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            text = str((query.get("q") or [""])[0])[:300]
+            chat = str((query.get("chat") or [""])[0])[:200]
+            kind = str((query.get("kind") or [""])[0])[:20]
+            try:
+                limit = int((query.get("limit") or ["40"])[0])
+            except ValueError:
+                limit = 40
+            if kind == "voice":
+                items = insight_mod.voice_search(
+                    brain(), text, chat_key=chat, limit=max(1, min(200, limit))
+                )
+            elif kind == "sticker":
+                items = insight_mod.sticker_search(
+                    brain(), text, chat_key=chat, limit=max(1, min(200, limit))
+                )
+            else:
+                items = brain().search(
+                    text, chat_key=chat, kind=kind, limit=max(1, min(200, limit)),
+                    max_chars=600,
+                )
+            self._json(
+                {
+                    "ok": True,
+                    "stats": brain().stats(),
+                    "items": items,
+                }
+            )
+        elif path == "/api/brain/image":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                event_id = int((query.get("id") or ["0"])[0])
+            except ValueError:
+                event_id = 0
+            path = brain().blob_path(event_id) if event_id else ""
+            if not path:
+                self._json({"ok": False, "error": "没有这张存档图"}, 404)
+            else:
+                kind = "image/png" if path.endswith(".png") else (
+                    "image/gif" if path.endswith(".gif") else (
+                        "image/webp" if path.endswith(".webp") else "image/jpeg"
+                    )
+                )
+                self._send_file(path, kind)
+        elif path == "/api/followups":
+            self._json(read_followups())
+        elif path == "/api/insights":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                days = int((query.get("days") or ["7"])[0])
+            except ValueError:
+                days = 7
+            self._json(read_insights(days))
+        elif path == "/api/brain/person":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            name = str((query.get("name") or [""])[0]).strip()[:60]
+            use_model = str((query.get("model") or ["0"])[0]) == "1"
+            if not name:
+                self._json({"ok": False, "error": "缺少姓名"}, 400)
+            else:
+                self._json(read_person(name, use_model=use_model))
+        elif path == "/api/brain/timeline":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                event_id = int((query.get("id") or ["0"])[0])
+            except ValueError:
+                event_id = 0
+            self._json(read_timeline(event_id) if event_id else {
+                "ok": False, "error": "缺少档案 id"
+            })
+        elif path == "/api/watches":
+            self._json(read_watches())
+        elif path == "/api/facts":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            subject = str((query.get("name") or [""])[0]).strip()[:40]
+            self._json(read_facts(subject))
+        elif path == "/api/morning":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            use_model = str((query.get("model") or ["0"])[0]) == "1"
+            try:
+                self._json(build_morning_preview(use_model))
+            except Exception as error:
+                self._json({"ok": False, "error": str(error)[:200]}, 500)
+        elif path == "/api/radar":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                hours = int((query.get("hours") or ["24"])[0])
+            except ValueError:
+                hours = 24
+            self._json(read_radar(hours))
+        elif path == "/api/inbox":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                hours = int((query.get("hours") or ["48"])[0])
+            except ValueError:
+                hours = 48
+            self._json(read_inbox(hours))
+        elif path == "/api/graph":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                days = int((query.get("days") or ["14"])[0])
+            except ValueError:
+                days = 14
+            self._json(read_graph(chat_key, days))
+        elif path == "/api/export":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                days = int((query.get("days") or ["7"])[0])
+            except ValueError:
+                days = 7
+            redact = str((query.get("redact") or ["1"])[0]) != "0"
+            fmt = str((query.get("format") or ["md"])[0])
+            self._json(export_chat(chat_key, days=days, redact=redact, fmt=fmt))
+        elif path == "/api/calendar.ics":
+            body, count = ics_mod.build(
+                read_followups(200).get("items") or [],
+                read_schedule(include_done=False).get("items") or [],
+                now=time.time(),
+            )
+            payload = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/calendar; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header(
+                "Content-Disposition",
+                'attachment; filename="wxbot-calendar.ics"',
+            )
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Event-Count", str(count))
+            self._security_headers()
+            self.end_headers()
+            self.wfile.write(payload)
+        elif path == "/api/threads":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                hours = int((query.get("hours") or ["6"])[0])
+            except ValueError:
+                hours = 6
+            self._json(read_threads(chat_key, hours))
+        elif path == "/api/links":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                days = int((query.get("days") or ["30"])[0])
+            except ValueError:
+                days = 30
+            self._json(read_links(days, chat_key))
+        elif path == "/api/decisions":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            keyword = str((query.get("q") or [""])[0]).strip()[:40]
+            try:
+                days = int((query.get("days") or ["90"])[0])
+            except ValueError:
+                days = 90
+            self._json(read_decisions(days, chat_key, keyword))
+        elif path == "/api/faq":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                days = int((query.get("days") or ["180"])[0])
+            except ValueError:
+                days = 180
+            self._json(read_faq(days, chat_key))
+        elif path == "/api/kb":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            self._json(read_kb(chat_key))
+        elif path == "/api/polls":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                days = int((query.get("days") or ["7"])[0])
+            except ValueError:
+                days = 7
+            self._json(read_polls(chat_key, days))
+        elif path == "/api/minutes":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                hours = int((query.get("hours") or ["3"])[0])
+            except ValueError:
+                hours = 3
+            use_model = str((query.get("model") or ["0"])[0]) == "1"
+            self._json(build_minutes(chat_key, max(1, min(168, hours)), use_model))
+        elif path == "/api/replay":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                hours = int((query.get("hours") or ["0"])[0])
+            except ValueError:
+                hours = 0
+            self._json(read_replay(chat_key, max(0, min(168, hours))))
+        elif path == "/api/weekly":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            self._json(read_group_weekly(chat_key))
+        elif path == "/api/guide":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            self._json(read_guide(chat_key))
+        elif path == "/api/agenda":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                days = int((query.get("days") or ["7"])[0])
+            except ValueError:
+                days = 7
+            self._json(read_agenda(chat_key, days))
+        elif path == "/api/bulletin":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                days = int((query.get("days") or ["7"])[0])
+            except ValueError:
+                days = 7
+            try:
+                self._json(read_bulletin(chat_key, days))
+            except Exception as error:
+                self._json({"ok": False, "error": str(error)[:200]}, 500)
+        elif path == "/api/slang":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            self._json(read_slang(chat_key))
+        elif path == "/api/live-poll":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            self._json(read_live_poll(chat_key))
+        elif path == "/api/live-roster":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            self._json(read_live_roster(chat_key))
+        elif path == "/api/health":
+            self._json(read_health())
+        elif path == "/api/mute":
+            self._json(read_mute())
+        elif path == "/api/doctor":
+            self._json(read_doctor())
+        elif path == "/api/selftest":
+            self._json(run_selftest())
+        elif path == "/api/why":
+            self._json(read_why())
+        elif path == "/api/backups":
+            self._json(read_backups())
+        elif path == "/api/journal":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            day = str((query.get("day") or [""])[0]).strip()
+            if day:
+                self._json(read_journal_day(day))
+            else:
+                self._json(read_journal())
+        elif path == "/api/digest":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            use_model = str((query.get("model") or ["0"])[0]) == "1"
+            try:
+                self._json(build_digest_preview(use_model))
+            except Exception as error:
+                self._json({"ok": False, "error": str(error)[:200]}, 500)
         elif path == "/api/media":
             self._json(read_media())
         elif path == "/api/tasks":
@@ -1374,7 +2661,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urllib.parse.urlparse(self.path).path
         try:
-            payload = self._read_json()
+            # 音色克隆需要一个真实的音频文件，走 multipart；其余接口都是 JSON。
+            if path == "/api/voices/clone":
+                payload = self._read_multipart()
+            else:
+                payload = self._read_json()
         except ValueError as error:
             self._json({"ok": False, "error": str(error)}, 400)
             return
@@ -1397,6 +2688,180 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/memory":
                 action = str(payload.get("action") or "read")
                 self._json(clear_memory() if action == "clear" else read_memory())
+            elif path == "/api/brain":
+                action = str(payload.get("action") or "")
+                store = brain()
+                if action == "import":
+                    count = store.import_transcripts(state_dir(), log=print)
+                    self._json({"ok": True, "imported": count, "stats": store.stats()})
+                elif action == "prune":
+                    raw = read_config()
+                    count = store.prune(
+                        ttl_days=raw.get("brain_ttl_days", 180),
+                        max_mb=raw.get("brain_max_mb", 2000),
+                        log=print,
+                    )
+                    self._json({"ok": True, "removed": count, "stats": store.stats()})
+                elif action == "clear":
+                    self._json({"ok": store.clear(), "stats": store.stats()})
+                elif action == "resend":
+                    self._json(resend_archived(payload))
+                else:
+                    self._json({"ok": False, "error": "未知操作"}, 400)
+            elif path == "/api/followups":
+                action = str(payload.get("action") or "")
+                book = followups()
+                item_id = str(payload.get("id") or "")
+                if action == "forget":
+                    self._json({"ok": book.forget(item_id), "followups": read_followups()})
+                elif action == "done":
+                    self._json({"ok": book.mark(item_id, "done"), "followups": read_followups()})
+                elif action == "ask":
+                    self._json(ask_followup_now(item_id))
+                else:
+                    self._json({"ok": False, "error": "未知操作"}, 400)
+            elif path == "/api/watches":
+                action = str(payload.get("action") or "list")
+                book = watches()
+                if action == "add":
+                    terms = payload.get("terms")
+                    if isinstance(terms, str):
+                        terms = re.split(r"[,，\n]", terms)
+                    if not isinstance(terms, list):
+                        self._json({"ok": False, "error": "关键词必须是数组"}, 400)
+                        return
+                    entry = book.add(
+                        str(payload.get("name") or ""),
+                        terms,
+                        chat_key=str(payload.get("chat_key") or ""),
+                    )
+                    if not entry:
+                        self._json({"ok": False, "error": "至少填一个关键词"}, 400)
+                    else:
+                        self._json({"ok": True, "item": entry, "watches": read_watches()})
+                elif action == "remove":
+                    self._json({
+                        "ok": book.remove(str(payload.get("id") or "")),
+                        "watches": read_watches(),
+                    })
+                else:
+                    self._json(read_watches())
+            elif path == "/api/facts":
+                action = str(payload.get("action") or "list")
+                book = facts()
+                if action == "forget":
+                    self._json({
+                        "ok": book.forget(str(payload.get("id") or "")),
+                        "facts": read_facts(),
+                    })
+                elif action == "clear":
+                    self._json({"ok": book.clear(), "facts": read_facts()})
+                elif action == "add":
+                    fact = {
+                        "predicate": str(payload.get("predicate") or "备注")[:12],
+                        "object": str(payload.get("object") or "").strip()[:40],
+                        "confidence": 1.0,
+                    }
+                    if not fact["object"]:
+                        self._json({"ok": False, "error": "内容不能为空"}, 400)
+                    else:
+                        entry = book.learn(
+                            str(payload.get("subject") or "")[:40],
+                            str(payload.get("chat_key") or ""),
+                            fact,
+                            source="手动添加",
+                        )
+                        self._json({
+                            "ok": bool(entry),
+                            "facts": read_facts(),
+                        })
+                else:
+                    self._json(read_facts())
+            elif path == "/api/backups":
+                action = str(payload.get("action") or "list")
+                if action == "restore":
+                    self._json(restore_backup(payload.get("name")))
+                else:
+                    self._json(read_backups())
+            elif path == "/api/faq":
+                action = str(payload.get("action") or "")
+                key = str(payload.get("key") or "").strip()
+                state = faq_state()
+                if action == "block" and key:
+                    state.block(key)
+                    self._json({"ok": True, "faq": read_faq()})
+                elif action == "unblock" and key:
+                    state.unblock(key)
+                    self._json({"ok": True, "faq": read_faq()})
+                elif action == "pin" and key:
+                    state.pin(key, str(payload.get("answer") or ""))
+                    self._json({"ok": True, "faq": read_faq()})
+                else:
+                    self._json({"ok": False, "error": "未知操作"}, 400)
+            elif path == "/api/send-generated":
+                chat_key = str(payload.get("chat_key") or "")[:200]
+                text = str(payload.get("text") or "")
+                kind = str(payload.get("kind") or "weekly")[:20]
+                self._json(send_generated(chat_key, text, kind))
+            elif path == "/api/slang":
+                action = str(payload.get("action") or "")
+                book = slangs()
+                chat_key = str(payload.get("chat_key") or "")[:200]
+                if action == "add":
+                    term = str(payload.get("term") or "").strip()
+                    body = str(payload.get("body") or "").strip()
+                    item = book.learn(term, body, chat_key=chat_key, by="手动添加")
+                    self._json({"ok": bool(item), "slang": read_slang(chat_key)})
+                elif action == "forget":
+                    self._json({
+                        "ok": book.forget(str(payload.get("id") or "")),
+                        "slang": read_slang(chat_key),
+                    })
+                else:
+                    self._json({"ok": False, "error": "未知操作"}, 400)
+            elif path == "/api/kb":
+                action = str(payload.get("action") or "")
+                book = knowledge()
+                chat_key = str(payload.get("chat_key") or "")[:200]
+                if action == "add":
+                    title = str(payload.get("title") or "").strip()
+                    body = str(payload.get("body") or "").strip()
+                    if not body:
+                        self._json({"ok": False, "error": "内容不能为空"}, 400)
+                    else:
+                        item = book.learn(title, body, chat_key=chat_key)
+                        self._json({"ok": bool(item), "kb": read_kb(chat_key)})
+                elif action == "forget":
+                    self._json({
+                        "ok": book.forget(str(payload.get("id") or "")),
+                        "kb": read_kb(chat_key),
+                    })
+                elif action == "import":
+                    raw = str(payload.get("text") or "")
+                    rows = kb_mod.parse_announcement(raw)
+                    if not rows:
+                        self._json({"ok": False, "error": "没识别出条目"}, 400)
+                    else:
+                        count, _items = book.learn_many(rows, chat_key=chat_key)
+                        self._json({
+                            "ok": True,
+                            "count": count,
+                            "kb": read_kb(chat_key),
+                        })
+                else:
+                    self._json({"ok": False, "error": "未知操作"}, 400)
+            elif path == "/api/mute":
+                action = str(payload.get("action") or "")
+                book = commands_mod.MuteBook(os.path.join(state_dir(), "mute.json"))
+                if action == "mute":
+                    try:
+                        minutes = int(payload.get("minutes") or 60)
+                    except (TypeError, ValueError):
+                        minutes = 60
+                    book.mute(max(1, min(30 * 24 * 60, minutes)) * 60)
+                elif action == "unmute":
+                    book.unmute()
+                self._json(read_mute())
             elif path == "/api/schedule":
                 self._json(schedule_action(payload))
             elif path == "/api/tasks":
@@ -1485,10 +2950,31 @@ class Handler(BaseHTTPRequestHandler):
                             text,
                             bool(payload.get("is_group")),
                             bool(payload.get("at_self")),
+                            media=payload.get("media") if isinstance(payload.get("media"), dict) else None,
+                            parts=payload.get("parts") if isinstance(payload.get("parts"), list) else None,
                         )
                     )
             elif path == "/api/test-model":
                 self._json(probe_model())
+            elif path == "/api/voices":
+                self._json(read_voices(payload))
+            elif path == "/api/test-voice":
+                result = test_voice(payload)
+                self._json(result, 200 if result.get("ok") else 409)
+            elif path == "/api/voices/wechat":
+                self._json(list_wechat_voices(payload))
+            elif path == "/api/voices/preview":
+                result = preview_wechat_voice(payload)
+                self._json(result, 200 if result.get("ok") else 409)
+            elif path == "/api/voices/clone":
+                result = clone_from_request(self, payload)
+                self._json(result, 200 if result.get("ok") else 409)
+            elif path == "/api/voices/bind":
+                self._json(save_voice_profile(payload))
+            elif path == "/api/voices/weekly":
+                self._json(voice_weekly(payload))
+            elif path == "/api/voiceprints":
+                self._json(voiceprint_action(payload))
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
         except ValueError as error:
@@ -1527,6 +3013,62 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise ValueError("请求不是合法 JSON")
         return data if isinstance(data, dict) else {}
+
+    def _read_multipart(self):
+        """解析音色克隆的 multipart：文本字段 + 一个音频文件。
+
+        只支持这一种形态，不做通用的 multipart 实现——省得为了上传 40MB
+        音频引一个解析库。长度在解析前就按上限卡死，避免一个恶意请求把
+        进程内存吃光。
+        """
+        from botlib import voiceclone
+
+        content_type = str(self.headers.get("Content-Type") or "")
+        match = re.search(r'boundary="?([^";]+)"?', content_type, re.I)
+        if "multipart/form-data" not in content_type.lower() or not match:
+            raise ValueError("上传接口需要 multipart/form-data")
+        boundary = match.group(1).encode("utf-8")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("Content-Length 无效")
+        # 文件上限之外再留 1MB 给表单字段和 multipart 头。
+        if length <= 0:
+            return {}
+        if length > voiceclone.MAX_UPLOAD_BYTES + 1_000_000:
+            raise ValueError("上传内容超过 40MB 上限")
+        raw = self.rfile.read(length)
+
+        fields = {}
+        files = {}
+        delimiter = b"--" + boundary
+        for part in raw.split(delimiter):
+            part = part.strip(b"\r\n")
+            if not part or part == b"--":
+                continue
+            head, _, body = part.partition(b"\r\n\r\n")
+            if not _:
+                continue
+            text = head.decode("utf-8", "ignore")
+            name_match = re.search(r'name="([^"]*)"', text)
+            if not name_match:
+                continue
+            field = name_match.group(1)
+            filename_match = re.search(r'filename="([^"]*)"', text)
+            if filename_match is not None:
+                # 文件名只用来判断扩展名，绝不拼进本地路径。
+                files[field] = {
+                    "filename": os.path.basename(filename_match.group(1)),
+                    "data": body,
+                }
+            else:
+                fields[field] = body.decode("utf-8", "ignore")
+        if len(files) > 1:
+            raise ValueError("一次只能上传一个音频文件")
+        payload = dict(fields)
+        if files:
+            payload["file"] = next(iter(files.values()))
+        return payload
 
     def _send_file(self, path, content_type):
         try:

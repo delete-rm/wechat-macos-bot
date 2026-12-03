@@ -380,6 +380,34 @@ def write_cache_image(data, imgcache, msg=None, log=None, ttl_seconds=7200):
     return out
 
 
+def resolve_for_archive(msg, *, cfg, imgcache=None, log=None):
+    """只解析媒体本地路径，不做 OCR/转写，供后台归档使用。
+
+    返回 [(path, kind)]，kind 是 image / sticker / record / video。
+    与 collect() 的区别：不看模型、不产出 prompt 片段，纯粹为了把原始文件
+    复制进档案。任何一路失败都只是少一条，不影响其它媒体。
+    """
+    found = []
+    try:
+        paths = _resolve_images(msg, cfg, imgcache, log, window=int(cfg.get("image_match_window") or 75))
+        for path in paths:
+            if path and os.path.isfile(path):
+                found.append((path, "image"))
+    except Exception as error:
+        if log:
+            log("[brain] 归档解析图片失败:", str(error)[:80])
+    for item in msg.get("stickers") or []:
+        path = item.get("path") or ""
+        if path and os.path.isfile(path):
+            found.append((path, "sticker"))
+    for entry in msg.get("media") or []:
+        path = entry.get("path") or ""
+        kind = str(entry.get("kind") or "")
+        if path and os.path.isfile(path) and kind in ("record", "video"):
+            found.append((path, kind))
+    return found
+
+
 def remember(cfg, msg, path, thumb=False, log=None):
     """把拿到的图片登记进 md5 索引，供秒传重发时复用。失败不影响本轮。"""
     try:
@@ -389,7 +417,8 @@ def remember(cfg, msg, path, thumb=False, log=None):
             log("[image] 登记 md5 索引失败:", str(error)[:80])
 
 
-def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".", imgcache=None):
+def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".",
+            imgcache=None, voiceprints=None, on_media=None):
     """返回 (parts, notes, unknown)。
 
     parts    多模态段（图片本体、首次见到的表情包）
@@ -398,6 +427,12 @@ def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".", img
 
     imgcache 不是 None 时（传 botlib.imgcache），图片会先尝试从微信本地
     缓存里取图——onebot 给的 image 路径往往根本不存在。
+
+    voiceprints 不是 None 时（传 botlib.voiceprint.VoiceBook），语音会额外
+    标出"是谁说的"，并把声纹写回消息供上层使用。
+
+    on_media 是可选回调 on_media(msg, path, kind)：图片/表情/语音真正拿到
+    本地文件时通知上层。撤回时原图会被微信清掉，上层靠这个回调提前留副本。
     """
     parts = []
     notes = []
@@ -439,6 +474,11 @@ def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".", img
             if path in seen:
                 continue
             seen.append(path)
+            if on_media is not None:
+                try:
+                    on_media(msg, path, "image")
+                except Exception:
+                    pass
 
             data, media_type = vision.prepare(path, cfg.get("image_max_width", 1000))
             if data:
@@ -488,6 +528,11 @@ def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".", img
             if path in seen or not room():
                 continue
             seen.append(path)
+            if on_media is not None:
+                try:
+                    on_media(msg, path, "sticker")
+                except Exception:
+                    pass
             data, media_type = vision.prepare(path, cfg.get("image_max_width", 1000))
             if not data:
                 continue
@@ -508,13 +553,29 @@ def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".", img
                 if speech is None or not speech.speech_supported(cfg):
                     note("[语音] 转写功能不可用。")
                     continue
-                text, error = speech.transcribe(cfg, path, root)
+                # analyze 会一并给出情绪、事件、语种——SenseVoice 本来就算，
+                # 之前只取 text 等于白扔。这三个标签零额外开销。
+                result, error = _analyze_voice(speech, cfg, path, root)
+                text = result.get("text") or ""
+                extras = _voice_extras(result)
+                speaker = _speaker_of(voiceprints, cfg, path, root, log)
+                entry["transcript"] = text
+                entry["emotion"] = result.get("emotion") or ""
+                entry["event"] = result.get("event") or ""
+                entry["lang"] = result.get("lang") or ""
+                entry["speaker"] = speaker
+                if on_media is not None and path:
+                    try:
+                        on_media(msg, path, "record")
+                    except Exception:
+                        pass
                 if text:
-                    note(f"[语音转写] {text[:800]}")
+                    who = f"{speaker}：" if speaker else ""
+                    note(f"[语音转写] {who}{text[:800]}{extras}")
                 else:
                     if error and log:
                         log("[speech] 转写失败:", str(error)[:100])
-                    note("[语音] 转写失败，内容未知。")
+                    note("[语音]" + (f"{speaker}说话，" if speaker else "") + "转写失败，内容未知。")
 
             elif kind == "video":
                 if not cfg.get("video_understanding", True):
@@ -551,6 +612,56 @@ def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".", img
 
 
 WAIT_RECENT_SECONDS = 120
+
+
+def _analyze_voice(speech, cfg, path, root):
+    """兼容只有 transcribe() 的旧 speech 实现（测试替身可能没升级）。"""
+    analyze = getattr(speech, "analyze", None)
+    if callable(analyze):
+        return analyze(cfg, path, root)
+    text, error = speech.transcribe(cfg, path, root)
+    return {"text": text}, error
+
+
+def _voice_extras(result):
+    """把情绪/事件拼成一句附注。平静、纯人声这种默认值就不啰嗦了。"""
+    parts = []
+    emotion = str(result.get("emotion") or "")
+    if emotion and emotion != "NEUTRAL":
+        label = result.get("emotion_label") or emotion
+        parts.append("语气" + label)
+    event = str(result.get("event") or "")
+    if event and event not in ("Speech", ""):
+        label = result.get("event_label") or event
+        parts.append("有" + label + "声")
+    if not parts:
+        return ""
+    return "（" + "，".join(parts) + "）"
+
+
+def _speaker_of(voiceprints, cfg, path, root, log=None):
+    """认出这条语音是谁说的。认不出就返回空串，不猜。"""
+    if voiceprints is None:
+        return ""
+    try:
+        # voiceprints 是 VoiceBook 实例：embed 在模块里，识别在实例上。
+        # 这样传参不用把模块和库一起塞进来，测试也好替换。
+        module = getattr(voiceprints, "module", None)
+        embed = getattr(voiceprints, "embed", None)
+        if callable(embed):
+            vector = embed(cfg, path, root)
+        elif module is not None:
+            vector = module.embed(cfg, path, root)
+        else:
+            return ""
+        threshold = float(cfg.get("voiceprint_threshold") or 0.68)
+        name, score = voiceprints.identify(vector, threshold)
+        if score >= threshold and name:
+            return name
+    except Exception as error:
+        if log:
+            log("[voiceprint] 识别失败:", str(error)[:80])
+    return ""
 
 
 def _from_cdn_dump(msg, cfg, log=None, wait=0.0, wait_recent=None):
