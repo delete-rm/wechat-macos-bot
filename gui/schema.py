@@ -998,6 +998,13 @@ GROUPS = [
                 "help": "第一次见到某张表情时让模型写一句说明存起来，之后同一张只发文字，省 token 也更稳。",
             },
             {
+                "key": "sticker_reply",
+                "label": "表情对聊",
+                "type": "boolean",
+                "help": "对方只发表情时，用一个已学会的同款表情接住，不调模型、不花 token。"
+                        "默认关闭；开启后同一会话 10 分钟内最多回一次，避免变成斗图刷屏。",
+            },
+            {
                 "key": "max_images_per_turn",
                 "label": "每轮最多几张图",
                 "type": "number",

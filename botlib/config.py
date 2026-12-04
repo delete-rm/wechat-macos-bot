@@ -328,6 +328,10 @@ DEFAULTS = {
     "earlier_context": True,
     # 回复挂在原消息下面：群里人多时能明确看出在回哪一句。
     "quote_reply": True,
+    # 文件里的字段问题本地直接答（金额/单号/负责人），不调模型。
+    "doc_qa": True,
+    # 只发表情时用同款表情接住。默认关，避免斗图刷屏。
+    "sticker_reply": False,
     "state_dir": "",
 }
 
@@ -614,6 +618,8 @@ def normalize(raw, base_dir="."):
     cfg["doc_understanding"] = bool(cfg.get("doc_understanding", True))
     cfg["earlier_context"] = bool(cfg.get("earlier_context", True))
     cfg["quote_reply"] = bool(cfg.get("quote_reply", True))
+    cfg["doc_qa"] = bool(cfg.get("doc_qa", True))
+    cfg["sticker_reply"] = bool(cfg.get("sticker_reply", False))
     # 不在这里落成绝对路径：双开时 bot.py 会用 WXBOT_STATE_DIR 覆盖 state_dir，
     # 提前算好的缓存目录会指向仓库根目录，两个实例共用一份。
     cfg["doc_cache_dir"] = str(cfg.get("doc_cache_dir") or "")

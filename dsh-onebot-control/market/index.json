@@ -67,8 +67,8 @@
       },
       "versions": [
         {
-          "version": "0.7.1",
-          "publishTimestamp": 1796350543,
+          "version": "0.8.0",
+          "publishTimestamp": 1796360979,
           "source": {
             "type": "git",
             "url": "https://github.com/delete-rm/wechat-macos-bot",

@@ -50,6 +50,8 @@ from botlib.outbox import Outbox
 from botlib import websearch as websearch_mod
 from botlib import messages as messages_mod
 from botlib import docread
+from botlib import docqa as docqa_mod
+from botlib import stickerchat as stickerchat_mod
 from botlib import trace as trace_mod
 from botlib import recall as recall_mod
 from botlib import prompts as prompts_mod
@@ -394,6 +396,7 @@ MEMORY = MemoryStore(
     max_entries=CFG["memory_max_entries"],
 )
 STICKERS = StickerBook(os.path.join(STATE_DIR, "sticker_book.json"))
+STICKER_CHAT = stickerchat_mod.ReplyState()
 # 分群组提示词：按会话覆盖人设/追加规矩。
 PROMPTS = prompts_mod.PromptBook(os.path.join(STATE_DIR, "group_prompts.json"))
 # 按会话绑定的音色：同一个 bot 在不同群里可以用不同声音。
@@ -2021,6 +2024,48 @@ def _maybe_ocr_answer(window_key, messages):
     return ""
 
 
+def _maybe_doc_answer(window_key, messages):
+    """「合同金额多少」：直接从刚发的文件正文挑行，不调模型、不花 token。
+
+    只对「这一轮带了文档正文」的会话生效。总结类问题不动，交给模型，
+    否则摘出来的几行会被当成全文结论。
+    """
+    if not CFG.get("doc_qa", True):
+        return ""
+    text = _archive_query(messages)
+    if not docqa_mod.wants_doc_answer(text):
+        return ""
+    doc = docqa_mod.latest_doc(messages)
+    if not doc:
+        return ""
+    name, body = doc
+    try:
+        lines = docqa_mod.best_lines(body, text, limit=6)
+    except Exception:
+        log("[docqa] 挑行失败:", traceback.format_exc(limit=2))
+        return ""
+    if not lines:
+        return ""
+    return docqa_mod.render(lines, name=name, question=text)
+
+
+def _maybe_sticker_reply(window_key, messages, chat_type, is_at):
+    """这一轮只有表情时，回一张同款表情。返回 md5，不回返回空串。"""
+    if not CFG.get("sticker_reply", False):
+        return ""
+    # 被 @ 通常是有事找它，不是在发表情斗图。
+    if is_at:
+        return ""
+    if not STICKER_CHAT.allow(window_key):
+        return ""
+    found = stickerchat_mod.only_stickers(messages)
+    if not found:
+        return ""
+    return stickerchat_mod.pick(
+        found, lambda key: STICKERS.get(key), STICKER_CHAT, window_key
+    )
+
+
 def _maybe_replay(window_key, messages):
     """「我不在这会儿错过什么了」：按自己最后发言的时间回放。"""
     text = _archive_query(messages)
@@ -2756,6 +2801,38 @@ def handle_turn(window_key, messages, source):
         )
         log(f"[ocrqa] 图片文字 -> [{outcome.state}] {ocr_text[:40]}")
         return
+    doc_text = _maybe_doc_answer(window_key, messages)
+    if doc_text:
+        outcome = TRANSPORT.send(
+            target, doc_text, confirm_seconds=CFG["echo_confirm_seconds"]
+        )
+        log(f"[docqa] 文件内容 -> [{outcome.state}] {doc_text[:40]}")
+        return
+    sticker_md5 = _maybe_sticker_reply(window_key, messages, chat_type, is_at)
+    if sticker_md5:
+        try:
+            outcome = TRANSPORT.send_face(target, sticker_md5, confirm_seconds=0)
+        except Exception:
+            log("[sticker] 回发表情失败:", traceback.format_exc(limit=2))
+            outcome = None
+        if outcome is not None and outcome.ok:
+            STICKER_CHAT.mark(window_key, sticker_md5)
+            _tlog(
+                window_key,
+                {
+                    "role": "bot",
+                    "key": window_key,
+                    "chat_type": chat_type,
+                    "chat_name": _chat_name(head),
+                    "sender": CFG.get("bot_name") or "bot",
+                    "text": "[表情包]",
+                    "state": outcome.state,
+                    "ok": True,
+                    "detail": "sticker",
+                },
+            )
+            log(f"[sticker] 回敬表情 -> [{outcome.state}] {sticker_md5[:8]}")
+            return
     replay_text = _maybe_replay(window_key, messages)
     if replay_text:
         outcome = TRANSPORT.send(

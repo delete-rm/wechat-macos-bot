@@ -1,8 +1,8 @@
 {
   "name": "dsh-onebot-control",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "type": "module",
-  "description": "One DSH plugin, one card: the official WeChat ClawBot channel plus guarded WeChat read, text/bubble, media, native stickers, reminders, memory, admin notifications and a shared background-task queue for a local onebot bot.",
+  "description": "One DSH plugin, one card: the official WeChat ClawBot channel plus guarded WeChat read, text/bubble/quote, media, native stickers, document reading, reminders, memory, admin notifications and a shared background-task queue for a local onebot bot.",
   "icon": "./icon.svg",
   "main": "./index.js",
   "exports": {
