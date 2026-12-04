@@ -87,6 +87,42 @@ class RadarCollectTests(unittest.TestCase):
         self.assertIn("老板", text)
 
 
+class InboxNoiseTests(unittest.TestCase):
+    """群里刷「哈哈」不该把提问标记成已回复。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.store = Brain(self.root)
+        self.now = time.time()
+
+    def add(self, sender, text, ago, role="user", mid=None):
+        self.store.index("group:g1", {
+            "text": text, "sender": sender, "role": role,
+            "ts": self.now - ago, "message_id": mid or f"{sender}-{ago}-{text}",
+            "chat_name": "项目群",
+        })
+
+    def test_laughter_does_not_close_question(self):
+        self.add("阿明", "这个报价单谁有？", ago=600)
+        self.add("小夏", "哈哈哈哈", ago=500)
+        self.add("小夏", "收到", ago=400)
+        rows = inbox.pending(self.store, now=self.now)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("报价单", rows[0]["text"])
+
+    def test_real_answer_closes_question(self):
+        self.add("阿明", "这个报价单谁有？", ago=600)
+        self.add("小夏", "我这有一份，等下发你", ago=500)
+        rows = inbox.pending(self.store, now=self.now)
+        self.assertEqual(rows, [])
+
+    def test_direct_mention_closes_question(self):
+        self.add("阿明", "这个报价单谁有？", ago=600)
+        self.add("小夏", "阿明 我有", ago=500)
+        rows = inbox.pending(self.store, now=self.now)
+        self.assertEqual(rows, [])
+
+
 class RadarStateTests(unittest.TestCase):
     def setUp(self):
         self.path = os.path.join(tempfile.mkdtemp(), "radar.json")

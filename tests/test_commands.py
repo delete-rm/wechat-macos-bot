@@ -35,6 +35,13 @@ class ParseTests(unittest.TestCase):
         for text in ("用量", "今天花了多少", "token 用量", "额度"):
             self.assertEqual(commands.parse(text)["action"], "usage", text)
 
+    def test_budget(self):
+        self.assertEqual(commands.parse("预算 5")["amount"], 5.0)
+        self.assertEqual(commands.parse("每日预算改成 2.5")["amount"], 2.5)
+        self.assertEqual(commands.parse("预算 3 元")["amount"], 3.0)
+        self.assertIsNone(commands.parse("预算")["amount"])
+        self.assertEqual(commands.parse("预算 0")["amount"], 0.0)
+
     def test_check(self):
         self.assertEqual(commands.parse("体检")["action"], "check")
         self.assertEqual(commands.parse("检查配置")["action"], "check")

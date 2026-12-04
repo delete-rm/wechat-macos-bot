@@ -279,3 +279,72 @@ class _HtmlGateway(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+class PrivacyMaskTests(unittest.TestCase):
+    """发往模型的文本要脱敏，回复里的占位符要能还原。"""
+
+    def setUp(self):
+        from botlib import privacy
+
+        self.mod = privacy
+
+    def test_phone_email_id_masked(self):
+        text, mapping = self.mod.mask(
+            "手机 13812345678，邮箱 a@b.com，身份证 110105199003071234"
+        )
+        self.assertNotIn("13812345678", text)
+        self.assertNotIn("a@b.com", text)
+        self.assertNotIn("110105199003071234", text)
+        self.assertEqual(len(mapping), 3)
+
+    def test_restore_roundtrip(self):
+        raw = "电话 13900001111"
+        masked, mapping = self.mod.mask(raw)
+        self.assertEqual(self.mod.restore(masked, mapping), raw)
+
+    def test_order_number_not_masked(self):
+        text, mapping = self.mod.mask("订单号 1234567890123456 今天到")
+        self.assertIn("1234567890123456", text)
+        self.assertEqual(mapping, {})
+
+    def test_complete_private_sends_masked(self):
+        seen = {}
+
+        def fake_post(cfg, messages, timeout):
+            seen["messages"] = messages
+            return (
+                {"usage": {"prompt_tokens": 1, "completion_tokens": 1}},
+                {"message": {"content": "收到，号码【手机1】"}},
+                "收到，号码【手机1】",
+            )
+
+        original = llm._post
+        llm._post = fake_post
+        try:
+            text = llm.complete_private(
+                cfg={"model": "m", "api_base": "http://x", "privacy_mask": True},
+                messages=[{"role": "user", "content": "我号码 13812345678"}],
+            )
+        finally:
+            llm._post = original
+        self.assertNotIn("13812345678", seen["messages"][0]["content"])
+        self.assertIn("13812345678", text)
+
+    def test_complete_private_can_be_disabled(self):
+        seen = {}
+
+        def fake_post(cfg, messages, timeout):
+            seen["messages"] = messages
+            return ({}, {"message": {"content": "ok"}}, "ok")
+
+        original = llm._post
+        llm._post = fake_post
+        try:
+            llm.complete_private(
+                cfg={"model": "m", "api_base": "http://x", "privacy_mask": False},
+                messages=[{"role": "user", "content": "我号码 13812345678"}],
+            )
+        finally:
+            llm._post = original
+        self.assertIn("13812345678", seen["messages"][0]["content"])

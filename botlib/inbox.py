@@ -28,6 +28,21 @@ NOT_ASK = re.compile(r"(哈哈哈|哈哈|好的|收到|谢谢|晚安|早安|没�
 # 链接本体不算提问：`?utm_source=` 里的问号会把纯链接误判成「在问你」。
 _URL = re.compile(r"https?://\S+", re.I)
 
+# 群里「哈哈」「收到」「+1」不是回答，不能把提问标记成已接上。
+# 之前的实现只要别人说一句话就算 answered，群里问题几乎从不进队列。
+_TRIVIAL = re.compile(
+    r"^(?:哈+|呵+|嘿+|嗯+|哦+|啊+|好+|收到|ok|OK|1|\+1|赞|牛|厉害了|笑死|"
+    r"\[[^\]]{1,8}\]|[🤣😂😄😁👍🙏]+)[\s!！。.~～]*$"
+)
+
+
+def _substantive(text):
+    """这条消息是否像「真的接上了话」。"""
+    body = str(text or "").strip()
+    if len(body) < 4:
+        return False
+    return not _TRIVIAL.match(body)
+
 
 def is_ask(text):
     body = str(text or "").strip()
@@ -76,7 +91,20 @@ def pending(store, *, now=None, max_age_hours=48, max_items=40, chat_key="",
             later_ts = float(later.get("ts") or 0)
             if later_ts < ts:
                 continue
-            if later.get("role") == "bot" or str(later.get("sender") or "") != who:
+            later_sender = str(later.get("sender") or "")
+            if later.get("role") == "bot":
+                answered = True
+                break
+            if later_sender == who:
+                continue
+            # 群里被刷屏时，「哈哈」「收到」不构成回答。但直接点名提问者
+            # 或贴文件/图片，即使很短也算真的接上了。
+            later_text = str(later.get("text") or "")
+            if (
+                _substantive(later_text)
+                or (who and who in later_text)
+                or later_text.startswith("[")
+            ):
                 answered = True
                 break
         if answered:

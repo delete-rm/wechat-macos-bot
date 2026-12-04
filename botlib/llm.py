@@ -614,3 +614,55 @@ def complete(*, cfg, messages, timeout=120):
         hint += "；思考过程占满了预算，请调大 max_tokens"
     hint += "）"
     raise EmptyReply(hint)
+
+
+def _mask_messages(messages):
+    """把文字部分脱敏，返回 (新 messages, mapping)。图片原样保留。"""
+    from . import privacy
+
+    mapping = {}
+    out = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            masked, found = privacy.mask(content)
+            mapping.update(found)
+            out.append(dict(message, content=masked))
+        elif isinstance(content, list):
+            parts = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    masked, found = privacy.mask(part.get("text") or "")
+                    mapping.update(found)
+                    parts.append(dict(part, text=masked))
+                else:
+                    parts.append(part)
+            out.append(dict(message, content=parts))
+        else:
+            out.append(message)
+    return out, mapping
+
+
+def complete_private(*, cfg, messages, timeout=120, chat_key=""):
+    """带本地脱敏的 complete。
+
+    开关是 `privacy_mask`，默认开。脱敏只发生在发出去的那一份，
+    window 历史、台账、日志里仍然保留原话——否则自己回看记录会全是占位符。
+    """
+    if not cfg.get("privacy_mask", True):
+        return complete(cfg=cfg, messages=messages, timeout=timeout)
+    try:
+        masked, mapping = _mask_messages(messages)
+    except Exception:
+        return complete(cfg=cfg, messages=messages, timeout=timeout)
+    text = complete(cfg=cfg, messages=masked, timeout=timeout)
+    if not mapping:
+        return text
+    try:
+        from . import privacy
+
+        return privacy.restore(text, mapping)
+    except Exception:
+        return text

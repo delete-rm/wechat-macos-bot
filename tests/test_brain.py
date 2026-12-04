@@ -50,6 +50,16 @@ class TokenTests(unittest.TestCase):
         self.assertTrue(brain_mod.wants_archive("翻一下聊天记录"))
         self.assertFalse(brain_mod.wants_archive("今天天气不错"))
 
+    def test_loose_recall_triggers(self):
+        self.assertTrue(brain_mod.wants_archive("那个合同定了吗"))
+        self.assertTrue(brain_mod.wants_archive("昨天说的那个事儿怎么样了"))
+        self.assertFalse(brain_mod.wants_archive("那个电影好看吗"))
+
+    def test_synonym_expansion(self):
+        tokens = brain_mod.expand_query("合同")
+        self.assertIn("协议", tokens)
+        self.assertIn("签约", tokens)
+
     def test_image_intent_requires_explicit_request(self):
         self.assertTrue(brain_mod.wants_image("把上次那张截图再发一下"))
         self.assertFalse(brain_mod.wants_image("这个图挺好看"))

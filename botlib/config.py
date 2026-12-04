@@ -59,6 +59,9 @@ DEFAULTS = {
     "llm_fallbacks": [],
     "llm_fallback_enabled": True,
     "llm_alert_enabled": True,
+    # 发往第三方模型前，本地把手机号/身份证/银行卡/邮箱换成占位符，
+    # 回复里带回占位符再还原。默认开，不影响窗口历史和台账。
+    "privacy_mask": True,
     # 后台任务（摘要、纪要、画像、雷达）单独指定更便宜的模型；
     # 留空 = 和聊天用同一个。
     "background_model": "",
@@ -370,6 +373,7 @@ def normalize(raw, base_dir="."):
     cfg["llm_fallbacks"] = clean[:5]
     cfg["llm_fallback_enabled"] = bool(cfg.get("llm_fallback_enabled", True))
     cfg["llm_alert_enabled"] = bool(cfg.get("llm_alert_enabled", True))
+    cfg["privacy_mask"] = bool(cfg.get("privacy_mask", True))
     cfg["background_model"] = str(cfg.get("background_model") or "").strip()[:100]
     cfg["background_api_base"] = str(cfg.get("background_api_base") or "").strip()[:300]
     cfg["background_api_key"] = str(cfg.get("background_api_key") or "").strip()

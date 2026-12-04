@@ -30,6 +30,7 @@
   "usage_output_price": 0,
   "llm_fallback_enabled": true,
   "llm_alert_enabled": true,
+  "privacy_mask": true,
   "llm_fallbacks": [],
   "background_model": "",
   "group_cooldown_seconds": 20,

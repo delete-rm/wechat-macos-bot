@@ -40,6 +40,7 @@ from botlib import config as config_mod
 from botlib import control as control_mod
 from botlib import eventsig
 from botlib import gate, llm, media
+from botlib import backup as backup_mod
 from botlib import localreply as localreply_mod
 from botlib import imgcache as imgcache_mod
 from botlib import imageindex as imageindex_mod
@@ -1077,14 +1078,20 @@ def reply_for_window(window, messages, first_turn):
     # 预算接近上限时自动换便宜模型；到 100% 才硬停（在函数开头判断）。
     call_cfg = chat_cfg(getattr(window, "key", ""))
     try:
-        raw = llm.complete(cfg=call_cfg, messages=prompt)
+        raw = llm.complete_private(
+            cfg=call_cfg, messages=prompt, chat_key=getattr(window, "key", "")
+        )
     except llm.EmptyReply as error:
         # 推理模型会把 max_tokens 先花在 thinking 上。遇到这种情况把预算抬上去
         # 重试一次，而不是静默丢掉这条回复——用户看到的应该是"机器人在想"，
         # 不是"机器人不理我"。
         bumped = max(int(CFG.get("max_tokens") or 400), 100) * 4
         log(f"[ai] {error}；提高到 {bumped} 重试一次")
-        raw = llm.complete(cfg=dict(call_cfg, max_tokens=bumped), messages=prompt)
+        raw = llm.complete_private(
+            cfg=dict(call_cfg, max_tokens=bumped),
+            messages=prompt,
+            chat_key=getattr(window, "key", ""),
+        )
 
     # 把这一轮出现过的名字交给清洗：模型偶尔会把「小王：」当成回复开头。
     # incoming 也一并传：模型还会把对方原话复述一遍再回答，微信里像自问自答。
@@ -1787,6 +1794,41 @@ def _maybe_admin_command(window_key, head, messages):
                 else f"今日预算 {data['budget']:g} 已用完，暂时不调模型。"
             )
         return "\n".join(lines)
+    if command["action"] == "budget":
+        amount = command.get("amount")
+        if amount is None:
+            budget = float(CFG.get("usage_daily_budget") or 0)
+            return (
+                f"当前每日预算是 {budget:g}。"
+                "要改就说「预算 5」，要关掉就说「预算 0」。"
+            )
+        if amount < 0 or amount > 100000:
+            return "预算要在 0–100000 之间。"
+        try:
+            # 只改这一个字段，其余原样写回；写的是同一份 bot_config.json，
+            # 热加载线程会在 1 秒内把新值同步给所有模块。
+            # 写前先留一份备份：手机上一句话就能改配置，改错了要能回滚。
+            backup_mod.snapshot(CFG_PATH, STATE_DIR, reason="budget")
+            with open(CFG_PATH, encoding="utf-8") as handle:
+                raw = json.load(handle)
+            raw["usage_daily_budget"] = float(amount)
+            directory = os.path.dirname(os.path.abspath(CFG_PATH))
+            tmp = os.path.join(directory, f".{os.path.basename(CFG_PATH)}.{os.getpid()}.tmp")
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(raw, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+            os.replace(tmp, CFG_PATH)
+            try:
+                os.chmod(CFG_PATH, 0o600)
+            except OSError:
+                pass
+            CFG["usage_daily_budget"] = float(amount)
+        except Exception as error:
+            log("[budget] 保存失败:", traceback.format_exc(limit=2))
+            return f"预算没存上：{str(error)[:60]}"
+        if amount <= 0:
+            return "好，每日预算已取消，不再自动停。"
+        return f"好，每日预算改成 {amount:g}，超了当天就不再调模型。"
     muted, remain = MUTES.muted(window_key)
     if muted:
         return f"现在静音中，还剩 {commands_mod.human(remain)}。"

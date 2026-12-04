@@ -49,6 +49,28 @@ RECALL_HINT = re.compile(
     r"聊天记录|撤回|原图|那张图|那个链接|谁说过|什么时候说|回忆)"
 )
 
+# 「上次那个合同」常被说成「那个合同定了吗」，没有「记得/上次」也在问旧事。
+# 这里补一类触发：时间词 + 指示代词，或明确的「问过/说过」句式。
+# 宁可多查一次本地库，也不要答成「不知道」。
+RECALL_HINT_LOOSE = re.compile(
+    r"(?:昨天|前天|上周|上个?月|去年|那天|当时|前几?天|刚才)"
+    r".{0,12}(?:那个|那件|那次|那家|那人|说的|提的|聊的|那事儿)|"
+    r"(?:那个|那件|那次|那事儿|那笔).{0,10}(?:怎么样|定了吗|成了吗|怎么说|结果|进展|后来)|"
+    r"(?:你|我).{0,6}(?:问过|说过|提过|聊过)"
+)
+
+# 查询同义扩展：聊天里同一个意思有太多说法，逐一写进 _STOP 不现实。
+# 这些词只用于召回，不修改原文；命中差的会被稀有度权重压下去。
+_SYNONYMS = {
+    "合同": ("协议", "签约"),
+    "报销": ("发票", "费用"),
+    "会议": ("开会", "例会"),
+    "搬家": ("搬走", "新家", "租房"),
+    "发版": ("上线", "发布", "版本"),
+    "聚餐": ("吃饭", "饭局"),
+    "工资": ("薪水", "发薪"),
+}
+
 IMAGE_REQUEST = re.compile(
     r"(把|发|找|翻).{0,8}(那张|这张|之前|上次|刚才|原来|撤回).{0,6}(图|图片|照片|原图)|"
     r"(再|重)发.{0,4}(图|图片|照片|原图)|"
@@ -89,8 +111,23 @@ def _query_tokens(text):
     return kept
 
 
+def expand_query(text):
+    """在查询词上补同义词的二元组，提升「换了个说法」时的召回。"""
+    tokens = list(_query_tokens(text))
+    seen = set(tokens)
+    for word, aliases in _SYNONYMS.items():
+        if word in str(text or ""):
+            for alias in aliases:
+                for token in _query_tokens(alias):
+                    if token not in seen:
+                        seen.add(token)
+                        tokens.append(token)
+    return tokens[:32]
+
+
 def wants_archive(text):
-    return bool(RECALL_HINT.search(str(text or "")))
+    body = str(text or "")
+    return bool(RECALL_HINT.search(body) or RECALL_HINT_LOOSE.search(body))
 
 
 def wants_image(text):
@@ -638,7 +675,8 @@ class Brain:
         try:
             self.ensure()
             limit = max(1, min(200, int(limit or 40)))
-            tokens = _query_tokens(query)
+            # 同义扩展只用于召回；打分仍按稀有度，误召回的条目排不到前面。
+            tokens = expand_query(query)
             with _LOCK:
                 conn = self._connect()
                 try:
@@ -669,11 +707,14 @@ class Brain:
                         # 严格二元词没命中时退一步：把单字也放进来做 OR 召回。
                         # 「搬去杭州」和查询「搬家」只共享一个「搬」，但不该
                         # 因此完全搜不到；稀有度加权会把噪声排到后面。
+                        # 同义扩展会让 tokens 变长，不能用长度比较来判断要不要
+                        # 退；只要严格召回为空、且有新的单字可用，就补一次。
                         loose = [
-                            token for token in tokens_for(query) if token not in _STOP
+                            token for token in tokens_for(query)
+                            if token not in _STOP and token not in tokens
                         ]
-                        if len(loose) > len(tokens):
-                            tokens = loose[:24]
+                        if loose:
+                            tokens = (tokens + loose)[:24]
                             scores = self._postings(conn, tokens)
                     if not scores:
                         return []

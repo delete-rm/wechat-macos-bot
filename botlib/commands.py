@@ -31,6 +31,11 @@ CHECK = re.compile(r"^(?:体检|自检|检查配置|配置检查|诊断|doctor)[
 USAGE = re.compile(
     r"^(?:用量|花费|花了多少|今天花(?:了)?多少|token ?用量|额度|还剩多少额度)[?？]?$"
 )
+# 微信里直接改预算，出门在外也能给刷屏群踩刹车。
+BUDGET = re.compile(
+    r"^(?:预算|每日预算|每天预算|额度上限)\s*(?:改成|设为|设成|设置为|调成)?\s*"
+    r"(\d+(?:\.\d{1,2})?)?\s*(?:元|块)?[?？]?$"
+)
 
 UNITS = {"秒": 1, "分钟": 60, "分": 60, "小时": 3600, "时": 3600, "天": 86400}
 DEFAULT_SECONDS = 3600
@@ -47,6 +52,14 @@ def parse(text):
         return {"action": "check", "seconds": 0}
     if USAGE.match(body):
         return {"action": "usage", "seconds": 0}
+    match = BUDGET.match(body)
+    if match:
+        raw = match.group(1)
+        return {
+            "action": "budget",
+            "amount": float(raw) if raw else None,
+            "seconds": 0,
+        }
     # 「我先恢复一下状态」是在说别的事；恢复命令要短，且不能带「状态」。
     if UNMUTE.search(body) and len(body) <= 12 and "状态" not in body:
         return {"action": "unmute", "seconds": 0}
