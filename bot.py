@@ -3089,10 +3089,19 @@ def _send_text_bubbles(target, reply, at_list, quote=None):
         parts = [reply]
     if len(parts) <= 1:
         if quote and CFG.get("quote_reply", True):
-            return TRANSPORT.send_reply(
+            outcome = TRANSPORT.send_reply(
                 target, reply, quote=quote,
                 confirm_seconds=CFG["echo_confirm_seconds"],
-            ), 1
+            )
+            if not outcome.ok and not outcome.assumed:
+                # reply 段被上游拒（老版 onebot 不认、R3 直发只支持 text/pat 等）：
+                # 引用只是锦上添花，正文不能因此丢掉，退回普通文本重试一次。
+                log(f"[out] 引用发送失败（{outcome.state}），改发普通文本")
+                outcome = TRANSPORT.send(
+                    target, reply, at_list=at_list,
+                    confirm_seconds=CFG["echo_confirm_seconds"],
+                )
+            return outcome, 1
         return TRANSPORT.send(
             target, reply, at_list=at_list,
             confirm_seconds=CFG["echo_confirm_seconds"],
@@ -3117,6 +3126,12 @@ def _send_text_bubbles(target, reply, at_list, quote=None):
                 target, part, quote=quote,
                 confirm_seconds=CFG["echo_confirm_seconds"],
             )
+            if not outcome.ok and not outcome.assumed:
+                log(f"[out] 引用发送失败（{outcome.state}），第一条改发普通文本")
+                outcome = TRANSPORT.send(
+                    target, part, at_list=at_list,
+                    confirm_seconds=CFG["echo_confirm_seconds"],
+                )
         else:
             outcome = TRANSPORT.send(
                 target, part,

@@ -11,9 +11,10 @@ from botlib.transport import SendOutcome
 
 
 class FakeTransport:
-    def __init__(self, fail_at=None):
+    def __init__(self, fail_at=None, reply_outcome=None):
         self.sent = []
         self.fail_at = fail_at
+        self.reply_outcome = reply_outcome
         self.replies = []
 
     def send(self, target, text, at_list=None, at_wxid="", confirm_seconds=0.0):
@@ -26,6 +27,8 @@ class FakeTransport:
         self.replies.append({
             "target": target, "text": text, "quote": quote or {},
         })
+        if self.reply_outcome is not None:
+            return self.reply_outcome
         return SendOutcome(True, "accepted", "")
 
 
@@ -150,6 +153,47 @@ class SendBubbleTests(unittest.TestCase):
         self.assertEqual(reply_segment["data"]["reply_message"]["message_id"], "42")
         # 秒 → 毫秒，onebot 侧按毫秒再除回秒。
         self.assertEqual(reply_segment["data"]["reply_message"]["time"], 1764000000000)
+
+    def test_quote_rejected_falls_back_to_plain_text(self):
+        """上游不认 reply 段时，正文必须改用普通文本发出，不能整条丢掉。"""
+        bot.TRANSPORT = FakeTransport(
+            reply_outcome=SendOutcome(False, "bad-request", "unsupported segment")
+        )
+        bot.CFG["bubble_split"] = False
+        head = {"message_id": "42", "user_id": "wxid_a", "text": "在吗", "time": 1}
+        outcome, count = bot._send_text_bubbles("user:wxid_a", "在。", None, quote=head)
+        self.assertTrue(outcome.ok)
+        self.assertEqual(count, 1)
+        self.assertEqual(len(bot.TRANSPORT.replies), 1)
+        self.assertEqual(len(bot.TRANSPORT.sent), 1)
+        self.assertEqual(bot.TRANSPORT.sent[0]["text"], "在。")
+
+    def test_quote_unconfirmed_does_not_resend(self):
+        """回声未确认可能已经送达，再发普通文本就是重复。"""
+        bot.TRANSPORT = FakeTransport(
+            reply_outcome=SendOutcome(False, "unconfirmed", "no echo", assumed=True)
+        )
+        bot.CFG["bubble_split"] = False
+        head = {"message_id": "42", "user_id": "wxid_a", "text": "在吗", "time": 1}
+        outcome, _ = bot._send_text_bubbles("user:wxid_a", "在。", None, quote=head)
+        self.assertFalse(outcome.ok)
+        self.assertEqual(len(bot.TRANSPORT.sent), 0)
+
+    def test_first_bubble_quote_rejected_falls_back(self):
+        """分条时第一条引用失败，也要落到普通文本，且后续气泡照常发。"""
+        bot.TRANSPORT = FakeTransport(
+            reply_outcome=SendOutcome(False, "bad-request", "unsupported segment")
+        )
+        head = {"message_id": "42", "user_id": "wxid_a", "text": "在吗", "time": 1}
+        text = "明天下午三点开会。地点还是老地方，别迟到。"
+        outcome, count = bot._send_text_bubbles(
+            "group:1@chatroom", text, ["wxid_a"], quote=head
+        )
+        self.assertTrue(outcome.ok)
+        self.assertEqual(count, 2)
+        self.assertEqual(len(bot.TRANSPORT.replies), 1)
+        self.assertEqual(len(bot.TRANSPORT.sent), 2)
+        self.assertEqual(bot.TRANSPORT.sent[0]["at"], ["wxid_a"])
 
 
 if __name__ == "__main__":
