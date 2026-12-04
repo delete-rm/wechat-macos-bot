@@ -257,6 +257,27 @@ def run(state_dir=None):
         _check(items, "脱敏导出", export_check)
         _check(items, "配置体检", doctor_check)
 
+        def usage_check():
+            import tempfile as _tempfile
+
+            from . import usage
+
+            with _tempfile.TemporaryDirectory() as tmp:
+                book = usage.UsageBook(os.path.join(tmp, "usage.db"))
+                cfg = {"usage_input_price": 2.0, "usage_output_price": 4.0}
+                cost = book.record(
+                    cfg, {"prompt_tokens": 1000, "completion_tokens": 500}, "selftest"
+                )
+                summary = book.summary(since=0)
+                ok = (
+                    abs(cost - 0.004) < 1e-9
+                    and summary["calls"] >= 1
+                    and abs(usage.today_cost(book) - cost) < 1e-9
+                )
+            return ok, "记账与预算可算", f"本次 {cost:.4f}"
+
+        _check(items, "用量账本", usage_check)
+
         def ocr_check():
             from . import vision
 

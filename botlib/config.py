@@ -44,6 +44,27 @@ DEFAULTS = {
     "api_key": "",
     "temperature": 0.8,
     "max_tokens": 400,
+    # 用量与预算：单价按「每百万 token」计，币种只是展示文案。
+    # 0 = 不限制；设了之后当天额度用完会直接拒答，避免刷屏把账单打爆。
+    "usage_daily_budget": 0,
+    "usage_chat_daily_budget": 0,
+    # 预算用到这个比例后，聊天自动换成 background_model（便宜模型）。
+    # 0 = 不降级，只有到 100% 才硬停。
+    "usage_soft_ratio": 0,
+    "usage_input_price": 0,
+    "usage_output_price": 0,
+    "usage_prices": {},
+    # 备用模型：主模型连不上/被限流/网关 5xx 时按顺序接管。
+    # 每项写 `model`、`model|api_base` 或 `model|api_base|api_key`。
+    "llm_fallbacks": [],
+    "llm_fallback_enabled": True,
+    "llm_alert_enabled": True,
+    # 后台任务（摘要、纪要、画像、雷达）单独指定更便宜的模型；
+    # 留空 = 和聊天用同一个。
+    "background_model": "",
+    "background_api_base": "",
+    "background_api_key": "",
+    "background_fallbacks": [],
     # 触发
     "reply_private": True,
     "reply_group_when_at": False,
@@ -319,6 +340,45 @@ def normalize(raw, base_dir="."):
     cfg["quiet_hours"] = str(cfg.get("quiet_hours") or "").strip()
     cfg["max_replies_per_minute"] = max(0, _as_int(cfg.get("max_replies_per_minute"), 8))
     cfg["max_prompt_chars"] = _clamp(_as_int(cfg.get("max_prompt_chars"), 12000), 2000, 200000)
+    cfg["usage_daily_budget"] = _clamp(
+        _as_float(cfg.get("usage_daily_budget"), 0), 0, 1_000_000
+    )
+    cfg["usage_chat_daily_budget"] = _clamp(
+        _as_float(cfg.get("usage_chat_daily_budget"), 0), 0, 1_000_000
+    )
+    cfg["usage_soft_ratio"] = _clamp(
+        _as_float(cfg.get("usage_soft_ratio"), 0), 0, 1.0
+    )
+    cfg["usage_input_price"] = _clamp(
+        _as_float(cfg.get("usage_input_price"), 0), 0, 100_000
+    )
+    cfg["usage_output_price"] = _clamp(
+        _as_float(cfg.get("usage_output_price"), 0), 0, 100_000
+    )
+    prices = cfg.get("usage_prices")
+    cfg["usage_prices"] = prices if isinstance(prices, dict) else {}
+    fallbacks = cfg.get("llm_fallbacks")
+    if not isinstance(fallbacks, list):
+        fallbacks = []
+    clean = []
+    for item in fallbacks:
+        if isinstance(item, dict):
+            item = str(item.get("model") or "").strip()
+        item = str(item or "").strip()
+        if item and item not in clean:
+            clean.append(item[:300])
+    cfg["llm_fallbacks"] = clean[:5]
+    cfg["llm_fallback_enabled"] = bool(cfg.get("llm_fallback_enabled", True))
+    cfg["llm_alert_enabled"] = bool(cfg.get("llm_alert_enabled", True))
+    cfg["background_model"] = str(cfg.get("background_model") or "").strip()[:100]
+    cfg["background_api_base"] = str(cfg.get("background_api_base") or "").strip()[:300]
+    cfg["background_api_key"] = str(cfg.get("background_api_key") or "").strip()
+    bg_fallbacks = cfg.get("background_fallbacks")
+    if not isinstance(bg_fallbacks, list):
+        bg_fallbacks = []
+    cfg["background_fallbacks"] = [
+        str(item).strip()[:300] for item in bg_fallbacks if str(item or "").strip()
+    ][:5]
     cfg["memory_max_entries"] = _clamp(_as_int(cfg.get("memory_max_entries"), 40), 5, 500)
     cfg["memory_prompt_entries"] = _clamp(_as_int(cfg.get("memory_prompt_entries"), 3), 0, 20)
     cfg["profile_learning"] = bool(cfg.get("profile_learning", True))

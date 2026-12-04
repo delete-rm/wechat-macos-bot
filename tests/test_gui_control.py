@@ -423,6 +423,14 @@ class LivePollRosterApiTests(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertIsNone(data["poll"])
 
+    def test_usage_empty(self):
+        status, data = self.get("/api/usage?days=14")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["today"]["calls"], 0)
+        self.assertEqual(data["daily"], [])
+        self.assertIsNone(data["remaining"])
+
     def test_live_roster_empty(self):
         status, data = self.get("/api/live-roster?key=group:none@chatroom")
         self.assertEqual(status, 200)

@@ -11,7 +11,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -276,7 +279,223 @@ class EmptyReply(RuntimeError):
     """
 
 
-def complete(*, cfg, messages, timeout=120):
+_USAGE_HOOK = None
+_LOG_HOOK = None
+_CONTEXT = threading.local()
+
+# 熔断：同一个 (接口, 模型) 连续失败到阈值后，冷处理一段时间。
+# 没有它的时候，网关挂掉后每条消息都要先等一次超时再换备用模型，
+# 群里会连续几分钟全是「正在输入」；更糟的是有些网关按请求计费。
+_BREAKER_LOCK = threading.RLock()
+_BREAKER = {}
+_BREAKER_THRESHOLD = 3
+_BREAKER_COOLDOWN = 60.0
+_BREAKER_MAX_COOLDOWN = 15 * 60.0
+_BREAKER_PATH = ""
+
+
+def set_breaker_path(path):
+    """把熔断状态落到 state_dir，管理界面（另一个进程）也能看到。"""
+    global _BREAKER_PATH
+    _BREAKER_PATH = str(path or "")
+
+
+def _breaker_key(cfg):
+    return (
+        str(cfg.get("api_base") or "").rstrip("/"),
+        str(cfg.get("model") or ""),
+    )
+
+
+def breaker_status():
+    with _BREAKER_LOCK:
+        now = time.time()
+        return [
+            {
+                "api_base": key[0],
+                "model": key[1],
+                "fails": int(row.get("fails") or 0),
+                "open": float(row.get("until") or 0) > now,
+                "retry_in": max(0.0, float(row.get("until") or 0) - now),
+                "last": str(row.get("last") or "")[:160],
+            }
+            for key, row in _BREAKER.items()
+            if float(row.get("until") or 0) > now or int(row.get("fails") or 0) > 0
+        ]
+
+
+def _write_breaker():
+    path = _BREAKER_PATH
+    if not path:
+        return
+    try:
+        payload = json.dumps({"updated": time.time(), "items": breaker_status()})
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _breaker_open(cfg):
+    with _BREAKER_LOCK:
+        row = _BREAKER.get(_breaker_key(cfg)) or {}
+        return float(row.get("until") or 0) > time.time()
+
+
+def _breaker_fail(cfg, error):
+    key = _breaker_key(cfg)
+    with _BREAKER_LOCK:
+        row = _BREAKER.setdefault(key, {"fails": 0, "until": 0.0, "last": ""})
+        row["fails"] = int(row.get("fails") or 0) + 1
+        row["last"] = str(error)[:160]
+        if row["fails"] >= _BREAKER_THRESHOLD:
+            # 连续失败越久，冷却越久，但封顶 15 分钟，避免真恢复后要等太久。
+            factor = min(4, row["fails"] - _BREAKER_THRESHOLD + 1)
+            row["until"] = time.time() + min(
+                _BREAKER_MAX_COOLDOWN, _BREAKER_COOLDOWN * (2 ** (factor - 1))
+            )
+            _log(
+                f"[llm] {key[1]} 连续失败 {row['fails']} 次，"
+                f"暂停 {int(row['until'] - time.time())} 秒再试"
+            )
+    _write_breaker()
+
+
+def _breaker_ok(cfg):
+    key = _breaker_key(cfg)
+    with _BREAKER_LOCK:
+        row = _BREAKER.pop(key, None)
+    if row:
+        _write_breaker()
+
+
+def set_chat_context(chat_key=""):
+    """标记当前线程正在处理哪个会话，用于把花费归因到群/人。
+
+    用 thread-local 而不是全局：后台摘要是独立线程，不能把它的花费算到
+    正在聊天的那个群头上。
+    """
+    _CONTEXT.chat_key = str(chat_key or "")[:120]
+
+
+def chat_context():
+    return getattr(_CONTEXT, "chat_key", "")
+
+
+def set_usage_hook(hook):
+    """注册用量回调 hook(usage, model)。失败也不该影响调用方。"""
+    global _USAGE_HOOK
+    _USAGE_HOOK = hook
+
+
+def set_log_hook(hook):
+    """注册日志回调，降级时把「换了哪个模型」写进 bot 日志。"""
+    global _LOG_HOOK
+    _LOG_HOOK = hook
+
+
+def _log(message):
+    hook = _LOG_HOOK
+    if hook is None:
+        return
+    try:
+        hook(str(message))
+    except Exception:
+        pass
+
+
+def _record_usage(payload, cfg, ms=0.0, ok=True):
+    hook = _USAGE_HOOK
+    if hook is None:
+        return
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict) and ok:
+        return
+    try:
+        hook(
+            dict(usage or {}),
+            str(cfg.get("model") or ""),
+            float(ms),
+            bool(ok),
+            chat_context(),
+        )
+    except Exception:
+        pass
+
+
+def _fallback_chain(cfg):
+    """把 `llm_fallbacks` 解析成一组可用的 cfg。
+
+    每项格式：`model` 或 `model|api_base` 或 `model|api_base|api_key`。
+    缺的字段沿用主模型配置；空项和与主模型完全相同的项会被跳过。
+    """
+    raw = cfg.get("llm_fallbacks")
+    if not isinstance(raw, list):
+        return []
+    primary_key = (cfg.get("model"), cfg.get("api_base"), cfg.get("api_key"))
+    seen = {primary_key}
+    chain = []
+    for item in raw:
+        if isinstance(item, dict):
+            model = str(item.get("model") or "").strip()
+            base = str(item.get("api_base") or "").strip()
+            key = str(item.get("api_key") or "").strip()
+        else:
+            parts = [part.strip() for part in str(item or "").split("|")]
+            model = parts[0] if parts else ""
+            base = parts[1] if len(parts) > 1 else ""
+            key = parts[2] if len(parts) > 2 else ""
+        if not model:
+            continue
+        candidate = dict(cfg)
+        candidate["model"] = model
+        if base:
+            candidate["api_base"] = base
+        if key:
+            candidate["api_key"] = key
+        mark = (candidate["model"], candidate["api_base"], candidate["api_key"])
+        if mark in seen:
+            continue
+        seen.add(mark)
+        chain.append(candidate)
+    return chain
+
+
+def background_cfg(cfg, **overrides):
+    """后台任务（摘要/纪要/画像/雷达）用的配置。
+
+    聊天回复必须快、必须稳，用主模型；后台批量任务只是整理，把
+    `background_model` 填上就能整体降本。它同样享受 `llm_fallbacks`，
+    但不会反向占用主模型。
+    """
+    model = str(cfg.get("background_model") or "").strip()
+    result = dict(cfg)
+    if model:
+        result["model"] = model
+        base = str(cfg.get("background_api_base") or "").strip()
+        key = str(cfg.get("background_api_key") or "").strip()
+        if base:
+            result["api_base"] = base
+        if key:
+            result["api_key"] = key
+        # 备用模型是相对主模型的；后台模型可以用自己的一套，避免串台。
+        result["llm_fallbacks"] = list(cfg.get("background_fallbacks") or [])
+    result.update(overrides)
+    return result
+
+
+class ModelUnavailable(RuntimeError):
+    """主模型不可用，且没有可用备用模型时抛出，附带最后一次错误。"""
+
+
+def _post(cfg, messages, timeout):
+    started = time.monotonic()
+
+    def elapsed_ms():
+        return (time.monotonic() - started) * 1000.0
+
     body = json.dumps(
         {
             "model": cfg["model"],
@@ -296,17 +515,70 @@ def complete(*, cfg, messages, timeout=120):
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.load(response)
+            raw_body = response.read()
+        # 网关 200 但返回 HTML/空体时，json.load 会抛 JSONDecodeError；
+        # 它是 ValueError 的子类，原来的 except 只抓 OSError，会一路冒到
+        # 调用方而绕过降级——这种「假成功」比 5xx 更常见。
+        payload = json.loads(raw_body.decode("utf-8", "ignore") or "{}")
+    except ValueError as error:
+        _record_usage(None, cfg, elapsed_ms(), ok=False)
+        raise RuntimeError(f"模型返回的不是 JSON：{str(error)[:120]}") from error
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", "ignore")[:200]
+        _record_usage(None, cfg, elapsed_ms(), ok=False)
         raise RuntimeError(f"模型接口 {error.code}：{detail}") from error
     except urllib.error.URLError as error:
+        _record_usage(None, cfg, elapsed_ms(), ok=False)
         raise RuntimeError(f"连不上模型接口：{error.reason}") from error
+    except (TimeoutError, OSError) as error:
+        _record_usage(None, cfg, elapsed_ms(), ok=False)
+        raise RuntimeError(f"模型接口超时或断开：{error}") from error
     try:
         choice = payload["choices"][0]
         content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as error:
+        _record_usage(None, cfg, elapsed_ms(), ok=False)
         raise RuntimeError(f"模型返回格式异常：{str(payload)[:200]}") from error
+    _record_usage(payload, cfg, elapsed_ms())
+    return payload, choice, content
+
+
+def complete(*, cfg, messages, timeout=120):
+    """调用主模型；出错时按 `llm_fallbacks` 顺序尝试备用模型。
+
+    只对「网络/网关/限流/服务端异常」降级。空回复（推理耗尽预算）不降级，
+    由调用方抬高 max_tokens 重试，否则会把问题掩盖成另一个模型也不说话。
+    """
+    chain = _fallback_chain(cfg) if cfg.get("llm_fallback_enabled", True) else []
+    last = None
+    for candidate in [cfg] + chain:
+        if _breaker_open(candidate):
+            _log(f"[llm] {candidate.get('model')} 正在冷却，跳过")
+            continue
+        if candidate is not cfg:
+            _log(
+                f"[llm] {cfg.get('model')} 不可用"
+                f"（{str(last)[:80] if last else '正在冷却'}），"
+                f"改用备用 {candidate.get('model')}"
+            )
+        try:
+            payload, choice, content = _post(candidate, messages, timeout)
+            _breaker_ok(candidate)
+            cfg = candidate
+            break
+        except RuntimeError as error:
+            last = error
+            _breaker_fail(candidate, error)
+    else:
+        if last is None:
+            raise RuntimeError("所有模型都在熔断冷却中，暂时没有可用的模型")
+        # 主模型本身就没配备用时，保持原始异常类型，调用方原来的日志不变。
+        if chain:
+            raise ModelUnavailable(
+                f"主模型和 {len(chain)} 个备用模型都失败，最后一次：{last}"
+            ) from last
+        raise last
+
     text = str(content or "").strip()
     if text:
         return text

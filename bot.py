@@ -40,6 +40,7 @@ from botlib import config as config_mod
 from botlib import control as control_mod
 from botlib import eventsig
 from botlib import gate, llm, media
+from botlib import localreply as localreply_mod
 from botlib import imgcache as imgcache_mod
 from botlib import imageindex as imageindex_mod
 from botlib.outbox import Outbox
@@ -102,6 +103,7 @@ from botlib import bulletin as bulletin_mod
 from botlib import repush as repush_mod
 from botlib import silent as silent_mod
 from botlib import noticewatch as noticewatch_mod
+from botlib import usage as usage_mod
 from botlib import radar as radar_mod
 from botlib import replay as replay_mod
 from botlib import threads as threads_mod
@@ -176,6 +178,200 @@ def log(*parts):
             pass
 
 
+def _usage_day():
+    return time.strftime("%Y-%m-%d", time.localtime())
+
+
+def _refresh_usage_spent(force=False):
+    """今日已花。跨天或首次调用时从账本重算，之后靠回调累加。"""
+    day = _usage_day()
+    if force or USAGE_STATE["day"] != day:
+        try:
+            start = usage_mod.day_start()
+            USAGE_STATE["spent"] = USAGE.summary(
+                since=start, until=start + 86400
+            )["cost"]
+        except Exception:
+            USAGE_STATE["spent"] = 0.0
+        USAGE_STATE["day"] = day
+    return float(USAGE_STATE["spent"])
+
+
+def _on_llm_usage(usage, model, ms=0.0, ok=True, chat_key=""):
+    """模型调用完成后记账。失败只记日志，绝不影响回复。"""
+    try:
+        cost = USAGE.record(CFG, usage, model, ms=ms, ok=ok, chat_key=chat_key)
+        day = _usage_day()
+        if USAGE_STATE["day"] != day:
+            _refresh_usage_spent(force=True)
+        else:
+            USAGE_STATE["spent"] = float(USAGE_STATE["spent"]) + float(cost)
+    except Exception:
+        log("[usage] 记账失败:", traceback.format_exc(limit=2))
+    if not ok:
+        _maybe_model_alert()
+
+
+MODEL_ALERT_STATE = {"last": 0.0}
+MODEL_ALERT_LOCK = threading.Lock()
+
+
+def _maybe_model_alert():
+    """主模型连续失败到熔断时，私聊管理员一次。
+
+    日志只有打开界面才看得到；网关挂了而人不在电脑前，最需要的是手机
+    上收到一条「模型挂了，已切备用」。30 分钟内只提醒一次。
+    """
+    if not CFG.get("llm_alert_enabled", True):
+        return
+    target = str(CFG.get("admin_target") or "").strip()
+    if not target:
+        return
+    try:
+        opened = [row for row in llm.breaker_status() if row.get("open")]
+    except Exception:
+        return
+    if not opened:
+        return
+    now = time.time()
+    with MODEL_ALERT_LOCK:
+        if now - float(MODEL_ALERT_STATE["last"] or 0) < 30 * 60:
+            return
+        MODEL_ALERT_STATE["last"] = now
+    names = "、".join(str(row.get("model") or "?") for row in opened[:3])
+    body = (
+        f"模型接口连续失败，已暂停：{names}。\n"
+        "有备用模型会自动接管；没有的话我会回一句「晚点再回你」，不会硬编答案。\n"
+        "在管理界面「用量与花费」可以看失败详情。"
+    )
+
+    def worker():
+        try:
+            notify_mod.send(CFG, TRANSPORT, target, body, log=log)
+        except Exception:
+            log("[llm] 告警发送失败:", traceback.format_exc(limit=2))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def usage_budget_left():
+    """今天还剩多少额度。没设预算时返回 None（表示不限制）。"""
+    budget = float(CFG.get("usage_daily_budget") or 0)
+    if budget <= 0:
+        return None
+    return max(0.0, budget - _refresh_usage_spent())
+
+
+def usage_blocked():
+    """预算是否已经用尽。返回 (blocked, 说明文本)。"""
+    left = usage_budget_left()
+    if left is None:
+        return False, ""
+    if left > 0:
+        return False, ""
+    return True, (
+        f"今天的模型额度（{CFG.get('usage_daily_budget')}）已经用完了，"
+        "先不调模型。需要的话在管理界面调高预算，或明天再用。"
+    )
+
+
+def chat_budget_blocked(chat_key):
+    """单个会话的每日上限。刷屏群不该把整天的额度吃光。
+
+    返回 (blocked, 说明文本)。没设上限、或这个会话还没超，都放行。
+    """
+    limit = float(CFG.get("usage_chat_daily_budget") or 0)
+    if limit <= 0 or not chat_key:
+        return False, ""
+    try:
+        start = usage_mod.day_start()
+        spent = USAGE.summary(
+            since=start, until=start + 86400, chat_key=chat_key
+        )["cost"]
+    except Exception:
+        return False, ""
+    if spent < limit:
+        return False, ""
+    log(f"[usage] {chat_key} 今日已花 {spent:.4f}，超过单会话上限 {limit:g}")
+    return True, (
+        f"这个会话今天的模型额度（{limit:g}）用完了，先不调模型。"
+        "明天会自动恢复；需要的话在管理界面调高单会话上限。"
+    )
+
+
+def chat_cfg(window_key=""):
+    """这一轮该用哪套模型配置。
+
+    预算用到 `usage_soft_ratio` 后自动降级到便宜模型继续服务，而不是等到
+    100% 直接一句「额度用完」。刷屏把额度吃掉一半时，聊天质量降一点，
+    总比突然失联好。没配 background_model 时原样返回主配置。
+    """
+    try:
+        ratio = float(CFG.get("usage_soft_ratio") or 0)
+        budget = float(CFG.get("usage_daily_budget") or 0)
+        if ratio <= 0 or budget <= 0:
+            return CFG
+        if not str(CFG.get("background_model") or "").strip():
+            return CFG
+        spent = _refresh_usage_spent()
+        if spent < budget * ratio:
+            return CFG
+        if USAGE_SOFT_STATE.get("logged_day") != _usage_day():
+            USAGE_SOFT_STATE["logged_day"] = _usage_day()
+            log(
+                f"[usage] 今日已花 {spent:.4f}/{budget:g}，超过柔性阈值 "
+                f"{ratio:.0%}，聊天改用 {CFG.get('background_model')}"
+            )
+        return llm.background_cfg(CFG)
+    except Exception:
+        return CFG
+
+
+def usage_status():
+    """给界面和「今天花了多少」用的用量快照。"""
+    try:
+        start = usage_mod.day_start()
+        today = USAGE.summary(since=start, until=start + 86400)
+        month = USAGE.summary(since=start - 29 * 86400)
+    except Exception:
+        return {"ok": False}
+    budget = float(CFG.get("usage_daily_budget") or 0)
+    return {
+        "ok": True,
+        "today": today,
+        "month": month,
+        "budget": budget,
+        "chat_budget": float(CFG.get("usage_chat_daily_budget") or 0),
+        "remaining": max(0.0, budget - today["cost"]) if budget > 0 else None,
+        "priced": bool(
+            float(CFG.get("usage_input_price") or 0)
+            or float(CFG.get("usage_output_price") or 0)
+            or CFG.get("usage_prices")
+        ),
+        "day": usage_mod.day_start(),
+    }
+
+
+# 额度用完时只在每个会话说一次，避免群里每条消息都回一句「额度用完了」。
+# 键是 chat_key，值是上次提示时间。
+_BUDGET_NOTICES = {}
+_BUDGET_NOTICE_GAP = 30 * 60
+
+
+def _budget_notice(chat_key, text):
+    now = time.time()
+    key = str(chat_key or "")
+    last = float(_BUDGET_NOTICES.get(key) or 0)
+    if now - last < _BUDGET_NOTICE_GAP:
+        return ""
+    _BUDGET_NOTICES[key] = now
+    if len(_BUDGET_NOTICES) > 500:
+        cutoff = now - _BUDGET_NOTICE_GAP
+        for stale in [k for k, ts in _BUDGET_NOTICES.items() if ts < cutoff]:
+            _BUDGET_NOTICES.pop(stale, None)
+    return text
+
+
 # ---------------------------------------------------------------- 单例
 
 STATE_DIR = CFG["state_dir"]
@@ -246,6 +442,11 @@ HANDOFF = handoff_mod.HandoffBook(os.path.join(STATE_DIR, "handoff.json"))
 WEEKLY_PUSH = weeklypush_mod.WeeklyState(os.path.join(STATE_DIR, "weekly_push.json"))
 # 同一张截图只 OCR 一次：按文件内容 sha1 缓存文字，30 天或 400 张后清理。
 OCR_CACHE = ocrcache_mod.OcrCache(os.path.join(STATE_DIR, "ocr_cache"))
+# 用量账本：每次模型调用的 token 与花费。只存数字，不存 prompt。
+USAGE = usage_mod.UsageBook(os.path.join(STATE_DIR, "usage.db"))
+# 今日已花：启动时读一次，之后每次调用累加，避免每轮都查库。
+USAGE_STATE = {"day": "", "spent": 0.0}
+USAGE_SOFT_STATE = {"logged_day": ""}
 # 速览卡：群规/最新公告/最近结论压成一小段，每轮跟着 system 走。
 # 按会话缓存 120 秒，内容没变就不重新拼。
 GLANCE_CACHE = {}
@@ -758,6 +959,19 @@ def _background_search(messages):
 
 
 def reply_for_window(window, messages, first_turn):
+    # 这一轮的花费归到这个会话上，用量面板才能回答「哪个群最费钱」。
+    try:
+        llm.set_chat_context(getattr(window, "key", ""))
+    except Exception:
+        llm.set_chat_context("")
+    # 先看预算：超了就直接回一句人话，连上下文都不必拼，省下检索和 OCR。
+    blocked, reason = usage_blocked()
+    if blocked:
+        log("[usage] 今日额度已用完，跳过本轮模型调用")
+        return _budget_notice(getattr(window, "key", ""), reason)
+    blocked, reason = chat_budget_blocked(getattr(window, "key", ""))
+    if blocked:
+        return _budget_notice(getattr(window, "key", ""), reason)
     try:
         memory_text = MEMORY.context_for_prompt(
             entries=CFG["memory_prompt_entries"],
@@ -860,15 +1074,17 @@ def reply_for_window(window, messages, first_turn):
         persona=persona,
         extra_persona=extra_persona,
     )
+    # 预算接近上限时自动换便宜模型；到 100% 才硬停（在函数开头判断）。
+    call_cfg = chat_cfg(getattr(window, "key", ""))
     try:
-        raw = llm.complete(cfg=CFG, messages=prompt)
+        raw = llm.complete(cfg=call_cfg, messages=prompt)
     except llm.EmptyReply as error:
         # 推理模型会把 max_tokens 先花在 thinking 上。遇到这种情况把预算抬上去
         # 重试一次，而不是静默丢掉这条回复——用户看到的应该是"机器人在想"，
         # 不是"机器人不理我"。
         bumped = max(int(CFG.get("max_tokens") or 400), 100) * 4
         log(f"[ai] {error}；提高到 {bumped} 重试一次")
-        raw = llm.complete(cfg=dict(CFG, max_tokens=bumped), messages=prompt)
+        raw = llm.complete(cfg=dict(call_cfg, max_tokens=bumped), messages=prompt)
 
     # 把这一轮出现过的名字交给清洗：模型偶尔会把「小王：」当成回复开头。
     # incoming 也一并传：模型还会把对方原话复述一遍再回答，微信里像自问自答。
@@ -1550,6 +1766,27 @@ def _maybe_admin_command(window_key, head, messages):
                 f"- [{item['level']}] {item['title']}：{item['fix'] or item['detail']}"
             )
         return "\n".join(lines)
+    if command["action"] == "usage":
+        data = usage_status()
+        if not data.get("ok"):
+            return "用量账本还读不出来，看看日志。"
+        today = data["today"]
+        lines = [
+            f"今天：{today['calls']} 次调用，"
+            f"{today['prompt_tokens'] + today['completion_tokens']} tokens。"
+        ]
+        if data.get("priced"):
+            lines.append(f"花费约 {today['cost']:.4f}（本月 {data['month']['cost']:.4f}）")
+        else:
+            lines.append("还没配单价，只记 token 不算钱；在管理界面填单价后就能看花费。")
+        if data.get("budget"):
+            left = data["remaining"]
+            lines.append(
+                f"今日预算 {data['budget']:g}，还剩 {left:.4f}。"
+                if left and left > 0
+                else f"今日预算 {data['budget']:g} 已用完，暂时不调模型。"
+            )
+        return "\n".join(lines)
     muted, remain = MUTES.muted(window_key)
     if muted:
         return f"现在静音中，还剩 {commands_mod.human(remain)}。"
@@ -1597,7 +1834,9 @@ def _maybe_minutes(window_key, messages):
     if CFG.get("minutes_use_model", True) and data.get("stats", {}).get("messages"):
         try:
             summary = llm.complete(
-                cfg=dict(CFG, max_tokens=max(300, int(CFG.get("max_tokens") or 400))),
+                cfg=llm.background_cfg(
+                    CFG, max_tokens=max(300, int(CFG.get("max_tokens") or 400))
+                ),
                 messages=[
                     {"role": "system", "content": "你只根据给定材料写纪要，不补充任何未出现的事实。"},
                     {"role": "user", "content": minutes_mod.build_prompt(data)},
@@ -2497,8 +2736,16 @@ def handle_turn(window_key, messages, source):
             "%s: %s" % (type(error).__name__, error),
             "\n" + traceback.format_exc(limit=3).rstrip(),
         )
-        release_handoff(window_key)
-        return
+        # 模型全挂时不要彻底沉默。只在被 @ / 私聊时回一句本地的，
+        # 群里主动接话仍然安静——故障时刷屏比不回更糟。
+        reply = ""
+        if chat_type == "private" or is_at:
+            reply = localreply_mod.reply(
+                _archive_query(messages), key=window_key
+            )
+        if not reply:
+            release_handoff(window_key)
+            return
     finally:
         with INFLIGHT_LOCK:
             current = INFLIGHT.get(window_key)
@@ -2628,6 +2875,7 @@ def _maybe_care(window_key, head, chat_type, messages):
 
 def _send_care(window_key, target, chat_type, head, hits):
     """生成并发送一条主动关心。发出去才记账，失败下轮还能再试。"""
+    llm.set_chat_context(window_key)
     persona, extra_persona = PROMPTS.resolve(window_key, CFG.get("persona"))
     prompt = care_mod.build_prompt(hits, CFG.get("care_style") or "gentle")
     messages = llm.compose_messages(
@@ -2852,6 +3100,7 @@ def send_night(key, target, chat_type, window=None):
     但清洗（去 Markdown/去前缀）和发送通道必须复用，否则会出现
     "别的回复干净、就晚安带星号"这种不一致。
     """
+    llm.set_chat_context(key)
     persona, extra_persona = PROMPTS.resolve(key, CFG.get("persona"))
     low = night_mod.still_low(window)
     prompt = night_mod.build_prompt(
@@ -3728,6 +3977,7 @@ def followup_loop():
 def _ask_followup(item):
     """在待办对应的会话里发一句跟进。成功返回 True。"""
     key = str(item.get("chat_key") or "")
+    llm.set_chat_context(key)
     chat_type = "group" if key.startswith("group:") else "private"
     target = key.split(":", 1)[1] if ":" in key else key
     if not target:
@@ -3735,7 +3985,7 @@ def _ask_followup(item):
     prompt = followup_mod.build_prompt(item)
     try:
         raw = llm.complete(
-            cfg=CFG,
+            cfg=llm.background_cfg(CFG),
             messages=[
                 {"role": "system", "content": CFG.get("persona") or ""},
                 {"role": "system", "content": prompt},
@@ -3813,13 +4063,16 @@ def build_daily_digest(*, use_model=None, now=None):
 
     模型失败就退回纯统计，不重试——摘要晚点发无所谓，卡住线程更糟。
     """
+    llm.set_chat_context("")
     buckets = digest_mod.collect(BRAIN, now=now, chats=_digest_chats())
     want_model = CFG.get("digest_use_model", True) if use_model is None else bool(use_model)
     summary = ""
     if want_model and buckets:
         try:
             summary = llm.complete(
-                cfg=dict(CFG, max_tokens=max(400, int(CFG.get("max_tokens") or 400))),
+                cfg=llm.background_cfg(
+                    CFG, max_tokens=max(400, int(CFG.get("max_tokens") or 400))
+                ),
                 messages=[
                     {"role": "system", "content": "你是一个做事干练的助理，只写事实，不写客套话。"},
                     {"role": "user", "content": digest_mod.build_prompt(buckets)},
@@ -4039,6 +4292,7 @@ def _morning_chat_filter():
 
 def build_morning_brief(*, use_model=None, now=None):
     """生成晨间简报。返回 {ok, text, data, used_model}。"""
+    llm.set_chat_context("")
     data = morning_mod.collect(
         BRAIN, now=now, start_hour=CFG.get("morning_start_hour", 23)
     )
@@ -4054,7 +4308,7 @@ def build_morning_brief(*, use_model=None, now=None):
     if want_model and data.get("total"):
         try:
             summary = llm.complete(
-                cfg=dict(
+                cfg=llm.background_cfg(
                     CFG,
                     max_tokens=max(500, int(CFG.get("max_tokens") or 400)),
                 ),
@@ -4374,6 +4628,7 @@ def status():
         },
         "image_store": _image_store_status(),
         "outbox": OUTBOX.status(),
+        "usage": usage_status(),
         "inbound": {
             "total": INBOUND_STATS["total"],
             "last_event_at": last_event or None,
@@ -4447,6 +4702,14 @@ def main():
     except instance_mod.InstanceBusy as error:
         log("[err]", error)
         return 1
+    # 用量账本：挂在模型客户端上，每次调用自动记账。
+    llm.set_usage_hook(_on_llm_usage)
+    llm.set_log_hook(log)
+    llm.set_breaker_path(os.path.join(STATE_DIR, "llm_breaker.json"))
+    _refresh_usage_spent(force=True)
+    budget = float(CFG.get("usage_daily_budget") or 0)
+    if budget > 0:
+        log(f"[usage] 今日已花 {USAGE_STATE['spent']:.4f}，预算 {budget:g}/天")
     threading.Thread(target=archive_loop, daemon=True).start()
     threading.Thread(target=followup_loop, daemon=True).start()
     threading.Thread(target=digest_loop, daemon=True).start()

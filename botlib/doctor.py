@@ -123,6 +123,42 @@ def check(cfg):
         add("ok", "tts_backend", "语音回复使用 auto",
             "会按平台挑后端；首次使用请先试听。")
 
+    # 预算填了但价格全是 0，是产品上最容易踩的坑：用户以为设了「每天 5 块」，
+    # 实际账本永远算出 0，预算闸门也就永远不触发。
+    budget = float(cfg.get("usage_daily_budget") or 0)
+    chat_budget = float(cfg.get("usage_chat_daily_budget") or 0)
+    priced = bool(
+        float(cfg.get("usage_input_price") or 0)
+        or float(cfg.get("usage_output_price") or 0)
+        or cfg.get("usage_prices")
+    )
+    if (budget > 0 or chat_budget > 0) and not priced:
+        add("error", "usage_input_price", "设了预算但没填单价",
+            "花费会永远算成 0，预算闸门不会生效。",
+            "按网关账单填「输入/输出单价（每百万 token）」。")
+    if priced and not (budget > 0 or chat_budget > 0):
+        add("warn", "usage_daily_budget", "记了花费但没设预算",
+            "能看到每天花多少，但刷屏时不会自动止损。",
+            "建议设一个每日预算，例如 5。")
+
+    # 备用模型写错（例如只剩一个 model 名但对不上网关）不会报错，只会在
+    # 主模型挂掉那一刻才发现没人接班。这里提前指出来。
+    fallbacks = cfg.get("llm_fallbacks")
+    if cfg.get("llm_fallback_enabled", True) and not fallbacks:
+        add("ok", "llm_fallbacks", "没有备用模型",
+            "主网关抖动时只能等它恢复。", "可加一个同网关的其他模型兜底。")
+    elif isinstance(fallbacks, list):
+        for item in fallbacks:
+            text = str(item or "").strip()
+            if text.count("|") >= 1 and "://" not in text:
+                add("warn", "llm_fallbacks", "备用模型接口地址可疑",
+                    f"当前是 {text[:40]}", "写成 model|http://host/v1 或只写 model。")
+
+    bg = str(cfg.get("background_model") or "").strip()
+    if bg and bg == str(cfg.get("model") or "").strip():
+        add("ok", "background_model", "后台任务与聊天用同一模型",
+            "不会额外降本，但也不会出错。")
+
     errors = sum(1 for item in items if item["level"] == "error")
     warns = sum(1 for item in items if item["level"] == "warn")
     score = max(0, 100 - errors * 20 - warns * 5)

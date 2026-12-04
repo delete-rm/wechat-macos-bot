@@ -35,6 +35,15 @@ class RadarScoreTests(unittest.TestCase):
         points, _ = radar.score("这个怎么弄")
         self.assertLess(points, 4)
 
+    def test_direct_assignment_scores_high(self):
+        points, reasons = radar.score("这个今天必须给我")
+        self.assertGreaterEqual(points, 4)
+        self.assertIn("被指派", reasons)
+
+    def test_plain_today_is_not_assignment(self):
+        points, _ = radar.score("今天天气不错")
+        self.assertLess(points, 4)
+
     def test_empty_text_scores_zero(self):
         self.assertEqual(radar.score("   ")[0], 0)
 

@@ -156,10 +156,11 @@
   .chip-add { display: flex; gap: 6px; }
   .chip-add input { flex: 1; }
 
-  button {
+  button, .btn {
     font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 7px;
     border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer;
     transition: background .12s, border-color .12s;
+    text-decoration: none; display: inline-block;
   }
   button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 8%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
   button:disabled { opacity: .45; cursor: not-allowed; }
@@ -455,6 +456,24 @@
           <span class="status-line" id="health-msg"></span>
         </div>
         <div class="brain-hits" id="health-list"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">用量与花费</span><span id="usage-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:2px">
+          每次模型调用的 token 和花费都记在本地，不存 prompt 内容。
+          单价在左侧「身份与模型」里填；设了每日预算后，超了当天就不再调模型。
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button id="btn-usage" class="primary">刷新</button>
+          <a id="usage-csv" class="btn" href="/api/usage.csv?days=90" download>导出 CSV</a>
+          <span class="status-line" id="usage-msg"></span>
+        </div>
+        <div class="brain-hits" id="usage-list">
+          <div class="empty">点「刷新」看今天和最近 30 天。</div>
+        </div>
       </div>
     </section>
 
@@ -2093,6 +2112,8 @@ function renderInsights(data) {
 
 let doctorBuilt = false;
 let backupBuilt = false;
+let usageBuilt = false;
+let usageLoaded = false;
 
 function renderDoctor(data) {
   const box = $("doctor-list");
@@ -2175,6 +2196,167 @@ function renderBackups(data) {
 async function loadBackups() {
   const data = await api("/api/backups");
   renderBackups(data);
+}
+
+function fmtMoney(value) {
+  const num = Number(value || 0);
+  if (!num) return "0";
+  return num >= 1 ? num.toFixed(2) : num.toFixed(4);
+}
+
+function fmtTokens(value) {
+  const num = Number(value || 0);
+  if (num >= 1000000) return (num / 1000000).toFixed(2) + "M";
+  if (num >= 1000) return (num / 1000).toFixed(1) + "k";
+  return String(num);
+}
+
+function renderUsage(data) {
+  const box = $("usage-list");
+  const meta = $("usage-meta");
+  const msg = $("usage-msg");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    meta.textContent = "";
+    msg.className = "status-line bad";
+    msg.textContent = (data && data.error) || "读取失败";
+    return;
+  }
+  const today = data.today || {};
+  const month = data.month || {};
+  const budget = Number(data.budget || 0);
+  const chatBudget = Number(data.chat_budget || 0);
+  meta.textContent = budget > 0
+    ? `今日 ${fmtMoney(today.cost)} / 预算 ${fmtMoney(budget)}`
+      + (chatBudget > 0 ? ` · 单会话 ${fmtMoney(chatBudget)}` : "")
+    : (chatBudget > 0 ? `单会话上限 ${fmtMoney(chatBudget)}` : "未设每日预算");
+  msg.className = "status-line" + (data.priced ? " ok" : "");
+  msg.textContent = data.priced
+    ? ""
+    : "还没填单价，只能统计 token，花费显示为 0";
+
+  if (today.failed) {
+    const failRow = el("div", { class: "brain-hit" });
+    failRow.append(el("div", { class: "bmeta" },
+      el("span", { class: "btag bad", text: "失败" }),
+      el("span", { text: ` 今天 ${today.failed} 次调用失败，网关可能在抖；日志里搜 [llm]` })
+    ));
+    box.append(failRow);
+  }
+  const head = el("div", { class: "brain-hit" });
+  head.append(el("div", { class: "bmeta" },
+    el("span", { class: "btag", text: "今天" }),
+    el("span", {
+      text: ` ${today.calls || 0} 次调用 · 输入 ${fmtTokens(today.prompt_tokens)}`
+        + ` / 输出 ${fmtTokens(today.completion_tokens)} · ${fmtMoney(today.cost)}`
+        + (today.avg_ms ? ` · 平均 ${(today.avg_ms / 1000).toFixed(1)}s` : ""),
+    })
+  ));
+  if (budget > 0) {
+    const left = data.remaining === null || data.remaining === undefined
+      ? budget : Number(data.remaining);
+    head.append(el("div", { class: "btext", text:
+      `剩余额度 ${fmtMoney(left)}` + (left <= 0 ? " · 今天的模型调用已暂停" : "") }));
+  }
+  box.append(head);
+
+  const monthRow = el("div", { class: "brain-hit" });
+  monthRow.append(el("div", { class: "bmeta" },
+    el("span", { class: "btag", text: "近 30 天" }),
+    el("span", {
+      text: ` ${month.calls || 0} 次 · 输入 ${fmtTokens(month.prompt_tokens)}`
+        + ` / 输出 ${fmtTokens(month.completion_tokens)} · ${fmtMoney(month.cost)}`,
+    })
+  ));
+  box.append(monthRow);
+
+  const models = data.models || [];
+  if (models.length) {
+    box.append(el("div", { class: "status-line", text: "按模型（近 30 天）" }));
+    for (const item of models) {
+      const row = el("div", { class: "brain-hit" });
+      row.append(el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: item.model || "未标注" }),
+        el("span", {
+          text: ` ${item.calls} 次 · 输入 ${fmtTokens(item.prompt_tokens)}`
+            + ` / 输出 ${fmtTokens(item.completion_tokens)} · ${fmtMoney(item.cost)}`,
+        })
+      ));
+      box.append(row);
+    }
+  }
+
+  const daily = (data.daily || []).slice(-14).reverse();
+  if (daily.length) {
+    box.append(el("div", { class: "status-line", text: "最近每日花费" }));
+    for (const day of daily) {
+      const row = el("div", { class: "brain-hit" });
+      row.append(el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: day.day }),
+        el("span", {
+          text: ` ${day.calls} 次 · ${fmtTokens(day.prompt_tokens)} 输入`
+            + ` · ${fmtMoney(day.cost)}`,
+        })
+      ));
+      box.append(row);
+    }
+  }
+
+  const chats = data.chats || [];
+  if (chats.length) {
+    box.append(el("div", { class: "status-line", text: "按会话（近 30 天）" }));
+    for (const item of chats.slice(0, 8)) {
+      const row = el("div", { class: "brain-hit" });
+      row.append(el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: item.chat_name || item.chat_key }),
+        el("span", {
+          text: ` ${item.calls} 次 · ${fmtTokens(item.prompt_tokens)} 输入`
+            + ` / ${fmtTokens(item.completion_tokens)} 输出 · ${fmtMoney(item.cost)}`,
+        })
+      ));
+      box.append(row);
+    }
+  }
+
+  const breakers = data.breakers || [];
+  if (breakers.length) {
+    box.append(el("div", { class: "status-line", text: "模型健康" }));
+    for (const item of breakers) {
+      const row = el("div", { class: "brain-hit" });
+      row.append(el("div", { class: "bmeta" },
+        el("span", {
+          class: "btag" + (item.open ? " bad" : ""),
+          text: item.open ? "冷却中" : "刚刚失败",
+        }),
+        el("span", {
+          text: ` ${item.model} · 连续 ${item.fails} 次`
+            + (item.open ? ` · ${Math.ceil(item.retry_in)} 秒后重试` : ""),
+        })
+      ));
+      if (item.last) {
+        row.append(el("div", { class: "btext", text: item.last }));
+      }
+      box.append(row);
+    }
+  }
+}
+
+async function loadUsage() {
+  const msg = $("usage-msg");
+  msg.className = "status-line";
+  msg.textContent = "读取中…";
+  const data = await api("/api/usage?days=30");
+  renderUsage(data);
+}
+
+function setupUsage() {
+  if (usageBuilt) return;
+  usageBuilt = true;
+  $("btn-usage").onclick = () => loadUsage().catch(() => {});
+  if (!usageLoaded) {
+    usageLoaded = true;
+    loadUsage().catch(() => {});
+  }
 }
 
 function setupDoctor() {
@@ -5282,6 +5464,7 @@ async function refresh({ keepForms = true } = {}) {
   setupFacts();
   setupGraph();
   setupDoctor();
+  setupUsage();
   setupBackups();
   setupThreads();
   setupDecisions();

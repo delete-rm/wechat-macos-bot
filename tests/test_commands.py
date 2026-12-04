@@ -31,6 +31,10 @@ class ParseTests(unittest.TestCase):
     def test_status(self):
         self.assertEqual(commands.parse("状态")["action"], "status")
 
+    def test_usage(self):
+        for text in ("用量", "今天花了多少", "token 用量", "额度"):
+            self.assertEqual(commands.parse(text)["action"], "usage", text)
+
     def test_check(self):
         self.assertEqual(commands.parse("体检")["action"], "check")
         self.assertEqual(commands.parse("检查配置")["action"], "check")

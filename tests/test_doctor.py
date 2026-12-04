@@ -34,6 +34,22 @@ class DoctorTests(unittest.TestCase):
         levels = {item["key"]: item["level"] for item in result["items"]}
         self.assertEqual(levels.get("watch_target"), "warn")
 
+    def test_budget_without_price_is_error(self):
+        result = doctor.check({
+            "bot_wxid": "wxid_a", "model": "m", "api_base": "http://x/v1",
+            "usage_daily_budget": 5,
+        })
+        keys = {(item["key"], item["level"]) for item in result["items"]}
+        self.assertIn(("usage_input_price", "error"), keys)
+
+    def test_price_without_budget_warns(self):
+        result = doctor.check({
+            "bot_wxid": "wxid_a", "model": "m", "api_base": "http://x/v1",
+            "usage_input_price": 1, "usage_output_price": 2,
+        })
+        keys = {(item["key"], item["level"]) for item in result["items"]}
+        self.assertIn(("usage_daily_budget", "warn"), keys)
+
     def test_morning_without_target_is_error(self):
         result = doctor.check({
             "bot_wxid": "wxid_a", "model": "m", "api_base": "http://x/v1",

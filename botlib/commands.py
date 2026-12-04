@@ -27,6 +27,10 @@ MUTE = re.compile(
 UNMUTE = re.compile(r"(?:恢复|解除静音|可以说话|出来吧|说话吧|解除安静)")
 STATUS = re.compile(r"^(?:状态|现在怎么样|运行状态|bot ?状态)[?？]?$")
 CHECK = re.compile(r"^(?:体检|自检|检查配置|配置检查|诊断|doctor)[?？]?$")
+# 用量查询：管理员想知道「今天花了多少」时不用去翻账单。
+USAGE = re.compile(
+    r"^(?:用量|花费|花了多少|今天花(?:了)?多少|token ?用量|额度|还剩多少额度)[?？]?$"
+)
 
 UNITS = {"秒": 1, "分钟": 60, "分": 60, "小时": 3600, "时": 3600, "天": 86400}
 DEFAULT_SECONDS = 3600
@@ -41,6 +45,8 @@ def parse(text):
         return {"action": "status", "seconds": 0}
     if CHECK.match(body):
         return {"action": "check", "seconds": 0}
+    if USAGE.match(body):
+        return {"action": "usage", "seconds": 0}
     # 「我先恢复一下状态」是在说别的事；恢复命令要短，且不能带「状态」。
     if UNMUTE.search(body) and len(body) <= 12 and "状态" not in body:
         return {"action": "unmute", "seconds": 0}

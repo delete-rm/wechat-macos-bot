@@ -63,6 +63,7 @@ from botlib import roster as roster_mod  # noqa: E402
 from botlib import agenda as agenda_mod  # noqa: E402
 from botlib import bulletin as bulletin_mod  # noqa: E402
 from botlib import notice as notice_mod  # noqa: E402
+from botlib import usage as usage_mod  # noqa: E402
 from botlib import faq as faq_mod  # noqa: E402
 from botlib import commands as commands_mod  # noqa: E402
 from botlib import morning as morning_mod  # noqa: E402
@@ -439,6 +440,81 @@ def read_health():
     return health_mod.check(
         brain(), state_dir=state_dir(), ttl_days=cfg.get("brain_ttl_days", 180)
     )
+
+
+def read_usage(days=14):
+    """用量与花费：今日/本月汇总、按模型拆分、最近每日曲线。只读。"""
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    book = usage_mod.UsageBook(os.path.join(state_dir(), "usage.db"))
+    breakers = []
+    try:
+        breaker_path = os.path.join(state_dir(), "llm_breaker.json")
+        if os.path.exists(breaker_path):
+            with open(breaker_path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+            now = time.time()
+            for row in payload.get("items") or []:
+                if not isinstance(row, dict):
+                    continue
+                retry_in = float(row.get("retry_in") or 0) - (
+                    now - float(payload.get("updated") or now)
+                )
+                breakers.append({
+                    "api_base": str(row.get("api_base") or ""),
+                    "model": str(row.get("model") or ""),
+                    "fails": int(row.get("fails") or 0),
+                    "open": retry_in > 0,
+                    "retry_in": max(0.0, retry_in),
+                    "last": str(row.get("last") or "")[:160],
+                })
+    except Exception:
+        breakers = []
+    try:
+        start = usage_mod.day_start()
+        today = book.summary(since=start, until=start + 86400)
+        month = book.summary(since=start - 29 * 86400)
+        total = book.summary()
+        models = book.by_model(since=start - 29 * 86400)
+        chats = book.by_chat(since=start - 29 * 86400)
+        daily = book.daily(days=max(1, min(90, int(days or 14))))
+    except Exception as error:
+        return {"ok": False, "error": str(error)[:200]}
+    budget = float(cfg.get("usage_daily_budget") or 0)
+    chat_budget = float(cfg.get("usage_chat_daily_budget") or 0)
+    # 花费按 chat_key 记；界面要能直接看到「项目群」而不是一串 @chatroom。
+    names = {}
+    try:
+        for row in brain().chat_index(limit=400):
+            if row.get("key"):
+                names[str(row["key"])] = str(row.get("name") or "")
+    except Exception:
+        names = {}
+    for row in chats:
+        row["chat_name"] = names.get(str(row.get("chat_key") or ""), "")
+    return {
+        "ok": True,
+        "today": today,
+        "month": month,
+        "total": total,
+        "models": models,
+        "chats": chats,
+        "breakers": breakers,
+        "daily": daily,
+        "budget": budget,
+        "chat_budget": chat_budget,
+        "remaining": max(0.0, budget - today["cost"]) if budget > 0 else None,
+        "priced": bool(
+            float(cfg.get("usage_input_price") or 0)
+            or float(cfg.get("usage_output_price") or 0)
+            or cfg.get("usage_prices")
+        ),
+    }
+
+
+def usage_csv(days=90):
+    """花费明细 CSV：按天 + 会话 + 模型聚合，不含聊天内容。"""
+    book = usage_mod.UsageBook(os.path.join(state_dir(), "usage.db"))
+    return usage_mod.csv_report(book, days=max(1, min(365, int(days or 90))))
 
 
 def knowledge():
@@ -2576,6 +2652,33 @@ class Handler(BaseHTTPRequestHandler):
             self._json(read_live_roster(chat_key))
         elif path == "/api/health":
             self._json(read_health())
+        elif path == "/api/usage":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                days = int((query.get("days") or ["14"])[0])
+            except ValueError:
+                days = 14
+            try:
+                self._json(read_usage(days))
+            except Exception as error:
+                self._json({"ok": False, "error": str(error)[:200]}, 500)
+        elif path == "/api/usage.csv":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                days = int((query.get("days") or ["90"])[0])
+            except ValueError:
+                days = 90
+            payload = usage_csv(days).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header(
+                "Content-Disposition", 'attachment; filename="wxbot-usage.csv"'
+            )
+            self.send_header("Cache-Control", "no-store")
+            self._security_headers()
+            self.end_headers()
+            self.wfile.write(payload)
         elif path == "/api/mute":
             self._json(read_mute())
         elif path == "/api/doctor":

@@ -35,6 +35,12 @@ MONEY = re.compile(r"(钱|付款|转账|报销|发票|合同|报价|尾款|定�
 RISK = re.compile(r"(故障|挂了|崩了|报错|事故|投诉|延期|违约|丢失|泄露|删库|掉线)")
 QUESTION = re.compile(r"([？?]|吗|呢|能不能|可不可以|有没有|要不要|什么时候|怎么办)")
 LINK = re.compile(r"https?://|www\.", re.I)
+# 直接派活：「这个今天必须给我」「下班前发我」。
+# 单靠「今天」会给「今天天气不错」加分，必须再看后面有没有落到自己头上的动作。
+DIRECTED = re.compile(
+    r"(?:必须|务必|尽快|今天|今晚|明天|明早|下班前|周末前|本周)"
+    r".{0,8}?(?:给我|发我|交给我|给我看|回复我|回我|确认|处理|完成|搞定|改一下|看一下)"
+)
 
 
 def score(text, *, is_at=False, is_private=False, ts=None, has_media=False):
@@ -59,6 +65,9 @@ def score(text, *, is_at=False, is_private=False, ts=None, has_media=False):
     if RISK.search(body):
         points += 2
         reasons.append("风险")
+    if DIRECTED.search(body):
+        points += 2
+        reasons.append("被指派")
     if QUESTION.search(body):
         points += 1
         reasons.append("在提问")
