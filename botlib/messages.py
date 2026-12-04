@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-from . import gate, recall, stickers
+from . import gate, pat as pat_mod, recall, stickers
 from . import uri as uri_mod
 from . import names as names_mod
 from .timeutil import to_seconds
@@ -353,9 +353,13 @@ def _media_label(entry):
 
 
 def is_system_message(event):
+    raw = str(event.get("raw_message") or "")
+    # 拍一拍在 Windows 侧可能被打成 type=10000 系统消息，必须排在类型判断前面，
+    # 否则还没解析就被当系统提示丢掉。
+    if pat_mod.looks_like_pat(raw):
+        return False
     if str(event.get("msg_type") or "") in ("10000", "10002"):
         return True
-    raw = str(event.get("raw_message") or "")
     # 撤回要单独处理，不能当普通系统提示丢掉。
     if recall.is_recall(raw):
         return False
@@ -473,6 +477,18 @@ def event_to_message(event, sticker_cache=""):
         labels = " ".join(_media_label(m) for m in media)
         if labels not in message["text"]:
             message["text"] = (message["text"] + " " + labels).strip()
+    # 拍一拍：onebot 只给了「张三拍了拍李四」这句标题，谁拍谁要看原始 XML。
+    # 没有目标 id（只有一句"拍了拍"的普通聊天）时不算 pat，按普通消息走。
+    pat_info = pat_mod.parse(raw)
+    if pat_mod.is_valid(pat_info):
+        message["pat"] = pat_info
+        title = str(pat_info.get("title") or "").strip()
+        if title:
+            message["text"] = title
+        # 拍一拍不是任何媒体消息；前面按「[图片]」之类误加的东西要撤掉。
+        message.pop("images", None)
+        message.pop("stickers", None)
+        message["text"] = str(message["text"] or title or "拍一拍").strip()
     # Windows 桥接层用微信自带 OCR 预先识别的文字。只在配置开启图片文字
     # 提取时才使用（见 media.collect），否则纯属白花 token。
     ocr_text = str(event.get("wcferry_ocr") or "").strip()

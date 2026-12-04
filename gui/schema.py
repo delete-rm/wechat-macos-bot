@@ -1005,6 +1005,24 @@ GROUPS = [
                         "默认关闭；开启后同一会话 10 分钟内最多回一次，避免变成斗图刷屏。",
             },
             {
+                "key": "pat_reply",
+                "label": "回应拍一拍",
+                "type": "boolean",
+                "help": "有人拍 bot 时，立刻回一句短话（不调模型、不花 token）。"
+                        "只对「拍的是 bot」生效，群里拍别人不会触发；同一会话 60 秒最多回一次。",
+            },
+            {
+                "key": "pat_style",
+                "label": "拍一拍回应的语气",
+                "type": "select",
+                "options": [
+                    {"value": "playful", "label": "俏皮"},
+                    {"value": "gentle", "label": "温和"},
+                    {"value": "quiet", "label": "简短"},
+                ],
+                "help": "俏皮会带一点「拍我干嘛」的反应，温和是「在的」，简短只回一个「嗯？」。",
+            },
+            {
                 "key": "max_images_per_turn",
                 "label": "每轮最多几张图",
                 "type": "number",

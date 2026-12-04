@@ -70,8 +70,11 @@ class ReplyState:
             return True
         return now - last >= self.cooldown
 
-    def mark(self, chat_key, md5):
+    def mark(self, chat_key, md5=""):
+        """记一次回应时间。拍一拍这类没有具体表情的回应不传 md5。"""
         self.last[str(chat_key)] = self.clock()
+        if not md5:
+            return
         ring = self.recent.setdefault(str(chat_key), [])
         ring.append(str(md5))
         del ring[:-5]

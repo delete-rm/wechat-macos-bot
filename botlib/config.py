@@ -332,6 +332,9 @@ DEFAULTS = {
     "doc_qa": True,
     # 只发表情时用同款表情接住。默认关，避免斗图刷屏。
     "sticker_reply": False,
+    # 被拍一拍时的反应：默认开（这是明确指向自己的交互），但只回一句短的。
+    "pat_reply": True,
+    "pat_style": "playful",
     "state_dir": "",
 }
 
@@ -620,6 +623,9 @@ def normalize(raw, base_dir="."):
     cfg["quote_reply"] = bool(cfg.get("quote_reply", True))
     cfg["doc_qa"] = bool(cfg.get("doc_qa", True))
     cfg["sticker_reply"] = bool(cfg.get("sticker_reply", False))
+    cfg["pat_reply"] = bool(cfg.get("pat_reply", True))
+    style = str(cfg.get("pat_style") or "playful").strip().lower()
+    cfg["pat_style"] = style if style in ("playful", "gentle", "quiet") else "playful"
     # 不在这里落成绝对路径：双开时 bot.py 会用 WXBOT_STATE_DIR 覆盖 state_dir，
     # 提前算好的缓存目录会指向仓库根目录，两个实例共用一份。
     cfg["doc_cache_dir"] = str(cfg.get("doc_cache_dir") or "")

@@ -83,26 +83,36 @@ def decide(
     text,
     group_id="",
     is_at=False,
+    is_pat=False,
     cfg,
     rng=None,
 ):
     """chat_type: 'group' | 'private'。"""
     rng = rng or random.random
 
-    # 夜间静默：只在群聊主动接话时生效；被 @ 和私聊仍会回复。
+    # 夜间静默：只在群聊主动接话时生效；被 @、被拍和私聊仍会回复。
     # 这是为了不半夜在群里突然说话，而不是让 bot 失联。
     quiet = cfg.get("quiet_hours") or ""
-    if quiet and chat_type == "group" and not is_at and _in_quiet_hours(quiet):
+    if (quiet and chat_type == "group" and not is_at and not is_pat
+            and _in_quiet_hours(quiet)):
         return Decision(False, reason="夜间静默")
 
     if chat_type == "private":
         if not cfg["reply_private"]:
             return Decision(False, reason="私聊未开启")
+        # 被拍是明确冲着 bot 来的，但「私聊未开启」是硬边界，仍然尊重。
+        if is_pat:
+            return Decision(True, "pat", "被拍一拍", exempt=True)
         return Decision(True, "private", "私聊消息")
 
     whitelist = cfg.get("group_whitelist") or []
     if whitelist and group_id not in whitelist:
         return Decision(False, reason="群不在白名单")
+
+    # 拍一拍与 @ 同级：都算点名。区别是拍一拍不设 exempt，
+    # 免得把「接手未回问题」那套跟着打开。
+    if is_pat:
+        return Decision(True, "pat", "被拍一拍")
 
     if is_at:
         return Decision(True, "at", "被 @", exempt=True)
