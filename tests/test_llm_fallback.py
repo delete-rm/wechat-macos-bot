@@ -156,6 +156,35 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(bg["model"], "chat")
         self.assertEqual(bg["api_base"], self.base)
 
+    def test_local_cfg(self):
+        cfg = self.cfg(model="chat", local_model="qwen2.5:7b")
+        local = llm.local_cfg(cfg)
+        self.assertEqual(local["model"], "qwen2.5:7b")
+        self.assertEqual(local["api_base"], "http://127.0.0.1:11434/v1")
+        self.assertEqual(local["llm_fallbacks"], [])
+        self.assertIsNone(llm.local_cfg(self.cfg(model="chat")))
+
+    def test_falls_back_to_local_model(self):
+        # 主模型和备用都指向坏网关，本机模型指向同一台 mock（good）。
+        cfg = self.cfg(
+            llm_fallbacks=["bad2"],
+            local_model="good",
+            local_api_base=self.base,
+        )
+        text = llm.complete(cfg=cfg, messages=[{"role": "user", "content": "hi"}])
+        self.assertEqual(text, "来自 good")
+        self.assertEqual(_Gateway.calls, ["bad", "bad2", "good"])
+
+    def test_local_disabled(self):
+        cfg = self.cfg(
+            local_model="good",
+            local_api_base=self.base,
+            local_fallback_enabled=False,
+        )
+        with self.assertRaises(RuntimeError):
+            llm.complete(cfg=cfg, messages=[{"role": "user", "content": "hi"}])
+        self.assertEqual(_Gateway.calls, ["bad"])
+
     def test_breaker_skips_dead_primary(self):
         cfg = self.cfg(llm_fallbacks=["good"])
         for _ in range(llm._BREAKER_THRESHOLD):
@@ -348,3 +377,38 @@ class PrivacyMaskTests(unittest.TestCase):
         finally:
             llm._post = original
         self.assertIn("13812345678", seen["messages"][0]["content"])
+
+
+class OutGuardTests(unittest.TestCase):
+    """出站质检：不能让模型把设定或占位符发到群里。"""
+
+    def setUp(self):
+        from botlib import outguard
+
+        self.mod = outguard
+
+    def test_system_prompt_echo_dropped(self):
+        for text in ("根据我的设定，我是一个群聊助手", "作为一个AI助手，我不能……"):
+            clean, dropped, _ = self.mod.check(text)
+            self.assertTrue(dropped, text)
+            self.assertEqual(clean, "")
+
+    def test_normal_reply_passes(self):
+        clean, dropped, _ = self.mod.check("明天下午三点开会")
+        self.assertFalse(dropped)
+        self.assertEqual(clean, "明天下午三点开会")
+
+    def test_placeholder_removed(self):
+        clean, dropped, _ = self.mod.check("号码是【手机1】")
+        self.assertFalse(dropped)
+        self.assertNotIn("【手机1】", clean)
+
+    def test_special_tokens_stripped(self):
+        clean, dropped, _ = self.mod.check("<|im_start|>在的<|im_end|>")
+        self.assertFalse(dropped)
+        self.assertEqual(clean, "在的")
+
+    def test_only_marker_dropped(self):
+        clean, dropped, _ = self.mod.check("[SKIP]")
+        self.assertTrue(dropped)
+        self.assertEqual(clean, "")

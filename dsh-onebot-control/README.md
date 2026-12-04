@@ -188,7 +188,7 @@ pnpm --dir dsh-onebot-control pack
 
 ```bash
 DSH_HOME=$(mktemp -d) dsh plugin --profile web add \
-  "file:$PWD/dsh-onebot-control/dsh-onebot-control-0.7.0.tgz"
+  "file:$PWD/dsh-onebot-control/dsh-onebot-control-0.7.1.tgz"
 ```
 
 然后 `DSH_HOME=... dsh --profile web --no-open --port 38124`，在「插件」页打开

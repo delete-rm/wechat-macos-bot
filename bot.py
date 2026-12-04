@@ -42,6 +42,7 @@ from botlib import eventsig
 from botlib import gate, llm, media
 from botlib import backup as backup_mod
 from botlib import localreply as localreply_mod
+from botlib import outguard as outguard_mod
 from botlib import imgcache as imgcache_mod
 from botlib import imageindex as imageindex_mod
 from botlib.outbox import Outbox
@@ -1103,6 +1104,13 @@ def reply_for_window(window, messages, first_turn):
         # 清洗完变成空串（例如整条都在复述对方原话）：不发是对的，但得留痕，
         # 否则日志里看起来像"模型没回"。
         log(f"[ai] 清洗后为空，跳过发送。原始回复：{raw[:80]}")
+        return reply
+    # 出站质检：拦掉复述系统提示、残留占位符和模型特殊 token。
+    # 这是最后一道闸，宁可这一轮不回，也不能在群里自曝设定。
+    reply, dropped, why = outguard_mod.check(reply)
+    if dropped:
+        log(f"[guard] 出站拦截：{why}；原始回复：{str(raw)[:80]}")
+        return ""
     return reply
 
 

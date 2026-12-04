@@ -1197,8 +1197,10 @@
       <div class="body">
         <div class="actions">
           <button id="btn-test-model">测试模型</button>
+          <button id="btn-local-model">检测本机模型</button>
           <span id="model-msg" class="status-line"></span>
         </div>
+        <div class="brain-hits" id="local-model-list"></div>
         <div class="notice">
           可以直接发文字、图片、视频、文件，也可以选「文字 + 图片」组合：
           它会按两条气泡依次发出。媒体文件要先放进下方「控制媒体」目录。
@@ -6102,6 +6104,50 @@ $("btn-test-model").onclick = async () => {
   } else {
     message.className = "status-line bad";
     message.textContent = result.error || "失败";
+  }
+};
+
+$("btn-local-model").onclick = async () => {
+  const button = $("btn-local-model");
+  const message = $("model-msg");
+  const box = $("local-model-list");
+  button.disabled = true;
+  message.className = "status-line";
+  message.textContent = "检测中…";
+  const result = await api("/api/local-model", { method: "POST", body: "{}" });
+  button.disabled = false;
+  box.replaceChildren();
+  if (!result || !result.ok) {
+    message.className = "status-line bad";
+    message.textContent = (result && result.error) || "本机模型不可用";
+    if (result && result.hint) {
+      box.append(el("div", { class: "status-line", text: result.hint }));
+    }
+    return;
+  }
+  message.className = "status-line ok";
+  message.textContent = `在线 · ${result.models.length} 个模型 · ${result.ms}ms`;
+  if (!result.models.length) {
+    box.append(el("div", { class: "empty", text: "服务在线，但还没有拉取任何模型。" }));
+    return;
+  }
+  for (const name of result.models) {
+    const row = el("div", { class: "brain-hit" });
+    const pick = el("button", { type: "button" }, name === result.current ? "当前" : "填到表单");
+    pick.disabled = name === result.current;
+    pick.onclick = () => {
+      const input = document.querySelector("#f-local_model");
+      if (input) {
+        input.value = name;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      toast("已填入，记得保存配置");
+    };
+    row.append(
+      el("div", { class: "bmeta" }, el("span", { class: "btag", text: name })),
+      el("div", { class: "fbtns" }, pick)
+    );
+    box.append(row);
   }
 };
 

@@ -145,8 +145,12 @@ def check(cfg):
     # 主模型挂掉那一刻才发现没人接班。这里提前指出来。
     fallbacks = cfg.get("llm_fallbacks")
     if cfg.get("llm_fallback_enabled", True) and not fallbacks:
-        add("ok", "llm_fallbacks", "没有备用模型",
-            "主网关抖动时只能等它恢复。", "可加一个同网关的其他模型兜底。")
+        if str(cfg.get("local_model") or "").strip():
+            add("ok", "llm_fallbacks", "用本机模型兜底",
+                "云端挂了会切到本机模型；质量取决于本机模型大小。")
+        else:
+            add("ok", "llm_fallbacks", "没有备用模型",
+                "主网关抖动时只能等它恢复。", "可加一个同网关的其他模型兜底。")
     elif isinstance(fallbacks, list):
         for item in fallbacks:
             text = str(item or "").strip()

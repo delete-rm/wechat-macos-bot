@@ -73,6 +73,25 @@ GROUPS = [
                 "help": "主模型连续失败到熔断时私聊管理员一次（30 分钟内不重复）。需要先填 admin_target。",
             },
             {
+                "key": "local_fallback_enabled",
+                "label": "本机模型兜底",
+                "type": "boolean",
+                "help": "云端和备用模型全挂时，用本机 Ollama / LM Studio 继续回复。",
+            },
+            {
+                "key": "local_model",
+                "label": "本机模型名",
+                "type": "text",
+                "help": "例如 qwen2.5:7b、llama3.2。留空 = 不启用本机兜底。"
+                        "下面的「检测本机模型」会列出可用项。",
+            },
+            {
+                "key": "local_api_base",
+                "label": "本机模型地址",
+                "type": "text",
+                "help": "Ollama 默认 http://127.0.0.1:11434/v1；LM Studio 通常是 :1234/v1。",
+            },
+            {
                 "key": "background_model",
                 "label": "后台任务模型",
                 "type": "text",

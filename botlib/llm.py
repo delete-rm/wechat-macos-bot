@@ -486,6 +486,30 @@ def background_cfg(cfg, **overrides):
     return result
 
 
+def local_cfg(cfg):
+    """本机模型（Ollama / LM Studio）的配置；没配就返回 None。
+
+    为什么单独一条而不是塞进 fallbacks：本机模型通常慢、上下文短，
+    只适合网关彻底不可用时兜底；混在 fallback 链里会在网关抖一下就
+    切到本机，回复质量突然掉下去。
+
+    约定：`local_model` 存模型名；`local_api_base` 默认按 Ollama 的
+    OpenAI 兼容地址猜（http://127.0.0.1:11434/v1）。
+    """
+    model = str(cfg.get("local_model") or "").strip()
+    if not model:
+        return None
+    base = str(cfg.get("local_api_base") or "").strip() or "http://127.0.0.1:11434/v1"
+    result = dict(cfg)
+    result["model"] = model
+    result["api_base"] = base
+    result["api_key"] = str(cfg.get("local_api_key") or "local")
+    result["llm_fallbacks"] = []
+    # 本机模型上下文通常比云端小，给一个保守上限；用户可单独覆盖。
+    result["max_tokens"] = min(int(cfg.get("max_tokens") or 400), 600)
+    return result
+
+
 class ModelUnavailable(RuntimeError):
     """主模型不可用，且没有可用备用模型时抛出，附带最后一次错误。"""
 
@@ -551,7 +575,9 @@ def complete(*, cfg, messages, timeout=120):
     """
     chain = _fallback_chain(cfg) if cfg.get("llm_fallback_enabled", True) else []
     last = None
-    for candidate in [cfg] + chain:
+    local = local_cfg(cfg) if cfg.get("local_fallback_enabled", True) else None
+    candidates = [cfg] + chain + ([local] if local else [])
+    for candidate in candidates:
         if _breaker_open(candidate):
             _log(f"[llm] {candidate.get('model')} 正在冷却，跳过")
             continue
@@ -559,7 +585,8 @@ def complete(*, cfg, messages, timeout=120):
             _log(
                 f"[llm] {cfg.get('model')} 不可用"
                 f"（{str(last)[:80] if last else '正在冷却'}），"
-                f"改用备用 {candidate.get('model')}"
+                f"改用{'本机' if candidate is local else '备用'} "
+                f"{candidate.get('model')}"
             )
         try:
             payload, choice, content = _post(candidate, messages, timeout)
@@ -573,9 +600,10 @@ def complete(*, cfg, messages, timeout=120):
         if last is None:
             raise RuntimeError("所有模型都在熔断冷却中，暂时没有可用的模型")
         # 主模型本身就没配备用时，保持原始异常类型，调用方原来的日志不变。
-        if chain:
+        if chain or local:
             raise ModelUnavailable(
-                f"主模型和 {len(chain)} 个备用模型都失败，最后一次：{last}"
+                f"主模型和 {len(chain) + (1 if local else 0)} 个备用模型都失败，"
+                f"最后一次：{last}"
             ) from last
         raise last
 

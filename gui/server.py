@@ -2090,6 +2090,53 @@ def probe_model():
     return {"ok": True, "ms": int((time.time() - started) * 1000), "reply": reply[:120]}
 
 
+def probe_local_model():
+    """检测本机 Ollama / LM Studio：服务是否在线、有哪些模型。
+
+    不调用模型，只打 /models，避免在 7B 模型上白等 30 秒。
+    """
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    base = str(cfg.get("local_api_base") or "http://127.0.0.1:11434/v1").rstrip("/")
+    url = base + "/models"
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": "Bearer " + str(cfg.get("local_api_key") or "local"),
+            "Accept": "application/json",
+        },
+    )
+    started = time.time()
+    try:
+        with urllib.request.urlopen(request, timeout=6) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        return {
+            "ok": False,
+            "error": f"本机服务返回 {error.code}，可能不是 OpenAI 兼容模式",
+            "api_base": base,
+        }
+    except Exception as error:
+        return {
+            "ok": False,
+            "error": f"连不上 {base}：{error}",
+            "api_base": base,
+            "hint": "Ollama 用 `ollama serve` 启动；LM Studio 要打开 Local Server。",
+        }
+    models = []
+    for row in payload.get("data") or []:
+        if isinstance(row, dict):
+            name = str(row.get("id") or "").strip()
+            if name:
+                models.append(name)
+    return {
+        "ok": True,
+        "api_base": base,
+        "models": models[:40],
+        "current": str(cfg.get("local_model") or ""),
+        "ms": int((time.time() - started) * 1000),
+    }
+
+
 def read_voices(payload=None):
     """列出 TTS 音色。payload 可以覆盖未保存的表单值，方便边改边试。"""
     cfg = _config_with_overrides(payload)
@@ -3059,6 +3106,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
             elif path == "/api/test-model":
                 self._json(probe_model())
+            elif path == "/api/local-model":
+                self._json(probe_local_model())
             elif path == "/api/voices":
                 self._json(read_voices(payload))
             elif path == "/api/test-voice":

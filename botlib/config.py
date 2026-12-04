@@ -62,6 +62,12 @@ DEFAULTS = {
     # 发往第三方模型前，本地把手机号/身份证/银行卡/邮箱换成占位符，
     # 回复里带回占位符再还原。默认开，不影响窗口历史和台账。
     "privacy_mask": True,
+    # 本机模型兜底：云端全挂时用 Ollama / LM Studio 继续回复。
+    # 留空 = 不启用。
+    "local_fallback_enabled": True,
+    "local_model": "",
+    "local_api_base": "http://127.0.0.1:11434/v1",
+    "local_api_key": "local",
     # 后台任务（摘要、纪要、画像、雷达）单独指定更便宜的模型；
     # 留空 = 和聊天用同一个。
     "background_model": "",
@@ -374,6 +380,13 @@ def normalize(raw, base_dir="."):
     cfg["llm_fallback_enabled"] = bool(cfg.get("llm_fallback_enabled", True))
     cfg["llm_alert_enabled"] = bool(cfg.get("llm_alert_enabled", True))
     cfg["privacy_mask"] = bool(cfg.get("privacy_mask", True))
+    cfg["local_fallback_enabled"] = bool(cfg.get("local_fallback_enabled", True))
+    cfg["local_model"] = str(cfg.get("local_model") or "").strip()[:120]
+    cfg["local_api_base"] = (
+        str(cfg.get("local_api_base") or "").strip()
+        or "http://127.0.0.1:11434/v1"
+    )[:300]
+    cfg["local_api_key"] = str(cfg.get("local_api_key") or "local")
     cfg["background_model"] = str(cfg.get("background_model") or "").strip()[:100]
     cfg["background_api_base"] = str(cfg.get("background_api_base") or "").strip()[:300]
     cfg["background_api_key"] = str(cfg.get("background_api_key") or "").strip()

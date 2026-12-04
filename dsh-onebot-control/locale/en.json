@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "WeChat Bot",
-    "description": "Bind WeChat ClawBot and talk to DSH from WeChat; inspect, start and stop the local onebot bot, send guarded text, media and native stickers, and manage reminders and shared background tasks from one card. 0.7.0 adds a usage ledger, daily budgets, model fallbacks and breaker-based self-healing.",
+    "description": "Bind WeChat ClawBot and talk to DSH from WeChat; inspect, start and stop the local onebot bot, send guarded text, media and native stickers, and manage reminders and shared background tasks from one card. 0.7.1 adds outbound redaction, a local-model fallback and an outbound reply guard.",
     "detail": "README.md"
   }
 }
