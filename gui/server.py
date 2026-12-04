@@ -45,6 +45,8 @@ from botlib import profile as profile_mod  # noqa: E402
 from botlib import names as names_mod  # noqa: E402
 from botlib import contacts as contacts_mod  # noqa: E402
 from botlib import media as media_mod  # noqa: E402
+from botlib import docread as docread_mod  # noqa: E402
+from botlib import trace as trace_mod  # noqa: E402
 from botlib import brain as brain_mod  # noqa: E402
 from botlib import digest as digest_mod  # noqa: E402
 from botlib import decisions as decisions_mod  # noqa: E402
@@ -575,6 +577,57 @@ def read_kb(chat_key=""):
             config_mod.normalize(read_config(), base_dir=ROOT).get("kb_enabled", True)
         ),
     }
+
+
+def _doc_cache():
+    cfg = config_mod.normalize(read_config(), base_dir=ROOT)
+    # 双开实例的文档缓存必须跟着自己的 state_dir，不能用配置文件里的仓库根目录，
+    # 否则两个实例会共用一份正文缓存，清空时互相影响。
+    directory = os.path.join(state_dir(), "doc_cache")
+    return docread_mod.DocCache(directory)
+
+
+def read_docs(limit=60):
+    """文档缓存：机器人读过的文件清单。只读元信息，不回传正文。"""
+    cache = _doc_cache()
+    items = cache.list(limit=max(1, min(300, int(limit or 60))))
+    for item in items:
+        item["label"] = (
+            time.strftime("%m-%d %H:%M", time.localtime(item["ts"]))
+            if item.get("ts") else ""
+        )
+    return {
+        "ok": True,
+        "dir": cache.directory,
+        "items": items,
+        "enabled": bool(
+            config_mod.normalize(read_config(), base_dir=ROOT).get("doc_understanding", True)
+        ),
+    }
+
+
+def read_doc_text(key):
+    """按 hash 取一份已解析的文档正文，供界面预览。"""
+    item = _doc_cache().read(str(key or ""))
+    if not item:
+        return {"ok": False, "error": "这份文档缓存已经不在了"}
+    return {"ok": True, **item}
+
+
+def _trace():
+    return trace_mod.Trace(os.path.join(state_dir(), "trace.jsonl"))
+
+
+def read_trace(limit=40):
+    """每轮上下文的构成与耗时。只含长度统计，不含聊天正文。"""
+    book = _trace()
+    rows = book.recent(limit=max(1, min(200, int(limit or 40))))
+    for row in rows:
+        row["label"] = (
+            time.strftime("%m-%d %H:%M:%S", time.localtime(float(row.get("ts") or 0)))
+            if row.get("ts") else ""
+        )
+    return {"ok": True, "items": rows, "summary": book.summary()}
 
 
 def read_mute():
@@ -2633,6 +2686,20 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             chat_key = str((query.get("key") or [""])[0])[:200]
             self._json(read_kb(chat_key))
+        elif path == "/api/docs":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                limit = int((query.get("limit") or ["60"])[0])
+            except ValueError:
+                limit = 60
+            self._json(read_docs(limit))
+        elif path == "/api/trace":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                limit = int((query.get("limit") or ["40"])[0])
+            except ValueError:
+                limit = 40
+            self._json(read_trace(limit))
         elif path == "/api/polls":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             chat_key = str((query.get("key") or [""])[0])[:200]
@@ -2856,6 +2923,15 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": store.clear(), "stats": store.stats()})
                 elif action == "resend":
                     self._json(resend_archived(payload))
+                else:
+                    self._json({"ok": False, "error": "未知操作"}, 400)
+            elif path == "/api/docs":
+                action = str(payload.get("action") or "")
+                cache = _doc_cache()
+                if action == "clear":
+                    self._json({"ok": True, "removed": cache.clear(), "docs": read_docs()})
+                elif action == "read":
+                    self._json(read_doc_text(payload.get("key")))
                 else:
                     self._json({"ok": False, "error": "未知操作"}, 400)
             elif path == "/api/followups":

@@ -1239,6 +1239,9 @@ function attachMessageFinalizer() {
                         })),
                         mentions: mentions,
                         raw_message: text,
+                        // 引用回复要用它重建 <refermsg>；空串时 Go 侧仍能发，
+                        // 但客户端可能显示「引用内容已过期」。
+                        msgsource: msgSource,
                         show_content: shown,
                         message_type: group ? "group" : "private",
                         msg_type: type

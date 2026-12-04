@@ -21,6 +21,7 @@ import time
 from . import messages as messages_mod
 from . import wxcdn
 from . import imageindex
+from . import docread
 from .timeutil import to_seconds
 
 MAX_IMAGES_PER_TURN = 3
@@ -597,7 +598,40 @@ def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".",
                     continue
                 name = entry.get("name") or "未命名"
                 size = entry.get("size") or 0
-                note(f"[文件] {name}（{_human_size(size)}）")
+                header = f"[文件] {name}（{_human_size(size)}）"
+                if not cfg.get("doc_understanding", True):
+                    note(header)
+                    continue
+                path = entry.get("path") or ""
+                body, error = _document_text(path, cfg, log)
+                scan_pdf = bool(
+                    path.lower().endswith(".pdf")
+                    and (not body or docread.looks_like_scan(body))
+                )
+                if body:
+                    entry["doc_text"] = body
+                    if on_media is not None:
+                        try:
+                            on_media(msg, path, "file")
+                        except Exception:
+                            pass
+                    inline = docread.summarize_for_prompt(name, body)
+                    note(f"{header}\n[文件正文]\n{inline}")
+                elif error:
+                    note(header + f"\n[读不了] {error}")
+                else:
+                    note(header)
+                # 扫描件：文字层是空的，但封面通常就写着抬头、金额、甲乙方。
+                # 渲染第一页当图看，比让模型对着一行文件名猜强得多。
+                if scan_pdf and visual_ok and room():
+                    data, why = docread.first_page_jpeg(
+                        path, cfg.get("image_max_width", 1000)
+                    )
+                    if data:
+                        parts.append(vision.image_part(data, "image/jpeg"))
+                        note("[扫描件] 已渲染第 1 页作为画面参考。")
+                    elif why and log:
+                        log("[doc] 首页渲染失败:", why)
 
             elif kind == "share":
                 if not cfg.get("file_understanding", True):
@@ -609,6 +643,29 @@ def collect(messages, *, cfg, vision, book, log=None, speech=None, root=".",
     if not cfg.get("sticker_learn", True):
         unknown.clear()
     return parts, notes, unknown
+
+
+def _document_text(path, cfg, log=None):
+    """抽文档正文，带 hash 缓存。失败返回 ('', 原因)，绝不抛异常。"""
+    if not path or not os.path.isfile(path):
+        return "", "拿不到本地文件"
+    try:
+        key = docread.digest(path)
+        cache = None
+        directory = str(cfg.get("doc_cache_dir") or "")
+        if directory:
+            cache = docread.DocCache(directory)
+            cached = cache.get(key)
+            if cached and cached.get("text"):
+                return cached["text"], ""
+        text, error = docread.read(path)
+        if text and cache is not None:
+            cache.put(key, name=os.path.basename(path), text=text, kind="doc")
+        return text, error
+    except Exception as error:  # 解析依赖缺失、文件损坏都不该打断回复
+        if log:
+            log("[doc] 读取失败:", str(error)[:100])
+        return "", "解析异常"
 
 
 WAIT_RECENT_SECONDS = 120

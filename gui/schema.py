@@ -1056,7 +1056,15 @@ GROUPS = [
                 "key": "file_understanding",
                 "label": "文件与链接",
                 "type": "boolean",
-                "help": "把文件名、大小、链接标题告诉模型。不读取文件内容。",
+                "help": "把文件名、大小、链接标题告诉模型；打开文档理解后还会读正文。",
+            },
+            {
+                "key": "doc_understanding",
+                "label": "读取文档正文",
+                "type": "boolean",
+                "help": "本机抽取 PDF / Word / Excel / PPT 的文字并摘要进 prompt。"
+                        "依赖 PyMuPDF、python-docx、openpyxl、python-pptx，缺库时只提示不报错。"
+                        "长文档按页数和字数截断；扫描件会把首页渲染成图给视觉模型。",
             },
         ],
     },

@@ -14,11 +14,18 @@ class FakeTransport:
     def __init__(self, fail_at=None):
         self.sent = []
         self.fail_at = fail_at
+        self.replies = []
 
     def send(self, target, text, at_list=None, at_wxid="", confirm_seconds=0.0):
         self.sent.append({"target": target, "text": text, "at": list(at_list or [])})
         if self.fail_at is not None and len(self.sent) == self.fail_at:
             return SendOutcome(False, "network-error", "boom")
+        return SendOutcome(True, "accepted", "")
+
+    def send_reply(self, target, text, quote=None, confirm_seconds=0.0):
+        self.replies.append({
+            "target": target, "text": text, "quote": quote or {},
+        })
         return SendOutcome(True, "accepted", "")
 
 
@@ -35,6 +42,7 @@ class SendBubbleTests(unittest.TestCase):
             "typing_cps": 5.0,
             "typing_max_delay": 2.5,
             "echo_confirm_seconds": 2.0,
+            "quote_reply": True,
         })
         self.pushed = []
         self.old_push = bot.OUTBOX.push
@@ -84,6 +92,64 @@ class SendBubbleTests(unittest.TestCase):
         self.assertTrue(outcome.ok)
         self.assertEqual(count, 1)
         self.assertEqual(bot.TRANSPORT.sent[0]["text"], text)
+
+    def test_quote_reply_uses_original_message(self):
+        bot.TRANSPORT = FakeTransport()
+        bot.CFG["bubble_split"] = False
+        head = {
+            "message_id": "123456789",
+            "user_id": "wxid_a",
+            "sender_name": "阿明",
+            "time": 1764000000,
+            "text": "周五发版吗",
+            "group_id": "1@chatroom",
+            "msgsource": "<msgsource><alnode><fr>1</fr></alnode></msgsource>",
+        }
+        outcome, count = bot._send_text_bubbles(
+            "group:1@chatroom", "对，周五发。", None, quote=head
+        )
+        self.assertTrue(outcome.ok)
+        self.assertEqual(count, 1)
+        self.assertEqual(len(bot.TRANSPORT.replies), 1)
+        quote = bot.TRANSPORT.replies[0]["quote"]
+        self.assertEqual(quote["message_id"], "123456789")
+        self.assertIn("周五发版吗", quote["text"])
+
+    def test_quote_disabled_falls_back_to_plain(self):
+        bot.TRANSPORT = FakeTransport()
+        bot.CFG["bubble_split"] = False
+        bot.CFG["quote_reply"] = False
+        head = {"message_id": "1", "user_id": "wxid_a", "text": "在吗", "time": 1}
+        outcome, count = bot._send_text_bubbles("user:wxid_a", "在。", None, quote=head)
+        self.assertTrue(outcome.ok)
+        self.assertEqual(len(bot.TRANSPORT.sent), 1)
+        self.assertEqual(len(bot.TRANSPORT.replies), 0)
+
+    def test_quote_without_message_id_degrades(self):
+        """没有 message_id 时不能硬塞 reply 段，要退回普通文本。"""
+        from botlib.transport import OneBotTransport
+
+        sent = []
+
+        class Recorder(OneBotTransport):
+            def send_segments(self, target, segments, confirm_text="", confirm_seconds=0.0):
+                sent.append(segments)
+                return SendOutcome(True, "accepted", "")
+
+        transport = Recorder("http://127.0.0.1:1", "t")
+        transport.send_reply("user:wxid_a", "在。", quote={"user_id": "wxid_a"})
+        self.assertEqual(sent[0][0]["type"], "text")
+
+        transport.send_reply(
+            "user:wxid_a", "在。",
+            quote={"message_id": "42", "user_id": "wxid_a", "text": "在吗",
+                   "time": 1764000000},
+        )
+        reply_segment = sent[1][0]
+        self.assertEqual(reply_segment["type"], "reply")
+        self.assertEqual(reply_segment["data"]["reply_message"]["message_id"], "42")
+        # 秒 → 毫秒，onebot 侧按毫秒再除回秒。
+        self.assertEqual(reply_segment["data"]["reply_message"]["time"], 1764000000000)
 
 
 if __name__ == "__main__":

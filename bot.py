@@ -49,6 +49,8 @@ from botlib import imageindex as imageindex_mod
 from botlib.outbox import Outbox
 from botlib import websearch as websearch_mod
 from botlib import messages as messages_mod
+from botlib import docread
+from botlib import trace as trace_mod
 from botlib import recall as recall_mod
 from botlib import prompts as prompts_mod
 from botlib import profile as profile_mod
@@ -378,6 +380,9 @@ def _budget_notice(chat_key, text):
 # ---------------------------------------------------------------- 单例
 
 STATE_DIR = CFG["state_dir"]
+# 文档正文缓存默认跟着实例目录；显式配了就用配置值（用户可指到大盘）。
+if not CFG.get("doc_cache_dir"):
+    CFG["doc_cache_dir"] = os.path.join(STATE_DIR, "doc_cache")
 os.makedirs(STATE_DIR, exist_ok=True)
 # hook 侧（Frida）不能 mkdir，图片明文/密文目录必须先由这里建好，
 # 否则换了补丁版容器后图片理解会静默失效。
@@ -447,6 +452,8 @@ WEEKLY_PUSH = weeklypush_mod.WeeklyState(os.path.join(STATE_DIR, "weekly_push.js
 OCR_CACHE = ocrcache_mod.OcrCache(os.path.join(STATE_DIR, "ocr_cache"))
 # 用量账本：每次模型调用的 token 与花费。只存数字，不存 prompt。
 USAGE = usage_mod.UsageBook(os.path.join(STATE_DIR, "usage.db"))
+# 轮次透视：每轮上下文各块多长、模型等了多久。只存长度，不存正文。
+TRACE = trace_mod.Trace(os.path.join(STATE_DIR, "trace.jsonl"))
 # 今日已花：启动时读一次，之后每次调用累加，避免每轮都查库。
 USAGE_STATE = {"day": "", "spent": 0.0}
 USAGE_SOFT_STATE = {"logged_day": ""}
@@ -529,6 +536,11 @@ def reload_config(force=False):
             log("[cfg] 重新读取失败，继续用旧配置:", str(error)[:100])
             _CFG_MTIME = path_mtime
             return False
+        # 热加载只该刷新业务配置：实例目录是进程启动时定死的（双开靠它隔离），
+        # 跟着配置文件重新算会把第二实例的记忆/台账指回主实例。
+        fresh["state_dir"] = STATE_DIR
+        if not fresh.get("doc_cache_dir"):
+            fresh["doc_cache_dir"] = os.path.join(STATE_DIR, "doc_cache")
         CFG.update(fresh)
         _CFG_MTIME = _config_mtime()
     # 构造时就固化下来的参数，必须显式同步。
@@ -839,6 +851,18 @@ def _remember_media_path(msg, path, kind):
                 key, message_id,
                 text=f"{msg.get('text') or ''} [表情包：{known['description']}]",
             )
+    elif kind == "file":
+        entry = next(
+            (e for e in msg.get("media") or [] if e.get("path") == path), {}
+        )
+        text = str(entry.get("doc_text") or "").strip()
+        if text:
+            name = str(entry.get("name") or os.path.basename(path) or "文件")
+            limit = max(500, int(CFG.get("image_ocr_archive_chars") or 400) * 4)
+            BRAIN.enrich(
+                key, message_id,
+                text=f"{msg.get('text') or ''} [文件：{name}]\n{text[:limit]}",
+            )
 
 
 def _archive_image_text(chat_key, message_id, path):
@@ -962,6 +986,7 @@ def _background_search(messages):
 
 
 def reply_for_window(window, messages, first_turn):
+    started_at = time.time()
     # 这一轮的花费归到这个会话上，用量面板才能回答「哪个群最费钱」。
     try:
         llm.set_chat_context(getattr(window, "key", ""))
@@ -1013,6 +1038,12 @@ def reply_for_window(window, messages, first_turn):
         images, ocr_notes = [], ["[媒体] 这一轮有图片/语音解析失败，只能看到文字。"]
     block = incoming_block(messages)
     archive_text = _archive_context(messages, window.key)
+    earlier_text = ""
+    try:
+        if CFG.get("earlier_context", True):
+            earlier_text = window.earlier_text()
+    except Exception:
+        log("[session] 压缩更早对话失败:", traceback.format_exc(limit=2))
     # 本人说过的事实（住哪、做什么、养什么）。只在被问到时才有价值，
     # 但模型没法可靠判断「现在是不是在问」，所以给最近说话的人各带一行，
     # 由提示词约束成「只在相关时用」。
@@ -1072,11 +1103,41 @@ def reply_for_window(window, messages, first_turn):
         glance_text=_glance_text(window.key),
         who_text=who_block(window, messages),
         archive_text=archive_text,
+        earlier_text=earlier_text,
         first_turn=first_turn,
         images=images,
         persona=persona,
         extra_persona=extra_persona,
     )
+    composed_at = time.time()
+    try:
+        history_chars = sum(
+            len(str(line.get("name") or "")) + len(str(line.get("text") or "")) + 2
+            for line in (window.lines if window else [])
+        )
+        trace_record = trace_mod.prompt_blocks(
+            persona=persona,
+            extra_persona=extra_persona,
+            who_text=who_block(window, messages),
+            memory_text=memory_text,
+            profile_text=profile_text,
+            facts_text=facts_text,
+            glance_text=_glance_text(window.key),
+            archive_text=archive_text,
+            earlier_text=earlier_text,
+            history_chars=history_chars,
+            incoming=block,
+            notes=ocr_notes,
+            images=len(images or []),
+        )
+        trace_record.update({
+            "key": getattr(window, "key", ""),
+            "chat_type": getattr(window, "chat_type", ""),
+            "incoming": len(messages or []),
+            "compose_ms": round((composed_at - started_at) * 1000),
+        })
+    except Exception:
+        trace_record = None
     # 预算接近上限时自动换便宜模型；到 100% 才硬停（在函数开头判断）。
     call_cfg = chat_cfg(getattr(window, "key", ""))
     try:
@@ -1094,6 +1155,7 @@ def reply_for_window(window, messages, first_turn):
             messages=prompt,
             chat_key=getattr(window, "key", ""),
         )
+    model_ms = round((time.time() - composed_at) * 1000)
 
     # 把这一轮出现过的名字交给清洗：模型偶尔会把「小王：」当成回复开头。
     # incoming 也一并传：模型还会把对方原话复述一遍再回答，微信里像自问自答。
@@ -1105,21 +1167,40 @@ def reply_for_window(window, messages, first_turn):
         # 清洗完变成空串（例如整条都在复述对方原话）：不发是对的，但得留痕，
         # 否则日志里看起来像"模型没回"。
         log(f"[ai] 清洗后为空，跳过发送。原始回复：{raw[:80]}")
+        _trace_turn(trace_record, model_ms=model_ms, reply="", dropped="清洗为空")
         return reply
     # 出站质检：拦掉复述系统提示、残留占位符和模型特殊 token。
     # 这是最后一道闸，宁可这一轮不回，也不能在群里自曝设定。
     reply, dropped, why = outguard_mod.check(reply)
     if dropped:
         log(f"[guard] 出站拦截：{why}；原始回复：{str(raw)[:80]}")
+        _trace_turn(trace_record, model_ms=model_ms, reply="", dropped=why)
         return ""
     # 刚说过的话不再说一遍：同一句被两次 @、或模型复读上一轮时很常见。
     try:
         if CFG.get("dedupe_reply", True) and window.recent_reply(reply):
             log(f"[ai] 与最近回复重复，跳过：{reply[:40]}")
+            _trace_turn(trace_record, model_ms=model_ms, reply="", dropped="重复")
             return ""
     except Exception:
         pass
+    _trace_turn(trace_record, model_ms=model_ms, reply=reply)
     return reply
+
+
+def _trace_turn(record, *, model_ms=0, reply="", dropped=""):
+    """落一轮透视。统计失败绝不能影响回复，所以这里整体吞异常。"""
+    if not record:
+        return
+    try:
+        row = dict(record)
+        row["model_ms"] = int(model_ms or 0)
+        row["reply_chars"] = len(str(reply or ""))
+        row["dropped"] = str(dropped or "")
+        row["total_ms"] = int(row.get("compose_ms") or 0) + int(model_ms or 0)
+        TRACE.add(row)
+    except Exception:
+        pass
 
 
 def _archive_query(messages):
@@ -2848,7 +2929,7 @@ def handle_turn(window_key, messages, source):
             log("[voice] 语音不可用，退回文字：", reason)
     bubbles = 1
     if outcome is None:
-        outcome, bubbles = _send_text_bubbles(target, reply, at_list)
+        outcome, bubbles = _send_text_bubbles(target, reply, at_list, quote=head)
     # 回复已经交给发送层（含 not-ready 进补发队列），接手的提问算处理过。
     release_handoff(window_key, sent=True)
 
@@ -2909,7 +2990,7 @@ EMOTION_HISTORY_LIMIT = 40
 
 
 
-def _send_text_bubbles(target, reply, at_list):
+def _send_text_bubbles(target, reply, at_list, quote=None):
     """把回复拆成 1–3 条短气泡发出，返回 (最后一条的结果, 条数)。
 
     台账只记一次完整正文，不按气泡拆：拆开的内容会污染检索。
@@ -2930,6 +3011,11 @@ def _send_text_bubbles(target, reply, at_list):
         log("[out] 分条失败，改发整段:", traceback.format_exc(limit=2))
         parts = [reply]
     if len(parts) <= 1:
+        if quote and CFG.get("quote_reply", True):
+            return TRANSPORT.send_reply(
+                target, reply, quote=quote,
+                confirm_seconds=CFG["echo_confirm_seconds"],
+            ), 1
         return TRANSPORT.send(
             target, reply, at_list=at_list,
             confirm_seconds=CFG["echo_confirm_seconds"],
@@ -2948,11 +3034,18 @@ def _send_text_bubbles(target, reply, at_list):
                 )
             )
         # @ 只挂在第一条上：每条都 @ 会在群里刷屏式提醒。
-        outcome = TRANSPORT.send(
-            target, part,
-            at_list=at_list if index == 0 else None,
-            confirm_seconds=CFG["echo_confirm_seconds"] if index == 0 else 0.0,
-        )
+        if quote and CFG.get("quote_reply", True) and index == 0:
+            # 引用只挂第一条，后续气泡按普通文本发。
+            outcome = TRANSPORT.send_reply(
+                target, part, quote=quote,
+                confirm_seconds=CFG["echo_confirm_seconds"],
+            )
+        else:
+            outcome = TRANSPORT.send(
+                target, part,
+                at_list=at_list if index == 0 else None,
+                confirm_seconds=CFG["echo_confirm_seconds"] if index == 0 else 0.0,
+            )
         if not outcome.ok:
             if sent:
                 # 已经发出了一部分：剩余内容交给补发队列，绝不整段重发。
@@ -4752,6 +4845,8 @@ def status():
             "max_file_mb": CFG["control_max_file_mb"],
         },
         "image_store": _image_store_status(),
+        "doc_store": _doc_store_status(),
+        "trace": TRACE.summary(),
         "outbox": OUTBOX.status(),
         "usage": usage_status(),
         "inbound": {
@@ -4804,6 +4899,22 @@ def _image_store_status():
         return imageindex_mod.stats(CFG)
     except Exception:
         return {"count": 0, "bytes": 0, "dir": ""}
+
+
+def _doc_store_status():
+    """文档缓存规模：看过多少份文件、占多少空间。"""
+    try:
+        cache = docread.DocCache(
+            CFG.get("doc_cache_dir") or os.path.join(STATE_DIR, "doc_cache")
+        )
+        items = cache.list(limit=200)
+        return {
+            "count": len(items),
+            "chars": sum(item["chars"] for item in items),
+            "dir": cache.directory,
+        }
+    except Exception:
+        return {"count": 0, "chars": 0, "dir": ""}
 
 
 def _backfill_image_index():

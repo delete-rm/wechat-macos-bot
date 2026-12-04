@@ -321,6 +321,13 @@ DEFAULTS = {
     "video_understanding": True,
     "video_frame_position": 0.25,
     "file_understanding": True,
+    # 文档正文读取：PDF/Word/Excel/PPT 抽字进 prompt。依赖可选，缺库时只提示。
+    "doc_understanding": True,
+    "doc_cache_dir": "",
+    # 窗口外的历史压成摘要继续跟着 prompt 走，避免长群聊丢结论。
+    "earlier_context": True,
+    # 回复挂在原消息下面：群里人多时能明确看出在回哪一句。
+    "quote_reply": True,
     "state_dir": "",
 }
 
@@ -604,6 +611,12 @@ def normalize(raw, base_dir="."):
         _as_float(cfg.get("video_frame_position"), 0.25), 0.0, 0.9
     )
     cfg["file_understanding"] = bool(cfg.get("file_understanding", True))
+    cfg["doc_understanding"] = bool(cfg.get("doc_understanding", True))
+    cfg["earlier_context"] = bool(cfg.get("earlier_context", True))
+    cfg["quote_reply"] = bool(cfg.get("quote_reply", True))
+    # 不在这里落成绝对路径：双开时 bot.py 会用 WXBOT_STATE_DIR 覆盖 state_dir，
+    # 提前算好的缓存目录会指向仓库根目录，两个实例共用一份。
+    cfg["doc_cache_dir"] = str(cfg.get("doc_cache_dir") or "")
     # 联网查词：宁可少搜。开关关掉就完全不发网络请求。
     cfg["web_search"] = bool(cfg.get("web_search", True))
     cfg["web_search_honest"] = bool(cfg.get("web_search_honest", True))

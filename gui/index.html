@@ -564,6 +564,38 @@
     </section>
 
     <section>
+      <h2><span class="h2-title">文档理解</span><span id="doc-count" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" id="doc-dir" style="margin-bottom:6px"></div>
+        <div class="actions" style="margin-bottom:8px">
+          <button id="btn-doc-refresh">刷新</button>
+          <button id="btn-doc-clear" class="danger">清空正文缓存</button>
+          <span class="status-line" id="doc-msg"></span>
+        </div>
+        <div class="brain-hits" id="doc-list">
+          <div class="empty">群里发过的 PDF、Word、Excel、PPT 会在这里列出。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="h2-title">上下文透视</span><span id="trace-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="status-line" style="margin-bottom:8px">
+          每轮 prompt 由人设、记忆、画像、事实、速览、检索、历史窗口、本轮消息与媒体附注拼成。
+          这里只看各块的字符占比和模型耗时，不保存任何聊天正文。
+        </div>
+        <div class="brain-hits" id="trace-list">
+          <div class="empty">还没有记录。bot 回一条消息后这里会显示上下文构成。</div>
+        </div>
+        <div class="actions" style="margin-top:8px">
+          <button id="btn-trace-refresh">刷新</button>
+          <span class="status-line" id="trace-msg"></span>
+        </div>
+      </div>
+    </section>
+
+    <section>
       <h2><span class="h2-title">话题跟进</span><span id="follow-count" class="status-line"></span></h2>
       <div class="body">
         <div class="status-line" style="margin-bottom:8px">
@@ -1874,6 +1906,7 @@ function renderStatus(probeResult) {
   }
   renderRecall(bot);
   renderImageStore(bot.image_store);
+  renderDocStore(bot.doc_store);
   renderOutbox(bot.outbox, probeResult.components.send);
 }
 
@@ -1917,6 +1950,180 @@ function renderImageStore(store) {
   label.className = "status-line" + (store.count ? " ok" : "");
   label.textContent = store.count ? `${store.count} 张 · ${mb.toFixed(1)} MB` : "空";
   dir.textContent = store.dir || "";
+}
+
+function renderDocStore(store) {
+  const label = $("doc-count");
+  const dir = $("doc-dir");
+  if (!store) {
+    label.textContent = "需要重启 bot";
+    dir.textContent = "";
+  } else {
+    label.className = "status-line" + (store.count ? " ok" : "");
+    label.textContent = store.count
+      ? `${store.count} 份 · ${Math.round((store.chars || 0) / 1000)}k 字`
+      : "空";
+    dir.textContent = store.dir || "";
+  }
+  loadDocList().catch(() => {});
+}
+
+let traceBuilt = false;
+
+const TRACE_COLORS = {
+  "人设": "var(--accent)",
+  "谁是谁": "color-mix(in srgb, var(--accent) 65%, var(--muted))",
+  "记忆": "var(--warn)",
+  "画像": "color-mix(in srgb, var(--warn) 60%, var(--muted))",
+  "事实": "var(--bad)",
+  "速览": "color-mix(in srgb, var(--accent) 40%, var(--warn))",
+  "检索": "color-mix(in srgb, var(--accent) 30%, var(--bad))",
+  "历史": "var(--muted)",
+  "本轮消息": "color-mix(in srgb, var(--muted) 60%, var(--accent))",
+  "媒体附注": "color-mix(in srgb, var(--warn) 40%, var(--bad))",
+};
+
+function traceBar(blocks) {
+  const total = blocks.reduce((sum, block) => sum + (block.chars || 0), 0) || 1;
+  const bar = el("div", {
+    style: "display:flex;height:7px;border-radius:4px;overflow:hidden;margin:5px 0 7px",
+  });
+  for (const block of blocks) {
+    const width = Math.max(1.5, (block.chars / total) * 100);
+    bar.append(el("span", {
+      title: `${block.label} ${block.chars} 字`,
+      style: `width:${width}%;background:${TRACE_COLORS[block.label] || "var(--muted)"}`,
+    }));
+  }
+  return bar;
+}
+
+async function loadTrace() {
+  const data = await api("/api/trace?limit=30").catch(() => null);
+  const box = $("trace-list");
+  if (!box) return;
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    box.append(el("div", { class: "empty", text: "读不到透视记录。" }));
+    return;
+  }
+  const summary = data.summary || {};
+  $("trace-meta").textContent = summary.turns
+    ? `${summary.turns} 轮 · 平均 ${summary.avg_model_ms}ms`
+    : "暂无";
+  if (!data.items.length) {
+    box.append(el("div", {
+      class: "empty",
+      text: "还没有记录。bot 回一条消息后这里会显示上下文构成。",
+    }));
+    return;
+  }
+  for (const row of data.items.slice(0, 12)) {
+    const blocks = row.blocks || [];
+    const total = blocks.reduce((sum, block) => sum + (block.chars || 0), 0);
+    const head = el("div", { class: "bmeta" },
+      el("span", { class: "btag", text: row.key || "会话" }),
+      el("span", {
+        text: ` ${row.label} · ${total} 字 ≈ ${Math.round(total / 1.6)} tokens`
+          + ` · 拼装 ${row.compose_ms || 0}ms · 模型 ${row.model_ms || 0}ms`,
+      }));
+    const detail = blocks
+      .map((block) => `${block.label} ${block.chars}`)
+      .join(" · ");
+    const row_el = el("div", { class: "brain-hit" }, head, traceBar(blocks),
+      el("div", { class: "btext", text: detail }));
+    if (row.dropped) {
+      row_el.append(el("div", {
+        class: "bmeta",
+        text: `未发出：${row.dropped}`,
+      }));
+    }
+    box.append(row_el);
+  }
+}
+
+function buildTracePanel() {
+  if (traceBuilt) return;
+  traceBuilt = true;
+  $("btn-trace-refresh").onclick = () => loadTrace().catch(() => {});
+  loadTrace().catch(() => {});
+}
+
+let docBuilt = false;
+
+async function loadDocList() {
+  const data = await api("/api/docs").catch(() => null);
+  const box = $("doc-list");
+  if (!box) return;
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    box.append(el("div", { class: "empty", text: "读不到文档缓存。" }));
+    return;
+  }
+  if (!data.items || !data.items.length) {
+    box.append(el("div", {
+      class: "empty",
+      text: "还没有读过文档。群里发 PDF / Word / Excel / PPT 后会自动抽取正文。",
+    }));
+    return;
+  }
+  for (const item of data.items) {
+    const row = el("div", { class: "brain-hit" },
+      el("div", { class: "bmeta" },
+        el("span", { class: "btag", text: "文档" }),
+        el("span", { text: item.name || item.key }),
+        el("span", { text: ` ${item.label} · ${Math.round((item.chars || 0) / 100) / 10}k 字` })),
+      el("div", { class: "btext", text: "点击查看抽出的正文" }));
+    row.style.cursor = "pointer";
+    row.onclick = async () => {
+      const result = await api("/api/docs", {
+        method: "POST",
+        body: JSON.stringify({ action: "read", key: item.key }),
+      });
+      if (!result || !result.ok) {
+        toast((result && result.error) || "读取失败", true);
+        return;
+      }
+      showDocText(result.name, result.text);
+    };
+    box.append(row);
+  }
+}
+
+function showDocText(name, text) {
+  let panel = $("doc-preview");
+  if (!panel) {
+    panel = el("div", {
+      id: "doc-preview",
+      class: "export-box",
+      style: "margin-top:8px;max-height:320px",
+    });
+    $("doc-list").after(panel);
+  }
+  panel.textContent = `# ${name}\n\n${text}`;
+  panel.scrollIntoView({ block: "nearest" });
+}
+
+function buildDocPanel() {
+  if (docBuilt) return;
+  docBuilt = true;
+  $("btn-doc-refresh").onclick = () => loadDocList().catch(() => {});
+  $("btn-doc-clear").onclick = async () => {
+    if (!confirm("清空后，同一份文件再被问起会重新解析。确定清空正文缓存？")) return;
+    const result = await api("/api/docs", {
+      method: "POST",
+      body: JSON.stringify({ action: "clear" }),
+    });
+    const msg = $("doc-msg");
+    if (!result || !result.ok) {
+      msg.className = "status-line bad";
+      msg.textContent = (result && result.error) || "清空失败";
+      return;
+    }
+    msg.className = "status-line ok";
+    msg.textContent = `已清空 ${result.removed || 0} 份`;
+    loadDocList().catch(() => {});
+  };
 }
 
 function renderRecall(bot) {
@@ -5485,6 +5692,8 @@ async function refresh({ keepForms = true } = {}) {
   setupExport();
   setupDigest();
   setupJournal();
+  buildDocPanel();
+  buildTracePanel();
   primePanels();
   // 打开界面就把几块「只读、零成本」的面板填上，避免全是空态。
   // 晨报和雷达不自动调模型；这里只取统计数据。

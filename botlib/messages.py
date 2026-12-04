@@ -420,6 +420,9 @@ def event_to_message(event, sticker_cache=""):
         # 图片的 cdn 地址和 aeskey 只在原始 XML 里（message 段被压成了「[图片]」）。
         # 留着让 media 层能按 cdn_url 找回 hook 落盘的密文。
         "raw_message": raw if isinstance(raw, str) else "",
+        # 引用回复要用原始 msgsource 才能让客户端显示引用卡片。
+        # 某些版本给的是空串；为空时调用方会退回普通文本回复。
+        "msgsource": str(event.get("msgsource") or event.get("msg_source") or ""),
     }
     images = extract_images(event.get("message"))
     if images:

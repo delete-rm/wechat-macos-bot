@@ -305,6 +305,13 @@ def send_plan(segments, has_emoji_file=None):
             target = str(data.get("qq") or "").strip()
             if target:
                 aters.append(target)
+        elif kind == "reply":
+            # macOS 走 onebot 的 reply 段发引用卡片；wcferry 没有等价的稳定接口，
+            # 这里必须把正文取出来当普通文本发——直接忽略会导致「回复彻底消失」，
+            # 比丢掉引用样式严重得多。引用关系在 Windows 上按已知限制降级。
+            value = str(data.get("text") or "")
+            if value:
+                text_parts.append(value)
         elif kind == "image":
             file_value = str(data.get("file") or data.get("url") or "")
             if file_value.startswith("data:"):

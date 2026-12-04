@@ -171,6 +171,7 @@ def compose_messages(
     glance_text="",
     who_text="",
     archive_text="",
+    earlier_text="",
     persona=None, extra_persona="",
 ):
     """拼出这一轮的 messages。
@@ -223,6 +224,14 @@ def compose_messages(
     if archive_text:
         # 放在历史之前：它是「按需检索」的补充，不是这一轮正在聊的内容。
         messages.append({"role": "system", "content": archive_text})
+    if earlier_text:
+        # 窗口外的对话摘要。长群里定下的结论很容易被挤出最近 N 行，
+        # 模型不知道就会反复问「所以到底哪天」。放在历史前面，标明是更早的。
+        messages.append({
+            "role": "system",
+            "content": "更早的对话（已压成摘要，只保留结论和数字，可能不完整）：\n"
+            + str(earlier_text),
+        })
 
     budget = int(cfg.get("max_prompt_chars") or 12000)
     used = sum(_content_len(m["content"]) for m in messages)

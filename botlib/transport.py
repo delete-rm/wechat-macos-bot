@@ -191,6 +191,47 @@ class OneBotTransport:
         segments = [{"type": "text", "data": {"text": "#emoji:" + value}}]
         return self.send_segments(target, segments, confirm_text="", confirm_seconds=0)
 
+    def send_reply(self, target, text, *, quote, confirm_seconds=0.0):
+        """以「引用回复」的形式发一条文本。
+
+        quote 是被引用的原消息（`messages.event_to_message` 的结构），至少要有
+        message_id / user_id / time / text。onebot 的 reply 段会重建一条 appmsg，
+        微信客户端里就会显示成挂在原消息下面的回复。
+
+        为什么值得多一层：群里 bot 回答「刚才那张图/那句话」时，普通文本会被
+        后面的人插队，读者根本对不上它在回谁。引用回复把这个关系固化在客户端。
+
+        风险与降级：老版本 onebot 不认识 reply 段会直接忽略它，最终只发出正文
+        （等于普通文本）；没有 message_id 时不引用。
+        """
+        quote = quote or {}
+        message_id = str(quote.get("message_id") or "").strip()
+        body = str(text or "").strip()
+        if not body:
+            raise ValueError("回复内容不能为空")
+        if not message_id:
+            return self.send(target, body, confirm_seconds=confirm_seconds)
+        quoted_text = str(quote.get("text") or "").strip()[:400]
+        segments = [{
+            "type": "reply",
+            "data": {
+                "text": body,
+                "reply_message": {
+                    "message_id": message_id,
+                    "user_id": str(quote.get("user_id") or ""),
+                    "time": int(float(quote.get("time") or 0) * 1000),
+                    "group_id": str(quote.get("group_id") or ""),
+                    "msgsource": str(quote.get("msgsource") or ""),
+                    "message": ([{"type": "text", "data": {"text": quoted_text}}]
+                                if quoted_text else []),
+                    "sender": {"nickname": str(quote.get("sender_name") or "")},
+                },
+            },
+        }]
+        return self.send_segments(
+            target, segments, confirm_text=body, confirm_seconds=confirm_seconds
+        )
+
     def send_voice(self, target, wav_bytes, seconds, confirm_seconds=0.0):
         """发一条微信语音。
 

@@ -12,7 +12,41 @@
 
 from __future__ import annotations
 
+import re
 import time
+
+# 被窗口上限挤出去的行不再直接丢掉，而是压成一小段「更早的对话」。
+# 群里常见：聊了半小时，最早定下的「那就周五发版」被挤出窗口，之后模型
+# 一直在猜时间。压缩只保留有信息量的行，成本是每轮多几十到一百多字。
+_SUBSTANCE = re.compile(
+    r"\d{2,}|[?？]|(?:定|改|发版|截止|上线|金额|价格|地址|时间|周[一二三四五六日天]|"
+    r"明天|后天|下周|今天|决定|确认|结论|必须|不要|记得)"
+)
+_MAX_EARLIER_LINES = 60
+_MAX_EARLIER_CHARS = 900
+
+
+def condense(lines, max_chars=_MAX_EARLIER_CHARS, per_line=80):
+    """把被挤出的历史压成几行。纯本地、不调模型，取不到就返回空串。"""
+    picked = []
+    for line in lines or []:
+        text = " ".join(str(line.get("text") or "").split())
+        if not text or text.startswith("["):
+            continue
+        if len(text) < 6 and not _SUBSTANCE.search(text):
+            continue
+        if not _SUBSTANCE.search(text):
+            continue
+        who = str(line.get("name") or "")
+        body = text[:per_line] + ("…" if len(text) > per_line else "")
+        picked.append(f"{who}：{body}" if who else body)
+    if not picked:
+        return ""
+    text = "\n".join(picked)
+    if len(text) > max_chars:
+        text = text[-max_chars:]
+        text = text[text.find("\n") + 1:] if "\n" in text else text
+    return text
 
 
 def window_key(chat_type, group_id, user_id, bot_wxid=""):
@@ -32,6 +66,8 @@ class Window:
         "lines",
         "replies",
         "incoming",
+        "earlier",
+        "earlier_line_count",
         "summarized",
         "_clock",
     )
@@ -48,6 +84,9 @@ class Window:
         self.lines = []
         self.replies = []
         self.incoming = 0
+        # 被上限挤出去的原始行。只留最近一批，够压缩出「更早的对话」即可。
+        self.earlier = []
+        self.earlier_line_count = 0
         self.summarized = False
 
     def add_incoming(self, sender, text, max_lines=16, sender_id=""):
@@ -93,8 +132,16 @@ class Window:
     def _trim(self, max_lines):
         if max_lines and len(self.lines) > max_lines:
             dropped = len(self.lines) - max_lines
+            removed = self.lines[:dropped]
+            self.earlier.extend(removed)
+            self.earlier_line_count += len(removed)
+            del self.earlier[:-_MAX_EARLIER_LINES]
             self.lines = self.lines[dropped:]
             self.incoming = max(0, self.incoming - dropped)
+
+    def earlier_text(self, max_chars=_MAX_EARLIER_CHARS):
+        """窗口外的历史摘要。没有可压缩内容时返回空串。"""
+        return condense(self.earlier, max_chars=max_chars)
 
     def idle_seconds(self, now=None):
         return (now if now is not None else self._clock()) - self.last_activity_at
