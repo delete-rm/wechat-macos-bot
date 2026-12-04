@@ -43,6 +43,7 @@ from botlib import gate, llm, media
 from botlib import backup as backup_mod
 from botlib import localreply as localreply_mod
 from botlib import outguard as outguard_mod
+from botlib import pacing as pacing_mod
 from botlib import imgcache as imgcache_mod
 from botlib import imageindex as imageindex_mod
 from botlib.outbox import Outbox
@@ -1111,6 +1112,13 @@ def reply_for_window(window, messages, first_turn):
     if dropped:
         log(f"[guard] 出站拦截：{why}；原始回复：{str(raw)[:80]}")
         return ""
+    # 刚说过的话不再说一遍：同一句被两次 @、或模型复读上一轮时很常见。
+    try:
+        if CFG.get("dedupe_reply", True) and window.recent_reply(reply):
+            log(f"[ai] 与最近回复重复，跳过：{reply[:40]}")
+            return ""
+    except Exception:
+        pass
     return reply
 
 
@@ -1837,6 +1845,16 @@ def _maybe_admin_command(window_key, head, messages):
         if amount <= 0:
             return "好，每日预算已取消，不再自动停。"
         return f"好，每日预算改成 {amount:g}，超了当天就不再调模型。"
+    if command["action"] == "help":
+        return (
+            "管理员命令：\n"
+            "· 状态 / 体检 —— 看运行情况和配置问题\n"
+            "· 用量 / 今天花了多少 —— token 与花费\n"
+            "· 预算 5 / 预算 0 —— 改每日上限、或关掉\n"
+            "· 安静 2 小时 / 恢复 —— 暂停群聊主动接话\n"
+            "群里还能：记住 xxx、发起投票、发起接龙、帮我评评理、记一下刚才聊的、"
+            "新人指南、去年今天、公告改了什么。"
+        )
     muted, remain = MUTES.muted(window_key)
     if muted:
         return f"现在静音中，还剩 {commands_mod.human(remain)}。"
@@ -2828,13 +2846,9 @@ def handle_turn(window_key, messages, source):
             outcome, voice_note, reason = _send_voice_reply(target, reply, window_key, messages)
         if outcome is None:
             log("[voice] 语音不可用，退回文字：", reason)
+    bubbles = 1
     if outcome is None:
-        outcome = TRANSPORT.send(
-            target,
-            reply,
-            at_list=at_list,
-            confirm_seconds=CFG["echo_confirm_seconds"],
-        )
+        outcome, bubbles = _send_text_bubbles(target, reply, at_list)
     # 回复已经交给发送层（含 not-ready 进补发队列），接手的提问算处理过。
     release_handoff(window_key, sent=True)
 
@@ -2865,6 +2879,7 @@ def handle_turn(window_key, messages, source):
             "detail": str(outcome.detail or "")[:200],
             "at": list(at_list or []),
             "voice": voice_note or None,
+            "bubbles": bubbles,
         },
     )
     if not outcome.ok:
@@ -2892,6 +2907,66 @@ def handle_turn(window_key, messages, source):
 EMOTION_HISTORY = {}
 EMOTION_HISTORY_LIMIT = 40
 
+
+
+def _send_text_bubbles(target, reply, at_list):
+    """把回复拆成 1–3 条短气泡发出，返回 (最后一条的结果, 条数)。
+
+    台账只记一次完整正文，不按气泡拆：拆开的内容会污染检索。
+
+    为什么不用一次 send 多段：onebot 会把连续 text 段合并成一个气泡，
+    拆不开。只能分次调用。代价是要处理「第二条失败」——这时第一条已经送达，
+    不能再整段重发（会重复），只把剩下的放进补发队列由调用方处理。
+    """
+    parts = [reply]
+    try:
+        if pacing_mod.should_split(reply, enabled=CFG.get("bubble_split", True)):
+            parts = pacing_mod.split(
+                reply,
+                max_bubbles=int(CFG.get("bubble_max") or 3),
+                max_chars=int(CFG.get("bubble_chars") or 60),
+            ) or [reply]
+    except Exception:
+        log("[out] 分条失败，改发整段:", traceback.format_exc(limit=2))
+        parts = [reply]
+    if len(parts) <= 1:
+        return TRANSPORT.send(
+            target, reply, at_list=at_list,
+            confirm_seconds=CFG["echo_confirm_seconds"],
+        ), 1
+
+    outcome = None
+    sent = 0
+    for index, part in enumerate(parts):
+        if index:
+            # 第一条之外的延迟放在发送前，模拟「打完一句再打下一句」。
+            pacing_mod.sleep_between(
+                pacing_mod.typing_delay(
+                    part,
+                    cps=float(CFG.get("typing_cps") or 5.0),
+                    maximum=float(CFG.get("typing_max_delay") or 2.5),
+                )
+            )
+        # @ 只挂在第一条上：每条都 @ 会在群里刷屏式提醒。
+        outcome = TRANSPORT.send(
+            target, part,
+            at_list=at_list if index == 0 else None,
+            confirm_seconds=CFG["echo_confirm_seconds"] if index == 0 else 0.0,
+        )
+        if not outcome.ok:
+            if sent:
+                # 已经发出了一部分：剩余内容交给补发队列，绝不整段重发。
+                try:
+                    OUTBOX.push(
+                        target, "".join(parts[index:]),
+                        chat_type="group" if str(target).endswith("@chatroom") else "private",
+                    )
+                    log(f"[out] 第 {index + 1} 条失败，剩余已进补发队列")
+                except Exception:
+                    log("[out] 剩余内容入队失败:", traceback.format_exc(limit=2))
+            return outcome, len(parts)
+        sent += 1
+    return (outcome or SendOutcome(False, "empty", "没有可发送的内容")), len(parts)
 
 def _remember_emotions(window_key, messages):
     """把这轮语音的情绪按会话记一小段，供连续低落判定。"""

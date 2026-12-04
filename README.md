@@ -112,6 +112,7 @@ bundle id 启动。原版微信可以照常登录、照常聊天，两个实例�
 | 关键词订阅 | 群里提到「报价」「招聘」时私聊提醒；不在群里说话、不调模型 |
 | 高危拦截 | 群里要求发文件、转账、给密码时明确拒绝，管理员私聊不受限 |
 | 微信内命令 | 管理员私聊说「安静 2 小时」「恢复」「状态」「体检」「用量」「预算 5」，不用开界面 |
+| 像真人打字 | 长回复自动拆成 1–3 条短气泡、按字数停顿；刚说过的话不会重复 |
 
 **运维与观察**
 
@@ -536,6 +537,9 @@ install.bat         # Windows：同上，并检查微信是否为 3.9.12.51
 | `background_model` | 摘要、纪要、晨报、周报等后台任务单独用便宜模型 |
 | `privacy_mask` | 默认开。发往模型前把手机号/身份证/银行卡/邮箱换成占位符，回复里再还原 |
 | `local_model` / `local_api_base` | 本机 Ollama / LM Studio 模型；云端全挂时最后兜底 |
+| `bubble_split` / `bubble_max` / `bubble_chars` | 分条发送：长回复拆成几条、每条多少字 |
+| `typing_cps` / `typing_max_delay` | 分条之间的停顿按字数估算，默认约 5 字/秒、最多 2.5 秒 |
+| `dedupe_reply` | 同一窗口刚说过的话不再重复（默认开） |
 | `night_targets` / `night_time` | 定时晚安的目标与时间 |
 | `control_token` | 可选。启用本机 `/control/*`；至少 24 字符，留空即关闭 |
 | `control_media_dir` | 控制端可发送的图片/文件目录；留空用 `<state_dir>/control_inbox` |

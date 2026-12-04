@@ -42,6 +42,10 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(commands.parse("预算")["amount"])
         self.assertEqual(commands.parse("预算 0")["amount"], 0.0)
 
+    def test_help(self):
+        for text in ("帮助", "help", "菜单", "能干什么"):
+            self.assertEqual(commands.parse(text)["action"], "help", text)
+
     def test_check(self):
         self.assertEqual(commands.parse("体检")["action"], "check")
         self.assertEqual(commands.parse("检查配置")["action"], "check")

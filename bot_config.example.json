@@ -34,6 +34,9 @@
   "local_fallback_enabled": true,
   "local_model": "",
   "local_api_base": "http://127.0.0.1:11434/v1",
+  "bubble_split": true,
+  "bubble_max": 3,
+  "bubble_chars": 60,
   "llm_fallbacks": [],
   "background_model": "",
   "group_cooldown_seconds": 20,
@@ -171,5 +174,7 @@
   "glance_max_chars": 600,
   "ontrack_enabled": true,
   "ontrack_days": 60,
-  "guard_enabled": true
+  "guard_enabled": true,
+  "dedupe_reply": true,
+  "typing_max_delay": 2.5
 }

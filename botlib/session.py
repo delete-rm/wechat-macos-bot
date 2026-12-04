@@ -99,6 +99,38 @@ class Window:
     def idle_seconds(self, now=None):
         return (now if now is not None else self._clock()) - self.last_activity_at
 
+    def recent_reply(self, text, *, within=3, threshold=0.86):
+        """刚说过的内容不要再说一遍。
+
+        群里常见：同一句话被两个人先后 @，或者模型对追问复读了上一轮。
+        比较时去掉空白和标点，用二元组重合度；阈值刻意偏高——
+        宁可偶尔重复，也不要把「明天见」和「明天几点」判成同一句。
+        """
+        import re as _re
+
+        def norm(value):
+            body = _re.sub(r"[\s，,。.！!？?、；;：:~～…]+", "", str(value or ""))
+            if len(body) < 2:
+                return body, set()
+            return body, {body[i:i + 2] for i in range(len(body) - 1)}
+
+        target_text, target = norm(text)
+        if not target:
+            return False
+        for previous in self.replies[-max(1, int(within or 3)):]:
+            other_text, other = norm(previous)
+            if not other:
+                continue
+            overlap = len(target & other) / float(min(len(target), len(other)))
+            # 短句里一个「好的」就能占满重合度，必须要求几乎等长，
+            # 否则「好的」会把「好的谢谢」判成重复。
+            if overlap >= threshold:
+                if min(len(target_text), len(other_text)) < 8:
+                    if target_text != other_text:
+                        continue
+                return True
+        return False
+
     def participants(self):
         names = []
         for line in self.lines:

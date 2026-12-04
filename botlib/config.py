@@ -68,6 +68,15 @@ DEFAULTS = {
     "local_model": "",
     "local_api_base": "http://127.0.0.1:11434/v1",
     "local_api_key": "local",
+    # 像真人分条发：一段长回复拆成 1–3 个短气泡，中间按字数停顿。
+    # 关掉就恢复「一次发一整段」。
+    "bubble_split": True,
+    "bubble_max": 3,
+    "bubble_chars": 60,
+    "typing_cps": 5.0,
+    "typing_max_delay": 2.5,
+    # 同一窗口里刚说过的内容不再重复（同一句被两次 @ 时很常见）。
+    "dedupe_reply": True,
     # 后台任务（摘要、纪要、画像、雷达）单独指定更便宜的模型；
     # 留空 = 和聊天用同一个。
     "background_model": "",
@@ -387,6 +396,14 @@ def normalize(raw, base_dir="."):
         or "http://127.0.0.1:11434/v1"
     )[:300]
     cfg["local_api_key"] = str(cfg.get("local_api_key") or "local")
+    cfg["bubble_split"] = bool(cfg.get("bubble_split", True))
+    cfg["bubble_max"] = _clamp(_as_int(cfg.get("bubble_max"), 3), 1, 5)
+    cfg["bubble_chars"] = _clamp(_as_int(cfg.get("bubble_chars"), 60), 20, 300)
+    cfg["typing_cps"] = _clamp(_as_float(cfg.get("typing_cps"), 5.0), 1.0, 40.0)
+    cfg["typing_max_delay"] = _clamp(
+        _as_float(cfg.get("typing_max_delay"), 2.5), 0.0, 10.0
+    )
+    cfg["dedupe_reply"] = bool(cfg.get("dedupe_reply", True))
     cfg["background_model"] = str(cfg.get("background_model") or "").strip()[:100]
     cfg["background_api_base"] = str(cfg.get("background_api_base") or "").strip()[:300]
     cfg["background_api_key"] = str(cfg.get("background_api_key") or "").strip()

@@ -36,6 +36,7 @@ BUDGET = re.compile(
     r"^(?:预算|每日预算|每天预算|额度上限)\s*(?:改成|设为|设成|设置为|调成)?\s*"
     r"(\d+(?:\.\d{1,2})?)?\s*(?:元|块)?[?？]?$"
 )
+HELP = re.compile(r"^(?:帮助|help|菜单|功能|怎么用|能干什么|你会什么)[?？]?$", re.I)
 
 UNITS = {"秒": 1, "分钟": 60, "分": 60, "小时": 3600, "时": 3600, "天": 86400}
 DEFAULT_SECONDS = 3600
@@ -52,6 +53,8 @@ def parse(text):
         return {"action": "check", "seconds": 0}
     if USAGE.match(body):
         return {"action": "usage", "seconds": 0}
+    if HELP.match(body):
+        return {"action": "help", "seconds": 0}
     match = BUDGET.match(body)
     if match:
         raw = match.group(1)
