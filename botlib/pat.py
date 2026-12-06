@@ -24,6 +24,7 @@ from __future__ import annotations
 import html
 import random
 import re
+import time
 
 _PAT_MARKERS = ("patinfo", "pattedusername", "patmsg", "拍了拍")
 
@@ -173,3 +174,78 @@ def reply_text(info, name_of=None, style="playful", replies=None, rng=None):
         # 第一句带上称呼，像人一样知道是谁在拍自己。
         text = f"{name}，" + text
     return text
+
+
+def streak_text(info, name_of=None, style="playful", replies=None, rng=None):
+    """连拍第二、第三下时的回应：比第一句更短、更像被同一个人反复戳。
+
+    为什么单独一组：第一次拍是「碰一下」，第二次开始就是「在吗在吗」。
+    如果每次都用同一句「诶？拍我干嘛」，连拍三次会像复读机；这里给一句
+    更短的反应，既不调模型，也不让对方觉得 bot 卡住了。
+    """
+    source = str((info or {}).get("from_wxid") or "")
+    name = name_of(source, "") if (name_of and source) else ""
+    if not name or str(name).lower().startswith("wxid_"):
+        name = ""
+    pool = {
+        "playful": ["又来？", "别拍啦", "好了好了，在呢"],
+        "gentle": ["嗯，我在", "怎么了？"],
+        "quiet": ["在", "嗯"],
+    }
+    choices = list(replies) if replies else pool.get(style, pool["gentle"])
+    if not choices:
+        return "在"
+    pick = (rng or random.choice)
+    text = pick(choices) if not replies else choices[0]
+    if name and len(choices) > 1 and text:
+        text = f"{name}，" + text
+    return text
+
+
+class PatGate:
+    """拍一拍的节奏控制：同一个人别连刷，不同的人别互相挡。
+
+    直接用「每会话 60 秒一次」会误伤：A 拍了 bot，10 秒后 B 也拍一下，
+    B 明明没刷屏却完全没反应，看起来就是坏了。
+
+    所以分两层：
+
+      * 同一人 60 秒内只回一次（防连拍刷屏）；
+      * 同一会话 15 秒内最多一句（防多人同时拍把屏幕刷满），
+        但 15 秒后再有人拍，可以回一句更短的。
+
+    decide() 返回 "normal" / "brief" / ""。brief 用 streak_text。
+    """
+
+    def __init__(self, per_sender=60, per_chat=15, clock=None):
+        self.per_sender = max(0, int(per_sender))
+        self.per_chat = max(0, int(per_chat))
+        self.clock = clock or time.time
+        self._sender = {}
+        self._chat = {}
+
+    def decide(self, chat_key, sender=""):
+        now = self.clock()
+        chat_key = str(chat_key or "")
+        sender = str(sender or "")
+        if sender:
+            last = self._sender.get((chat_key, sender))
+            if last is not None and now - last < self.per_sender:
+                # 同一个人 60 秒内反复拍：这是刷屏，不是找人。
+                return ""
+        last_chat = self._chat.get(chat_key)
+        if last_chat is not None and now - last_chat < self.per_chat:
+            # 刚回过一次（多半是别人拍的），这次用更短的一句，别让屏幕连着刷。
+            return "brief"
+        return "normal"
+
+    def mark(self, chat_key, sender=""):
+        now = self.clock()
+        chat_key = str(chat_key or "")
+        self._chat[chat_key] = now
+        if sender:
+            self._sender[(chat_key, str(sender))] = now
+
+    def clear(self):
+        self._sender.clear()
+        self._chat.clear()

@@ -398,8 +398,9 @@ MEMORY = MemoryStore(
 )
 STICKERS = StickerBook(os.path.join(STATE_DIR, "sticker_book.json"))
 STICKER_CHAT = stickerchat_mod.ReplyState()
-# 拍一拍的回应冷却：同一会话 60 秒一次，避免被连续拍时刷屏。
-PAT_CHAT = stickerchat_mod.ReplyState(cooldown_seconds=60)
+# 拍一拍的节奏：同一个人 60 秒一次，同一会话 15 秒内只回一句更短的。
+# 旧实现按整个会话限流，B 在 A 之后的 60 秒内拍 bot 会完全没反应。
+PAT_CHAT = pat_mod.PatGate(per_sender=60, per_chat=15)
 # 分群组提示词：按会话覆盖人设/追加规矩。
 PROMPTS = prompts_mod.PromptBook(os.path.join(STATE_DIR, "group_prompts.json"))
 # 按会话绑定的音色：同一个 bot 在不同群里可以用不同声音。
@@ -495,6 +496,9 @@ NIGHT_TRIED = set()
 # 事件流存活证明：Gadget 没注入时 onebot 一条都不会转发，但 bot 本身"健康"，
 # 界面上看不出来。记录最后一次收到事件的时间，超过阈值就当链路已断。
 INBOUND_STATS = {"last_event_at": 0.0, "last_message_at": 0.0, "total": 0}
+# 登录账号的 wxid：每条事件都带 self_id（私聊是接收方，群聊是群本身，
+# 由 hook 侧换算成自己）。bot_wxid 没填时，界面靠它一键补上配置。
+LOGIN = {"wxid": ""}
 INBOUND_SILENT_SECONDS = 90
 STARTED_AT = time.time()
 TRANSPORT = OneBotTransport(
@@ -2064,7 +2068,7 @@ def _maybe_doc_answer(window_key, messages):
 
 
 def _maybe_pat_reply(window_key, messages, chat_type, head):
-    """被拍一拍了，回一句短的。返回文本，不改回返回空串。
+    """被拍一拍了，回一句短的。返回 (文本, 是否冷却中)，不回返回 ("", False)。
 
     刻意不走模型：
 
@@ -2072,28 +2076,38 @@ def _maybe_pat_reply(window_key, messages, chat_type, head):
       - 「拍拍我」本身没有信息量，让模型写反而容易开始长篇大论；
       - 一句固定的短反应既快又不会说错话。
 
-    冷却：同一会话 60 秒内只回一次，避免有人反复拍把屏幕刷满。
+    节奏由 pat_mod.PatGate 控制：
+
+      - 同一个人 60 秒内只回一次（防连拍刷屏）；
+      - 同一会话 15 秒内再来别人拍，回一句更短的（防刷屏但不冷落人）。
+
+    被限流时返回 cooling=True，调用方必须据此**直接结束这一轮**，
+    否则冷却只挡住了固定回复，消息还会掉进模型，等于白设。
     """
     if not CFG.get("pat_reply", True):
-        return ""
+        return "", False
     if not any(msg.get("is_pat") for msg in messages or []):
-        return ""
-    if not PAT_CHAT.allow(window_key):
-        return ""
+        return "", False
     pat_info = {}
     for msg in messages:
         if msg.get("is_pat"):
             pat_info = msg.get("pat") or {}
             break
-    text = pat_mod.reply_text(
+    sender = str((pat_info or {}).get("from_wxid") or "")
+    mode = PAT_CHAT.decide(window_key, sender)
+    if not mode:
+        return "", True
+    style = CFG.get("pat_style") or "playful"
+    renderer = pat_mod.reply_text if mode == "normal" else pat_mod.streak_text
+    text = renderer(
         pat_info,
         name_of=lambda wxid, fallback="": NAMES.get(wxid) or str(fallback or ""),
-        style=CFG.get("pat_style") or "playful",
+        style=style,
     )
     if not text:
-        return ""
-    PAT_CHAT.mark(window_key)
-    return text
+        return "", False
+    PAT_CHAT.mark(window_key, sender)
+    return text, False
 
 
 def _maybe_sticker_reply(window_key, messages, chat_type, is_at):
@@ -2780,7 +2794,7 @@ def handle_turn(window_key, messages, source):
 
     # 拍一拍不值得起一轮模型调用：一句「诶？拍我干嘛」就够了，
     # 而且这句话必须马上回，等 4 秒模型反而像没反应。
-    pat_reply = _maybe_pat_reply(window_key, messages, chat_type, head)
+    pat_reply, pat_cooling = _maybe_pat_reply(window_key, messages, chat_type, head)
     if pat_reply:
         outcome = TRANSPORT.send(
             target, pat_reply, confirm_seconds=CFG["echo_confirm_seconds"]
@@ -2801,6 +2815,25 @@ def handle_turn(window_key, messages, source):
             },
         )
         log(f"[pat] 回应拍一拍 -> [{outcome.state}] {pat_reply[:40]}")
+        return
+    if pat_cooling:
+        # 冷却里也不许掉进模型：连拍十下只回一句，但绝不能让模型跟着连回十条。
+        # 仍然落一条 skip 台账，界面上「为什么没回」能看到是拍一拍限流。
+        log("[pat] 同一人 60 秒内已回/会话刚回过，忽略这次连拍", window_key)
+        _tlog(
+            window_key,
+            {
+                "role": "skip",
+                "key": window_key,
+                "chat_type": chat_type,
+                "chat_name": _chat_name(head),
+                "sender": head.get("sender_name") or "",
+                "sender_id": head.get("user_id") or "",
+                "text": "拍一拍限流：同一人 60 秒内只回一次，会话 15 秒内只回一句",
+                "reply_to": head.get("message_id"),
+                "ts": head.get("time"),
+            },
+        )
         return
 
     # 「把上次那张图再发一下」：档案里有原图就直接回发，不必先问模型。
@@ -4071,6 +4104,28 @@ def _remember_chat_name(key, name):
         _CHAT_NAMES[str(key)] = name
 
 
+def _remember_login(wxid):
+    """记住登录账号，供 GUI 一键补 bot_wxid。
+
+    只在第一次看到时记，并且拒绝群号和明显的假 id：self_id 在个别版本里
+    会被填成群号（`xxx@chatroom`），把它写进配置会让 bot 以为整个群都是自己。
+    """
+    value = str(wxid or "").strip()
+    if not value or value.endswith("@chatroom"):
+        return
+    if LOGIN["wxid"] == value:
+        return
+    LOGIN["wxid"] = value
+    if CFG.get("bot_wxid"):
+        log(f"[login] 识别到登录账号 {value}")
+        return
+    # bot_wxid 空着时直接采用识别结果：拍一拍和 @ 判定都依赖它，不采用的话
+    # 「拍 bot」永远不触发、有人 @ 也会被当成别人的名字。只改内存，不写配置
+    # ——用户可能只是跑一个隔离实例，界面会提示把值固化下来。
+    CFG["bot_wxid"] = value
+    log(f"[login] 识别到登录账号 {value}，已临时启用（界面可一键写入配置）")
+
+
 FOLLOWUP_STATS = {"last_run": None, "last_ask": None, "asked": 0}
 # 「这张图谁发过」这类问法。只有消息真的带图才触发，避免误伤普通提问。
 _IMAGE_ORIGIN = re.compile(r"(谁发的|谁发过|哪来的|来源|以前.*(发|出现)|见过这张|出处)")
@@ -4816,6 +4871,15 @@ def dispatch(event):
         # 登录账号 id 回灌一条合成回声，不配 bot_wxid 也能确认发送。
         # 漏掉这一条时 bot 会把自己的话当别人的消息，然后自问自答。
         self_id = str(message.get("self_id") or "")
+        if self_id and message["chat_type"] == "group":
+            # macOS 的 Go 侧把 self_id 填成了群号（receiver 是群），Windows
+            # 桥填的是登录账号。群号不能当 wxid 用，否则 GUI 会把它填进配置。
+            if self_id.endswith("@chatroom"):
+                self_id = ""
+        # 顺手记住登录账号：私聊的 self_id 是接收方，群聊的是群成员视角里的
+        # 本账号。bot_wxid 空着时，界面拿它一键补配置，用户不用去猜那串 20 位 id。
+        if self_id and self_id != message["user_id"]:
+            _remember_login(self_id)
         if message["user_id"] and message["user_id"] in (
             CFG["bot_wxid"],
             self_id,
@@ -4996,6 +5060,12 @@ def status():
         # 同机可能同时存在多份仓库副本（升级解压、备份、双开）。端口能通不代表
         # 对面就是「这一份」：把根目录报出去，体检/界面才能判断归属。
         "root": ROOT,
+        # 实际加载的配置文件：界面和 bot 可能被 WXBOT_CONFIG 指向不同文件，
+        # 只比对 root 时两边都显示「正常」，改的却不是同一份配置。
+        "config_path": CFG_PATH,
+        # 从事件流里看到的登录账号。bot_wxid 空着时，界面据此一键补上，
+        # 不必让用户去翻日志找那串 20 位内部 id。
+        "login_wxid": LOGIN["wxid"],
         "bot_wxid": CFG["bot_wxid"],
         "model": CFG["model"],
         "windows": SESSIONS.status(),

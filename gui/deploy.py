@@ -620,7 +620,9 @@ def make_patched_app(source="", name="WeChat-Bot", bundle_id=""):
 
 def _sanitized_config():
     """生成一份可分享的配置：去掉密钥、个人路径、wxid。"""
-    path = os.path.join(ROOT, "bot_config.json")
+    # 和 bot / GUI 用同一条规则：WXBOT_CONFIG 指向哪份就读哪份，否则用户
+    # 用隔离配置跑起来后，分享包里会塞进一份毫不相关的空模板。
+    path = os.environ.get("WXBOT_CONFIG") or os.path.join(ROOT, "bot_config.json")
     try:
         with open(path, encoding="utf-8") as handle:
             raw = json.load(handle)

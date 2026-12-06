@@ -87,7 +87,10 @@ from gui import deploy, probe, schema  # noqa: E402
 # Windows 控制台默认 cp936：日志里带中文/emoji 时会直接抛编码异常。
 console_io.utf8_stdio()
 
-CONFIG_PATH = os.path.join(ROOT, "bot_config.json")
+# 和 bot.py / botctl / supervisor 用同一条规则：WXBOT_CONFIG 可以指向另一份
+# 配置（隔离实例、双开、把配置放在备份盘）。写死 bot_config.json 时，界面
+# 会显示一份配置、改的却是另一份，而 bot 根本读不到。
+CONFIG_PATH = os.environ.get("WXBOT_CONFIG") or os.path.join(ROOT, "bot_config.json")
 INDEX_PATH = os.path.join(HERE, "index.html")
 # bot.py 自己写 ROOT/bot.log（谁启动它都一样）。面板读这个文件才不会因为
 # 「用 nohup 起的」还是「用界面起的」而显示不同的内容。
@@ -839,7 +842,7 @@ def mask(value):
     return text[:4] + "\u2026" + text[-4:]
 
 
-def config_view():
+def config_view(health=None):
     raw = read_config()
     normalized = config_mod.normalize(raw, base_dir=ROOT)
     values = {}
@@ -854,11 +857,22 @@ def config_view():
             values[key + "__masked"] = values[key]
         else:
             values[key] = value
+    # bot 实际加载的是哪份配置、登录账号是谁：两样都来自 bot 自己的 /health。
+    # health 由调用方传入（/api/state 已经探过一次），这里不再发第二次请求。
+    # 界面和 bot 用不同 WXBOT_CONFIG 时，前端据此提示配置错位。
+    runtime = health or {}
+    values["runtime_config_path"] = str(runtime.get("config_path") or "")
+    values["login_wxid"] = str(runtime.get("login_wxid") or "")
     return {
         "values": values,
         "schema": schema.GROUPS,
         "config_path": CONFIG_PATH,
         "root": ROOT,
+        "config_mismatch": bool(
+            runtime.get("config_path")
+            and os.path.realpath(str(runtime["config_path"]))
+            != os.path.realpath(CONFIG_PATH)
+        ),
     }
 
 
@@ -2491,12 +2505,14 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/") and not self._trusted():
             self._json({"ok": False, "error": "forbidden origin"}, 403)
         elif path == "/api/state":
+            # 只探一次健康：config_view 和 probe 都要它，重复请求会让本地接口
+            # 在高频刷新时白白多打一轮。
+            probed = dict(probe.collect(read_config()), mute=read_mute())
+            health = ((probed.get("components") or {}).get("bot") or {}).get("health")
             self._json(
                 {
-                    "config": config_view(),
-                    "probe": dict(
-                        probe.collect(read_config()), mute=read_mute()
-                    ),
+                    "config": config_view(health),
+                    "probe": probed,
                     "memory": read_memory(),
                     "brain": brain_summary(),
                     "followups": read_followups(),

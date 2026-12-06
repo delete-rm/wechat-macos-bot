@@ -164,20 +164,19 @@ class ReplyTests(unittest.TestCase):
     def setUp(self):
         self.old_cfg = dict(bot.CFG)
         self.old_transport = bot.TRANSPORT
-        self.old_allow = bot.PAT_CHAT.allow
-        self.old_cooldown = bot.PAT_CHAT.cooldown
+        self.old_gate = bot.PAT_CHAT
         bot.CFG.update({"pat_reply": True, "pat_style": "playful"})
         bot.TRANSPORT = FakeTransport()
-        bot.PAT_CHAT.last.clear()
-        bot.PAT_CHAT.allow = lambda key: True
+        # 每个用例都用一块空表，且把时钟拨快，避免前一个用例留下的时间戳
+        # 让「第一次拍」直接落进 brief 分支。
+        self.now = [1_000_000.0]
+        bot.PAT_CHAT = pat.PatGate(per_sender=60, per_chat=15, clock=lambda: self.now[0])
 
     def tearDown(self):
         bot.CFG.clear()
         bot.CFG.update(self.old_cfg)
         bot.TRANSPORT = self.old_transport
-        bot.PAT_CHAT.allow = self.old_allow
-        bot.PAT_CHAT.cooldown = self.old_cooldown
-        bot.PAT_CHAT.last.clear()
+        bot.PAT_CHAT = self.old_gate
 
     def msg(self, is_pat=True):
         return {
@@ -191,20 +190,28 @@ class ReplyTests(unittest.TestCase):
         }
 
     def test_pat_reply_is_short_and_immediate(self):
-        text = bot._maybe_pat_reply("group:1@chatroom", [self.msg()], "group", self.msg())
+        text, cooling = bot._maybe_pat_reply(
+            "group:1@chatroom", [self.msg()], "group", self.msg()
+        )
         self.assertTrue(text)
         self.assertLessEqual(len(text), 30)
+        self.assertFalse(cooling)
 
     def test_pat_reply_off_returns_empty(self):
         bot.CFG["pat_reply"] = False
         self.assertEqual(
-            bot._maybe_pat_reply("group:1@chatroom", [self.msg()], "group", self.msg()), ""
+            bot._maybe_pat_reply(
+                "group:1@chatroom", [self.msg()], "group", self.msg()
+            ),
+            ("", False),
         )
 
     def test_non_pat_returns_empty(self):
         self.assertEqual(
-            bot._maybe_pat_reply("group:1@chatroom", [self.msg(False)], "group", self.msg(False)),
-            "",
+            bot._maybe_pat_reply(
+                "group:1@chatroom", [self.msg(False)], "group", self.msg(False)
+            ),
+            ("", False),
         )
 
     def test_prompt_marks_pat(self):
@@ -212,13 +219,122 @@ class ReplyTests(unittest.TestCase):
         self.assertIn("拍一拍", block)
 
     def test_pat_reply_respects_cooldown(self):
-        """连拍不能刷屏：冷却期内第二次不回。"""
-        bot.PAT_CHAT.allow = self.old_allow
-        bot.PAT_CHAT.cooldown = 60
-        first = bot._maybe_pat_reply("group:1@chatroom", [self.msg()], "group", self.msg())
-        second = bot._maybe_pat_reply("group:1@chatroom", [self.msg()], "group", self.msg())
+        """连拍不能刷屏：冷却期内第二次不回，但要告诉调用方「是在冷却」。
+
+        cooling=True 是关键：调用方据此直接结束这一轮。只返回空串时，消息会
+        继续往下走到模型，冷却等于没设。
+        """
+        first, first_cooling = bot._maybe_pat_reply(
+            "group:1@chatroom", [self.msg()], "group", self.msg()
+        )
+        self.now[0] += 3
+        second, second_cooling = bot._maybe_pat_reply(
+            "group:1@chatroom", [self.msg()], "group", self.msg()
+        )
         self.assertTrue(first)
+        self.assertFalse(first_cooling)
         self.assertEqual(second, "")
+        self.assertTrue(second_cooling)
+
+    def test_another_person_is_not_blocked_by_first(self):
+        """A 拍完 3 秒后 B 也拍：B 不该被 A 的冷却吞掉。"""
+        first, _ = bot._maybe_pat_reply(
+            "group:1@chatroom", [self.msg()], "group", self.msg()
+        )
+        self.assertTrue(first)
+        self.now[0] += 3
+        other = self.msg()
+        other["user_id"] = "wxid_b"
+        other["sender_name"] = "小红"
+        other["pat"] = pat.parse(GROUP_PAT.replace("wxid_a", "wxid_b"))
+        text, cooling = bot._maybe_pat_reply(
+            "group:1@chatroom", [other], "group", other
+        )
+        self.assertFalse(cooling)
+        self.assertTrue(text)
+        # 同一会话 15 秒内回的是更短的一句。
+        self.assertLessEqual(len(text), 20)
+
+    def test_same_person_again_after_a_minute_replies(self):
+        bot._maybe_pat_reply("group:1@chatroom", [self.msg()], "group", self.msg())
+        self.now[0] += 61
+        text, cooling = bot._maybe_pat_reply(
+            "group:1@chatroom", [self.msg()], "group", self.msg()
+        )
+        self.assertFalse(cooling)
+        self.assertTrue(text)
+
+
+class GateUnitTests(unittest.TestCase):
+    def test_brief_within_fifteen_seconds(self):
+        now = [0.0]
+        gate = pat.PatGate(per_sender=60, per_chat=15, clock=lambda: now[0])
+        self.assertEqual(gate.decide("g", "a"), "normal")
+        gate.mark("g", "a")
+        now[0] = 5
+        self.assertEqual(gate.decide("g", "b"), "brief")
+        now[0] = 16
+        self.assertEqual(gate.decide("g", "b"), "normal")
+
+    def test_same_sender_silent_within_a_minute(self):
+        now = [0.0]
+        gate = pat.PatGate(per_sender=60, per_chat=15, clock=lambda: now[0])
+        gate.mark("g", "a")
+        now[0] = 30
+        self.assertEqual(gate.decide("g", "a"), "")
+
+    def test_chats_are_independent(self):
+        now = [0.0]
+        gate = pat.PatGate(per_sender=60, per_chat=15, clock=lambda: now[0])
+        gate.mark("g1", "a")
+        now[0] = 2
+        self.assertEqual(gate.decide("g2", "a"), "normal")
+
+
+class StreakTextTests(unittest.TestCase):
+    def test_streak_is_shorter_and_has_no_wxid(self):
+        info = pat.parse(GROUP_PAT)
+        for style in ("playful", "gentle", "quiet"):
+            text = pat.streak_text(
+                info, name_of=lambda wxid, fallback="": "wxid_a", style=style
+            )
+            self.assertTrue(text)
+            self.assertNotIn("wxid_", text)
+            self.assertNotIn("的头", text)
+            self.assertLessEqual(len(text), 20)
+
+
+class LoginDetectTests(unittest.TestCase):
+    """bot_wxid 空着时，识别到的登录账号要能在运行期直接生效。"""
+
+    def setUp(self):
+        self.old_cfg = dict(bot.CFG)
+        self.old_login = dict(bot.LOGIN)
+        bot.LOGIN["wxid"] = ""
+
+    def tearDown(self):
+        bot.CFG.clear()
+        bot.CFG.update(self.old_cfg)
+        bot.LOGIN.clear()
+        bot.LOGIN.update(self.old_login)
+
+    def test_empty_wxid_adopts_detected_login(self):
+        bot.CFG["bot_wxid"] = ""
+        bot._remember_login("wxid_self123")
+        self.assertEqual(bot.LOGIN["wxid"], "wxid_self123")
+        self.assertEqual(bot.CFG["bot_wxid"], "wxid_self123")
+
+    def test_configured_wxid_is_not_overwritten(self):
+        bot.CFG["bot_wxid"] = "wxid_configured"
+        bot._remember_login("wxid_other")
+        self.assertEqual(bot.LOGIN["wxid"], "wxid_other")
+        self.assertEqual(bot.CFG["bot_wxid"], "wxid_configured")
+
+    def test_chatroom_id_is_never_adopted(self):
+        bot.CFG["bot_wxid"] = ""
+        bot._remember_login("123@chatroom")
+        self.assertEqual(bot.LOGIN["wxid"], "")
+        self.assertEqual(bot.CFG["bot_wxid"], "")
 
 
 if __name__ == "__main__":

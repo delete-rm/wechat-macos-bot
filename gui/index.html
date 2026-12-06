@@ -409,6 +409,18 @@
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .toast.bad { background: var(--bad); color: #fff; }
   .dirty { color: var(--warn); font-size: 12px; }
+  .banner {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 9px 12px; border-radius: var(--radius); font-size: 12.5px;
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+    background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+    color: var(--ink);
+    /* main 在宽屏是两列，横幅必须横跨整行，否则会被挤进左栏一格。 */
+    grid-column: 1 / -1;
+  }
+  .banner .grow { flex: 1; min-width: 220px; }
+  .log-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 0 16px 10px; }
+  .log-tools input { max-width: 240px; }
   .mono { font-variant-numeric: tabular-nums; }
 </style>
 </head>
@@ -423,6 +435,7 @@
 </header>
 
 <main>
+  <div id="config-banner" class="banner" hidden></div>
   <div class="left" id="forms"></div>
 
   <div class="right">
@@ -1332,6 +1345,15 @@
 
     <section>
       <h2>日志<span id="log-path" class="status-line"></span></h2>
+      <div class="log-tools">
+        <input id="log-filter" type="text" placeholder="过滤：[pat] [out] 错误关键词">
+        <button id="btn-log-refresh" type="button">刷新</button>
+        <button id="btn-log-copy" type="button">复制</button>
+        <label class="switch" title="只看最近的错误与警告">
+          <input id="log-only-bad" type="checkbox"><span>只看异常</span>
+        </label>
+        <span class="status-line" id="log-count"></span>
+      </div>
       <pre class="log" id="log">（加载中）</pre>
     </section>
   </div>
@@ -1412,6 +1434,51 @@ function el(tag, attrs = {}, ...children) {
 function markDirty() {
   dirty = true;
   $("dirty").hidden = false;
+}
+
+function renderConfigBanner(config) {
+  const box = $("config-banner");
+  box.replaceChildren();
+  const values = config.values || {};
+  const notes = [];
+  if (config.config_mismatch) {
+    notes.push(el("span", { class: "grow" },
+      el("b", { text: "配置不是 bot 正在用的那一份：" }),
+      `界面在改 ${config.config_path}，bot 实际加载 ${values.runtime_config_path || "另一份"}。`
+    ));
+  }
+  if (!String(values.bot_wxid || "").trim()) {
+    const found = String(values.login_wxid || "").trim();
+    notes.push(el("span", { class: "grow" },
+      el("b", { text: "机器人 wxid 还没填。" }),
+      found
+        ? `已从事件流识别到登录账号 ${found}，可以直接填入。`
+        : "先让别人给补丁版发一条私聊，或手动填 wxid（群消息里读不到自己的 id）。"
+    ));
+    if (found) {
+      notes.push(el("button", {
+        type: "button",
+        onclick: () => {
+          const field = formEls.get("bot_wxid");
+          const input = $("f-bot_wxid");
+          if (input) {
+            input.value = found;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          } else if (field) {
+            formEls.set("bot_wxid", () => found);
+            markDirty();
+          }
+          toast("已填入 wxid，点「保存」生效");
+        },
+      }, "填入 " + found));
+    }
+  }
+  if (!notes.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.append(...notes);
 }
 
 function renderForm(config) {
@@ -5659,6 +5726,7 @@ async function refresh({ keepForms = true } = {}) {
     dirty = false;
     $("dirty").hidden = true;
   }
+  renderConfigBanner(data.config);
   renderMemory(data.memory);
   if (data.brain) renderBrain(data.brain);
   if (data.followups) renderFollowups(data.followups);
@@ -5706,15 +5774,26 @@ async function refresh({ keepForms = true } = {}) {
   if (data.profile) renderProfile(data.profile);
   if (data.names) renderNames(data.names);
   renderPrompts(data.prompts);
-  await renderVoiceBinds();
-  await renderVoiceprints();
-  await renderWeekly();
   renderStickers(data.stickers);
-  await loadSchedule();
-  await loadMedia();
-  await loadTasks();
-  await loadChats();
-  await loadLog();
+  // 这些面板各自读接口。以前串行 await，任意一个接口抛错（例如上游
+  // 超时）就会让后面的日志、会话一起停在「加载中」。现在逐个兜住，
+  // 坏一块不影响其他块，日志面板永远能刷新出来。
+  for (const [name, task] of [
+    ["语音绑定", () => renderVoiceBinds()],
+    ["声纹", () => renderVoiceprints()],
+    ["语音周报", () => renderWeekly()],
+    ["提醒", () => loadSchedule()],
+    ["媒体", () => loadMedia()],
+    ["后台任务", () => loadTasks()],
+    ["会话", () => loadChats()],
+    ["日志", () => loadLog()],
+  ]) {
+    try {
+      await task();
+    } catch (error) {
+      console.warn(`[gui] ${name}加载失败`, error);
+    }
+  }
 }
 
 let activeChatKey = "";
@@ -6050,14 +6129,30 @@ async function loadChats() {
   }
 }
 
-async function loadLog() {
-  const data = await api("/api/log?lines=120");
+// 日志原文只取一次，过滤在本地做：输入时就地筛，不每敲一个字就打一次接口。
+let rawLog = "";
+
+function renderLog() {
   const box = $("log");
+  const filter = ($("log-filter").value || "").trim().toLowerCase();
+  const onlyBad = $("log-only-bad").checked;
   // 用户往上翻看历史时别把他拉回底部。
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.textContent = data.text || "（还没有日志）";
+  let lines = rawLog ? rawLog.split("\n") : [];
+  if (onlyBad) {
+    lines = lines.filter((line) => /\[(?:err|skip|warn|not-ready)\]|\b(?:error|failed|traceback|超时|失败|未发出)\b/i.test(line));
+  }
+  if (filter) lines = lines.filter((line) => line.toLowerCase().includes(filter));
+  box.textContent = lines.length ? lines.join("\n") : (rawLog ? "（没有匹配的行）" : "（还没有日志）");
+  $("log-count").textContent = rawLog ? `${lines.length}/${rawLog.split("\n").length} 行` : "";
   if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+async function loadLog() {
+  const data = await api("/api/log?lines=400");
+  rawLog = data.text || "";
   $("log-path").textContent = data.path || "";
+  renderLog();
 }
 
 // 本地部署：环境检查 + 打补丁 + 打包分享。
@@ -6298,6 +6393,25 @@ $("btn-restart-stack").onclick = () => {
   control("restart-stack", "整条链路重启");
 };
 $("btn-reload").onclick = () => refresh({ keepForms: !dirty });
+
+$("log-filter").addEventListener("input", renderLog);
+$("log-only-bad").addEventListener("change", renderLog);
+$("btn-log-refresh").onclick = () => loadLog();
+$("btn-log-copy").onclick = async () => {
+  const text = $("log").textContent || "";
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("日志已复制（" + text.split("\n").length + " 行）");
+  } catch {
+    // 非 HTTPS 的 localhost 在部分浏览器里没有 clipboard 权限，退回选区复制。
+    const range = document.createRange();
+    range.selectNodeContents($("log"));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    toast("已选中日志，按 ⌘C 复制");
+  }
+};
 
 $("btn-test-model").onclick = async () => {
   const button = $("btn-test-model");
