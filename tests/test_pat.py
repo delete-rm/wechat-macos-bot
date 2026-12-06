@@ -2,6 +2,7 @@
 
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -335,6 +336,37 @@ class LoginDetectTests(unittest.TestCase):
         bot._remember_login("123@chatroom")
         self.assertEqual(bot.LOGIN["wxid"], "")
         self.assertEqual(bot.CFG["bot_wxid"], "")
+
+
+class LogRotateTests(unittest.TestCase):
+    """日志不能无限增长：超过上限滚一份 .1，旧文件被替换而不是追加。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._old_path = bot.LOG_PATH
+        self._old_count = dict(bot._LOG_WRITES)
+        bot.LOG_PATH = os.path.join(self.tmp.name, "bot.log")
+        bot._LOG_WRITES["count"] = 0
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        bot.LOG_PATH = self._old_path
+        bot._LOG_WRITES.update(self._old_count)
+
+    def test_rotates_once_over_limit(self):
+        with open(bot.LOG_PATH, "wb") as handle:
+            handle.write(b"x" * (bot.MAX_LOG_BYTES + 1))
+        bot._rotate_log()
+        self.assertFalse(os.path.exists(bot.LOG_PATH))
+        self.assertEqual(os.path.getsize(bot.LOG_PATH + ".1"), bot.MAX_LOG_BYTES + 1)
+
+    def test_leaves_small_log_alone(self):
+        with open(bot.LOG_PATH, "w", encoding="utf-8") as handle:
+            handle.write("hi\n")
+        bot._rotate_log()
+        self.assertTrue(os.path.exists(bot.LOG_PATH))
+        self.assertFalse(os.path.exists(bot.LOG_PATH + ".1"))
 
 
 if __name__ == "__main__":

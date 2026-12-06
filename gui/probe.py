@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -364,6 +365,34 @@ def _send_log_path(root):
     return logpath_mod.log_path(root)
 
 
+_CACHE_LOCK = threading.Lock()
+_CACHE = {}
+
+
+def _cached(key, ttl, build):
+    """给昂贵的系统探测加一层短缓存。
+
+    界面每 8 秒刷新一次，而 patched_apps / running_wechat_binary 要跑
+    `lsof` + `otool`，一次两百多毫秒。这些结果在几秒内不会变，缓存 15 秒
+    既不影响「刚启动微信」的观感，也不会让界面反复 fork 子进程。
+    """
+    now = time.time()
+    with _CACHE_LOCK:
+        row = _CACHE.get(key)
+        if row and now - row[0] < ttl:
+            return row[1]
+    value = build()
+    with _CACHE_LOCK:
+        _CACHE[key] = (now, value)
+    return value
+
+
+def clear_cache():
+    """测试与「整条链路重启」后强制重新探测。"""
+    with _CACHE_LOCK:
+        _CACHE.clear()
+
+
 def collect(cfg):
     if IS_WINDOWS:
         return _collect_windows(cfg)
@@ -374,12 +403,14 @@ def collect(cfg):
     onebot_port = _port_listening(onebot_port_no)
     bot_pid = _pid("-f", "bot.py")
     health = bot_health()
-    apps = patched_apps()
-    running_binary = running_wechat_binary()
+    apps = _cached("apps", 15, patched_apps)
+    running_binary = _cached("running", 5, running_wechat_binary)
     # 关键判断：正在跑的是不是补丁版。原版微信开着不会有 Gadget，
     # 事件永远进不来——这是最容易误判成"机器人坏了"的坑。
     # running_wechat_binary() 已经优先挑带 Gadget 的进程，所以这里直接看二进制本身。
-    running_patched = bool(running_binary) and _binary_has_gadget(running_binary)
+    running_patched = bool(running_binary) and _cached(
+        ("gadget", running_binary), 15, lambda: _binary_has_gadget(running_binary)
+    )
     wechat_pid = _pid_for_binary(running_binary) if running_binary else None
     if not running_binary:
         wechat_detail = "未运行"

@@ -175,11 +175,40 @@ def _tlog(chat_key, record, raw_message=""):
         pass
 
 
+MAX_LOG_BYTES = 8 * 1024 * 1024
+_LOG_ROTATE_EVERY = 200
+_LOG_WRITES = {"count": 0}
+
+
+def _rotate_log():
+    """日志超过 8MB 就滚一份 .1。
+
+    聊天机器人一跑就是几个月，每条消息至少两行日志。没有上限时 bot.log
+    会涨到几百 MB，GUI 每次刷新都要读尾巴，磁盘也会被慢慢吃掉。滚一份够用：
+    排查问题看最近两代就够，历史明细在 transcript/brain 里另有归档。
+    """
+    try:
+        if os.path.getsize(LOG_PATH) < MAX_LOG_BYTES:
+            return
+    except OSError:
+        return
+    try:
+        os.replace(LOG_PATH, LOG_PATH + ".1")
+    except OSError:
+        pass
+
+
 def log(*parts):
     line = time.strftime("%H:%M:%S ") + " ".join(str(p) for p in parts)
     print(line, flush=True)
     with LOG_LOCK:
         try:
+            # 每条都 stat 一次开销不算大，但日志是热路径；每 200 行查一次，
+            # 最坏情况下多写几十 KB，不影响上限的意义。
+            _LOG_WRITES["count"] += 1
+            if _LOG_WRITES["count"] >= _LOG_ROTATE_EVERY:
+                _LOG_WRITES["count"] = 0
+                _rotate_log()
             with open(LOG_PATH, "a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
         except OSError:

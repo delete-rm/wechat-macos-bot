@@ -1333,6 +1333,8 @@ def restart_stack():
     `pkill -x WeChat` 会一起杀掉，之后必须显式启动补丁版；否则 Gadget 不注入、
     事件永远进不来，而界面上只看到"微信在运行"。
     """
+    # 链路刚重启，微信进程/二进制都换了；清掉探针缓存，别把旧 PID 显示成新的。
+    probe.clear_cache()
     if IS_WINDOWS:
         return _windows_restart_stack()
     script = os.path.join(ROOT, "wxbot.sh")
