@@ -620,14 +620,19 @@ def make_patched_app(source="", name="WeChat-Bot", bundle_id=""):
 
 def _sanitized_config():
     """生成一份可分享的配置：去掉密钥、个人路径、wxid。"""
-    # 和 bot / GUI 用同一条规则：WXBOT_CONFIG 指向哪份就读哪份，否则用户
-    # 用隔离配置跑起来后，分享包里会塞进一份毫不相关的空模板。
+    # 和 bot / GUI 用同一条规则：WXBOT_CONFIG 指向哪份就读哪份。
     path = os.environ.get("WXBOT_CONFIG") or os.path.join(ROOT, "bot_config.json")
     try:
         with open(path, encoding="utf-8") as handle:
             raw = json.load(handle)
     except (OSError, ValueError):
-        raw = {}
+        # 隔离配置常常还不存在；不要因此生成一份「只有默认值」的分享包，
+        # 否则别人拿到手会发现所有开关都是默认、模型端点也是空的。
+        try:
+            with open(os.path.join(ROOT, "bot_config.example.json"), encoding="utf-8") as handle:
+                raw = json.load(handle)
+        except (OSError, ValueError):
+            raw = {}
     raw.pop("api_key", None)
     raw["api_key"] = ""
     raw["state_dir"] = ""
