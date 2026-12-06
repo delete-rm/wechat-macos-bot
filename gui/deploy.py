@@ -63,6 +63,7 @@ EXCLUDE_FILES = {
     # 运行数据：默认 state_dir 就是仓库根目录，这些文件会和源码放在一起。
     # usage.db 含会话 key 与花费；facts/kb 含真人原话；trace 含上下文统计。
     "usage.db", "usage.db-shm", "usage.db-wal",
+    "budget_alerts.json",
     "facts.json", "kb.json", "notices.json", "followups.json",
     "handoff.json", "pollbook.json", "roster.json", "quiz.json",
     "slang.json", "watches.json", "mute.json", "repush.json",

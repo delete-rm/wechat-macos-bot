@@ -404,6 +404,12 @@ chmod +x onebot_release/onebot/onebot
 4. **运行控制 → 整条链路重启**，用手机扫码登录补丁版小号。
 5. **在补丁版微信里手动发一条消息**：发送通道需要一个真实的
    `newsendmsg` 闭包当模板，微信每次重启都会失效。这一步不能省。
+   GUI 的「待补发」会自动给出分步引导；发完后点「重新检测」即可，
+   也可以直接点「立即补发」。
+
+6. **有新版时**：顶部横幅或「版本升级」面板可一键升级。只会对干净工作区做
+   `origin/main` 的 fast-forward，有本地改动会拒绝；升级后只重启 bot，
+   配置、聊天记录和 `state/` 都不动。
 
 > 如果仓库里还没有 `version_bin/`，先建目录再放安装包：
 > `mkdir -p version_bin`。
@@ -480,6 +486,10 @@ python3 botctl.py --profile work status
 
 ### 升级：先停旧版，别让两份副本抢端口
 
+想留在当前目录原地升级，GUI 的「版本升级」会做安全 fast-forward：
+工作区必须干净，只接受 `origin/main`，失败回滚，升级后重启 bot。
+手动操作或改过源码时，仍按下面的方式换目录升级。
+
 直接解压新版到另一个目录、旧版还在跑时，两个目录默认用同一组端口。
 `botctl.py doctor` 现在会按进程自报的仓库路径区分归属：
 
@@ -550,6 +560,7 @@ install.bat         # Windows：同上，并检查微信是否为 3.9.12.51
 | `night_targets` / `night_time` | 定时晚安的目标与时间 |
 | `control_token` | 可选。启用本机 `/control/*`；至少 24 字符，留空即关闭 |
 | `control_media_dir` | 控制端可发送的图片/文件目录；留空用 `<state_dir>/control_inbox` |
+| `state_dir` | 运行数据目录；留空用 `state/`（旧版根目录数据会在首次启动时迁移） |
 | `control_max_image_mb` / `control_max_file_mb` | 控制端图片/文件大小上限，默认 10 / 25 MiB |
 | `control_max_bubbles` | 一次控制发送最多几个气泡，默认 5 |
 | `admin_target` | `wechat_notify_admin` 的唯一目标；留空则禁用管理员通知 |
@@ -936,7 +947,8 @@ POST /control/send
 
 **能收到消息，但发不出去**
 发送通道缺 seed。在补丁版微信里手动发一条消息即可。界面「发送通道」会显示
-`not-ready`，此时回复会进入补发队列，不会丢。
+`not-ready`，此时回复会进入补发队列，不会丢；「待补发」里有分步引导和
+「立即补发」。Windows 走 wcferry，不需要 seed，按同一块提示检查桥即可。
 
 **登录后窗口消失**
 先跑 `./sign_bot.sh check`。主程序**不应**带 `app-sandbox`；子 app 必须带
@@ -1023,9 +1035,22 @@ python3 tools/check_release.py
 
 ## 更新日志
 
-完整的历史见 [CHANGELOG.md](CHANGELOG.md)。当前 0.8.3 的主要变化：
+完整的历史见 [CHANGELOG.md](CHANGELOG.md)。当前 0.9.0 的主要变化：
 
-- **隐私补漏**：`botlib/` 和 `wcferry_bridge.py` 也会往 `state_dir` 写文件，
+- **运行数据集中到 `state/`**：默认目录从仓库根目录迁走，首次启动自动搬运
+  白名单内的旧数据，不覆盖同名文件、失败不阻断启动；双开和显式目录仍然优先。
+- **预算预警**：花到当天额度 70% / 90% 时各私聊管理员一次，每天每档一次，
+  状态落盘，重启不重复；没预算或没单价时不触发。
+- **拍一拍连拍**：第 2 下回更短的一句，第 3 下起改回一张已学会的表情，
+  没图时自动退回文字。
+- **会话时间轴**：GUI 里选会话、拖滑块在整段本地档案里来回看；锚点用消息 id，
+  锚点被清理时自动落到最新一条，带原图/缩略图的消息直接显示。
+- **Windows 发送引导**：通道 `not-ready` 时给出分步说明，明确 Windows 不需要
+  seed；待补发队列可「立即补发」，不用等 15 秒轮询。
+- **安全一键升级**：只接受干净工作区 + `origin/main` fast-forward，失败回滚；
+  升级后只重启 bot，配置与 `state/` 不动。
+
+- **隐私补漏（0.8.3）**：`botlib/` 和 `wcferry_bridge.py` 也会往 `state_dir` 写文件，
   `backups/`（整份配置副本，含 api_key）、`journal/`（每日摘要）、`care.json`、
   `contacts_export.json` 等 10 项此前没被忽略。现在补齐规则、分享包排除与
   发布前真实跟踪路径校验，测试改为扫描全仓 Python。

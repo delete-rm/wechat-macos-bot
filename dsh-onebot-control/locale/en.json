@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "WeChat Bot",
-    "description": "Bind WeChat ClawBot and talk to DSH from WeChat; inspect, start and stop the local onebot bot, send guarded text, media and native stickers, and manage reminders and shared background tasks from one card. 0.8.2 fixes runtime-data leakage, pat-rate limiting and config mismatch warnings.",
+    "description": "Bind WeChat ClawBot and talk to DSH from WeChat; inspect, start and stop the local onebot bot, send guarded text, media and native stickers, and manage reminders and shared background tasks from one card. 0.9.0 adds a conversation timeline, manual outbox retry, a Windows send guide and a guarded one-click upgrade.",
     "detail": "README.md"
   }
 }

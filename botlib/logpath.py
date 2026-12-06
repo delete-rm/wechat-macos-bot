@@ -8,7 +8,8 @@
 1. ``WXBOT_LOG``：显式指定，永远最高。
 2. ``WXBOT_STATE_DIR``：隔离实例（界面测试、第二实例），日志跟着 state_dir 走，
    固定叫 ``bot.test.log``。
-3. ``WXBOT_CONFIG``：换过配置的实例写 ``bot.test.log``，默认配置写 ``bot.log``。
+3. 默认实例：写 ``<root>/state/bot.log``。日志也是运行数据，不该和源码混放。
+4. ``WXBOT_CONFIG``：换过配置的实例写 ``<root>/state/bot.test.log``。
 
 日志目录不存在时顺手建出来；建不出来也不抛异常，交给写日志那边按 OSError
 静默处理，不能让日志影响回复主流程。
@@ -48,9 +49,12 @@ def log_path(root, config_path=None):
         _ensure_parent(path)
         return path
 
-    default_cfg = os.path.join(root, "bot_config.json")
-    cfg_path = config_path or os.environ.get("WXBOT_CONFIG") or default_cfg
-    name = "bot.log" if _same_path(cfg_path, default_cfg) else "bot.test.log"
-    path = os.path.join(root, name)
+    name = "bot.log"
+    override_cfg = config_path or os.environ.get("WXBOT_CONFIG") or ""
+    if override_cfg:
+        default_cfg = os.path.join(root, "bot_config.json")
+        if not _same_path(override_cfg, default_cfg):
+            name = "bot.test.log"
+    path = os.path.join(root, "state", name)
     _ensure_parent(path)
     return path

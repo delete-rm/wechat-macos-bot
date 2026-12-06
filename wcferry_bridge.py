@@ -106,7 +106,10 @@ def default_state_dir():
         except (OSError, ValueError, AttributeError):
             value = ""
     if not value:
-        return ROOT
+        # 和 botlib.instance.state_dir 保持同一个默认：运行数据集中到 state/。
+        path = os.path.join(ROOT, "state")
+        os.makedirs(path, exist_ok=True)
+        return path
     # 相对路径按配置文件所在目录解析，和 botlib.config.normalize(base_dir=...)
     # 一致。用 ROOT 解析会在 WXBOT_CONFIG 指向别处时把缓存写到错误目录。
     base = os.path.dirname(os.path.abspath(config_path))

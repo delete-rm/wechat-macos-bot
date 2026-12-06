@@ -610,6 +610,112 @@ class Brain:
         except Exception:
             return []
 
+    def replay(self, *, chat_key="", center=0, before=12, after=12):
+        """会话回放：以某条消息为锚点，取前后一段连续的对话。
+
+        和 timeline() 的区别是「不要求锚点仍然存在」：
+
+          - GUI 的滑块会来回拖动，锚点消息可能被清理或还没入库；
+          - 这时按时间就近取一段，仍然给出可看的上下文，而不是空白。
+
+        返回 {items, anchor, from, to, has_before, has_after}。时间正序；
+        `anchor` 是实际作为中心的那条 id（找不到原锚点时是就近的一条）。
+        """
+        try:
+            self.ensure()
+            before = max(0, min(200, int(before or 0)))
+            after = max(0, min(200, int(after or 0)))
+            with _LOCK:
+                conn = self._connect()
+                try:
+                    where, args = [], []
+                    if chat_key:
+                        where.append("chat_key=?")
+                        args.append(str(chat_key))
+                    base = " FROM events"
+                    if where:
+                        base += " WHERE " + " AND ".join(where)
+                    anchor = None
+                    center = int(center or 0)
+                    if center:
+                        anchor = conn.execute(
+                            "SELECT *" + base + " AND id=?" if where
+                            else "SELECT * FROM events WHERE id=?",
+                            args + [center] if where else [center],
+                        ).fetchone()
+                    if anchor is None:
+                        # 锚点不在了：取该会话最新的一条，界面仍然能往回拖。
+                        anchor = conn.execute(
+                            "SELECT *" + base + " ORDER BY ts DESC, id DESC LIMIT 1",
+                            args,
+                        ).fetchone()
+                    if anchor is None:
+                        return {"ok": True, "items": [], "anchor": 0,
+                                "from": 0, "to": 0,
+                                "has_before": False, "has_after": False}
+                    item = self._row(anchor, 600)
+                    chat_key = item.get("chat_key") or chat_key
+                    ts = float(item.get("ts") or 0)
+                    anchor_id = int(anchor[0])
+                    earlier = conn.execute(
+                        "SELECT * FROM events WHERE chat_key=? AND "
+                        "(ts<? OR (ts=? AND id<?)) ORDER BY ts DESC, id DESC LIMIT ?",
+                        (chat_key, ts, ts, anchor_id, before),
+                    ).fetchall()
+                    later = conn.execute(
+                        "SELECT * FROM events WHERE chat_key=? AND "
+                        "(ts>? OR (ts=? AND id>?)) ORDER BY ts ASC, id ASC LIMIT ?",
+                        (chat_key, ts, ts, anchor_id, after),
+                    ).fetchall()
+                    remain_before = conn.execute(
+                        "SELECT 1 FROM events WHERE chat_key=? AND "
+                        "(ts<? OR (ts=? AND id<?)) LIMIT 1",
+                        (chat_key, ts, ts, anchor_id),
+                    ).fetchone()
+                    remain_after = conn.execute(
+                        "SELECT 1 FROM events WHERE chat_key=? AND "
+                        "(ts>? OR (ts=? AND id>?)) LIMIT 1",
+                        (chat_key, ts, ts, anchor_id),
+                    ).fetchone()
+                finally:
+                    conn.close()
+            rows = [self._row(row, 600) for row in reversed(earlier)]
+            rows.append(dict(item, target=True))
+            rows.extend(self._row(row, 600) for row in later)
+            return {
+                "ok": True,
+                "items": rows,
+                "anchor": anchor_id,
+                "from": rows[0].get("id") if rows else 0,
+                "to": rows[-1].get("id") if rows else 0,
+                "has_before": bool(remain_before),
+                "has_after": bool(remain_after),
+            }
+        except Exception:
+            return {"ok": False, "items": [], "error": "读取回放失败"}
+
+    def replay_bounds(self, chat_key=""):
+        """会话时间轴的两端，给 GUI 滑块定范围。空会话返回 0/0。"""
+        try:
+            self.ensure()
+            with _LOCK:
+                conn = self._connect()
+                try:
+                    row = conn.execute(
+                        "SELECT MIN(id), MAX(id), COUNT(*) FROM events WHERE chat_key=?",
+                        (str(chat_key or ""),),
+                    ).fetchone()
+                finally:
+                    conn.close()
+            return {
+                "ok": True,
+                "min": int(row[0] or 0),
+                "max": int(row[1] or 0),
+                "count": int(row[2] or 0),
+            }
+        except Exception:
+            return {"ok": False, "min": 0, "max": 0, "count": 0, "error": "读取时间轴失败"}
+
     def timeline(self, event_id, *, before=3, after=3):
         """取某条消息前后几条，用于看撤回的「前因后果」。
 
@@ -915,7 +1021,11 @@ class Brain:
         }
 
     def blob_path(self, event_id):
-        """按事件 id 取附件绝对路径，并确保它确实在档案目录里。"""
+        """按事件 id 取附件绝对路径，并确保它确实在档案目录里。
+
+        只给了一段/缩略图的消息也可能已有 blob（例如引用里的图片），
+        所以除了主事件的 image_key，再按同一条消息的 message_id 找一带图的行。
+        """
         try:
             self.ensure()
             with _LOCK:
@@ -926,6 +1036,15 @@ class Brain:
                         "WHERE events.id=?",
                         (int(event_id),),
                     ).fetchone()
+                    if not row:
+                        row = conn.execute(
+                            "SELECT b.path FROM blobs b JOIN events e ON e.image_key=b.key "
+                            "WHERE e.chat_key=(SELECT chat_key FROM events WHERE id=?) "
+                            "AND e.message_id=(SELECT message_id FROM events WHERE id=?) "
+                            "AND e.message_id<>'' AND b.kind IN ('image','sticker','thumb') "
+                            "ORDER BY e.id DESC LIMIT 1",
+                            (int(event_id), int(event_id)),
+                        ).fetchone()
                 finally:
                     conn.close()
             if not row:

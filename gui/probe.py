@@ -360,6 +360,42 @@ def send_status(root, limit=400):
     return {"ready": None, "detail": "还没有发送记录"}
 
 
+def seed_guide(root, platform=""):
+    """Windows seed 捕获的分步引导。
+
+    wcferry 自己不需要 seed，但它桥接的 bot 在 macOS 侧的历史语义里有
+    `newsendmsg` 闭包依赖；Windows 桥没有这条限制。为了让用户不被旧文案
+    误导，这里只在缺少发送记录时提示「先发一条测试消息」，并明确说明
+    Windows 不需要手动 seed。
+    """
+    status = send_status(root)
+    is_windows = (platform or ("windows" if IS_WINDOWS else "macos")) == "windows"
+    steps = []
+    if is_windows:
+        steps = [
+            {"n": 1, "text": "确认 wcferry 桥和 bot 都在运行（上方状态灯为绿色）"},
+            {"n": 2, "text": "在微信里给文件传输助手发一句「测试」，确认桥能收到事件"},
+            {"n": 3, "text": "回到这里点「重新检测」；或直接点「发一条测试」"},
+        ]
+        note = "Windows 走 wcferry，不需要 macOS 的 newsendmsg seed。"
+    else:
+        steps = [
+            {"n": 1, "text": "在补丁版微信里，给任意好友或文件传输助手手动发一条文字"},
+            {"n": 2, "text": "等两秒，点「重新检测」；通道会从 not-ready 变成就绪"},
+            {"n": 3, "text": "待补发的回复会自动发出；也可以点「立即补发」"},
+        ]
+        note = "seed 是微信进程里的堆指针，每次重启微信都会失效，只能由真实发送重新捕获。"
+    return {
+        "ready": status.get("ready"),
+        "detail": status.get("detail") or "",
+        "hint": status.get("hint") or "",
+        "platform": platform or ("windows" if IS_WINDOWS else "macos"),
+        "steps": steps,
+        "note": note,
+        "needs_seed": (not is_windows) and status.get("ready") is False,
+    }
+
+
 def _send_log_path(root):
     """bot 的日志在哪——和 bot.py、日志面板共用一个函数，别各写一套。"""
     return logpath_mod.log_path(root)
@@ -482,6 +518,7 @@ def collect(cfg):
                 "degraded": send.get("ready") is False,
                 "detail": send.get("detail") or "",
                 "hint": send.get("hint"),
+                "platform": "macos",
                 "optional": True,
             },
             "asr": {
@@ -591,6 +628,7 @@ def _collect_windows(cfg):
                 "degraded": send.get("ready") is False,
                 "detail": send.get("detail") or "",
                 "hint": send.get("hint"),
+                "platform": "windows",
                 "optional": True,
             },
             "asr": {

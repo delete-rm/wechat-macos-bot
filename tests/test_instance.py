@@ -95,6 +95,51 @@ class StateDirTests(unittest.TestCase):
             self.assertIn(str(info["onebot_port"]), info["conflict"])
 
 
+class DefaultStateDirTests(unittest.TestCase):
+    """默认目录必须集中在 state/，并能在升级时把旧数据搬进来。"""
+
+    def test_default_is_state_dir(self):
+        with _Env(WXBOT_STATE_DIR=None, WXBOT_PROFILE_NAME=None):
+            path = instance.state_dir({})
+            self.assertEqual(path, instance.default_state_dir())
+            self.assertTrue(path.endswith(os.sep + "state"))
+            self.assertTrue(os.path.isdir(path))
+
+    def test_explicit_relative_state_dir_still_wins(self):
+        with _Env(WXBOT_STATE_DIR=None, WXBOT_PROFILE_NAME=None):
+            path = instance.state_dir({"state_dir": "mydata"})
+            self.assertTrue(path.endswith("mydata"))
+            self.assertFalse(path.endswith(os.sep + "state"))
+
+    def test_migrate_moves_legacy_and_keeps_newer(self):
+        import shutil
+
+        target = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, target, True)
+        fake_root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, fake_root, True)
+        old_root = instance.ROOT
+        instance.ROOT = fake_root
+        try:
+            with open(os.path.join(fake_root, "facts.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"legacy": true}')
+            os.makedirs(os.path.join(fake_root, "brain"))
+            with open(os.path.join(fake_root, "brain", "brain.db"), "w", encoding="utf-8") as handle:
+                handle.write("x")
+            # 目标已有同名文件：不能被覆盖，也不能被删。
+            with open(os.path.join(target, "facts.json"), "w", encoding="utf-8") as handle:
+                handle.write('{"fresh": true}')
+            moved = instance.migrate_legacy(target)
+            self.assertGreaterEqual(moved, 1)
+            with open(os.path.join(target, "facts.json"), encoding="utf-8") as handle:
+                self.assertIn("fresh", handle.read())
+            self.assertTrue(os.path.isfile(os.path.join(target, "brain", "brain.db")))
+            # 第二次调用有标记，不再扫描。
+            self.assertEqual(instance.migrate_legacy(target), 0)
+        finally:
+            instance.ROOT = old_root
+
+
 class LockTests(unittest.TestCase):
     def test_second_lock_is_busy(self):
         with tempfile.TemporaryDirectory() as tmp:

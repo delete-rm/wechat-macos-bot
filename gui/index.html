@@ -345,11 +345,19 @@
   }
   .tl-row .tlmeta { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .tl-row .tltext { word-break: break-word; }
+  .tl-row .tltext img {
+    display: block; max-width: 180px; max-height: 120px; margin-top: 5px;
+    border-radius: 6px; border: 1px solid var(--line); object-fit: cover;
+  }
   .tl-row.on {
     border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
     background: color-mix(in srgb, var(--bad) 7%, var(--panel));
   }
   .tl-row.bot { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+  .tl-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tl-bar select { max-width: 280px; }
+  .tl-bar input[type=range] { flex: 1; min-width: 160px; accent-color: var(--accent); }
+  .tl-time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
   .radar-item {
     display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px;
     border: 1px solid var(--line);
@@ -1112,6 +1120,27 @@
     </section>
 
     <section>
+      <h2><span class="h2-title">会话时间轴</span><span id="tape-meta" class="status-line"></span></h2>
+      <div class="body">
+        <div class="hint" style="padding:0">
+          拖动滑块在整段历史里来回看，不用先去检索。只读本地档案；
+          图片显示的是已留存的原图或缩略图。
+        </div>
+        <div class="tl-bar">
+          <select id="tape-chat"><option value="">（先选会话）</option></select>
+          <button id="btn-tape-latest" type="button">回到最新</button>
+        </div>
+        <div class="tl-bar">
+          <input id="tape-range" type="range" min="0" max="0" value="0" disabled>
+          <span class="tl-time" id="tape-time">—</span>
+        </div>
+        <div class="timeline" id="tape">
+          <div class="empty">选一个会话后，这里会出现可拖动的时间轴。</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
       <h2><span class="h2-title">关键词订阅</span><span id="watch-count" class="status-line"></span></h2>
       <div class="body">
         <div class="hint" style="padding:0">
@@ -1175,6 +1204,7 @@
     <section>
       <h2>待补发<span id="outbox-count" class="status-line"></span></h2>
       <div class="body" id="outbox"></div>
+      <div class="body" id="seed-guide" hidden></div>
     </section>
 
     <section>
@@ -1198,6 +1228,23 @@
           <span class="status-line" id="bundle-msg"></span>
         </div>
         <div class="status-line" id="bundle-path" style="word-break:break-all"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>版本升级<span id="upgrade-state" class="status-line"></span></h2>
+      <div class="body">
+        <div style="color:var(--muted);font-size:11.5px;line-height:1.55">
+          从 <code>origin/main</code> 做纯 fast-forward。工作区有未提交改动时会拒绝，
+          不会覆盖你的文件；<code>state/</code>、<code>bot_config.json</code>、
+          <code>backups/</code> 不在版本控制里，升级不会碰。
+        </div>
+        <div class="actions">
+          <button id="btn-upgrade-check" type="button">检查可升级性</button>
+          <button id="btn-upgrade-run" type="button" class="primary">立即升级并重启 bot</button>
+          <span class="status-line" id="upgrade-msg"></span>
+        </div>
+        <div class="status-line" id="upgrade-detail"></div>
       </div>
     </section>
 
@@ -1468,6 +1515,37 @@ function renderUpdateBanner(updates) {
       rel: "noopener noreferrer",
       style: "font-weight:600",
     }, "查看更新说明"),
+    el("button", {
+      type: "button",
+      class: "primary",
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        const plan = await api("/api/upgrade/plan").catch(() => null);
+        if (!plan || !plan.ok) {
+          toast((plan && plan.error) || "现在不能自动升级", true);
+          return;
+        }
+        if (!confirm(
+          `从 origin/${plan.branch} 升级到 v${updates.remote_version}？\n\n`
+          + "只做 fast-forward；有本地改动会拒绝。升级后自动重启 bot，"
+          + "配置、聊天记录和 state/ 都不动。"
+        )) return;
+        button.disabled = true;
+        button.textContent = "升级中…";
+        const result = await api("/api/upgrade", {
+          method: "POST",
+          body: JSON.stringify({ confirm: true }),
+        });
+        button.disabled = false;
+        button.textContent = "一键升级";
+        if (!result || !result.ok) {
+          toast((result && result.error) || "升级失败，工作区未改动", true);
+          return;
+        }
+        toast(result.up_to_date ? "已是最新版本" : "升级完成，bot 已重启");
+        setTimeout(() => location.reload(), 1200);
+      },
+    }, "一键升级"),
     el("button", {
       type: "button",
       onclick: () => {
@@ -2021,6 +2099,7 @@ function renderStatus(probeResult) {
   renderImageStore(bot.image_store);
   renderDocStore(bot.doc_store);
   renderOutbox(bot.outbox, probeResult.components.send);
+  renderSeedGuide(probeResult);
 }
 
 function renderOutbox(outbox, send) {
@@ -2049,6 +2128,53 @@ function renderOutbox(outbox, send) {
     style: "color:var(--muted);font-size:11px",
     text: "在微信里手动发一条文本即可恢复 seed；最长等 10 分钟。",
   }));
+  const flush = el("button", { type: "button", class: "primary" }, "立即补发");
+  flush.onclick = async () => {
+    flush.disabled = true;
+    const result = await api("/api/outbox/flush", { method: "POST", body: "{}" });
+    flush.disabled = false;
+    if (!result || !result.ok) {
+      toast((result && result.error) || "补发失败", true);
+    } else if (result.state === "not-ready") {
+      toast("seed 还没恢复，先按下面的步骤发一条消息", true);
+    } else {
+      toast(`已补发 ${result.delivered || 0} 条`);
+    }
+    refresh({ keepForms: true }).catch(() => {});
+  };
+  box.append(el("div", { class: "actions" }, flush));
+}
+
+let seedGuideBuilt = false;
+let seedGuideAt = 0;
+
+async function renderSeedGuide(probeResult) {
+  const box = $("seed-guide");
+  const send = (probeResult && probeResult.components && probeResult.components.send) || {};
+  const needs = send.degraded || (probeResult.components.bot.outbox || {}).count;
+  if (!needs) { box.hidden = true; return; }
+  if (seedGuideBuilt && Date.now() - seedGuideAt < 20000) return;
+  const data = await api("/api/send-status").catch(() => null);
+  if (!data) return;
+  seedGuideAt = Date.now();
+  seedGuideBuilt = true;
+  box.hidden = false;
+  box.replaceChildren(
+    el("div", { style: "font-weight:600;font-size:13px", text: data.needs_seed ? "发送通道缺 seed" : "检查发送通道" }),
+    el("div", { style: "color:var(--muted);font-size:11.5px", text: data.detail || "" }),
+  );
+  const list = el("ol", { style: "margin:4px 0 0 18px;padding:0;font-size:12px;line-height:1.7" });
+  for (const step of data.steps || []) list.append(el("li", { text: step.text }));
+  box.append(list, el("div", { style: "color:var(--muted);font-size:11px", text: data.note || "" }));
+  box.append(el("div", { class: "actions" },
+    el("button", {
+      type: "button",
+      onclick: () => {
+        seedGuideAt = 0;
+        refresh({ keepForms: true }).catch(() => {});
+      },
+    }, "重新检测")
+  ));
 }
 
 function renderImageStore(store) {
@@ -4327,6 +4453,211 @@ async function loadTimeline(eventId) {
   box.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
+// ---------------------------------------------------------------- 会话时间轴
+// 和「撤回前后文」的区别：这里不依赖任何一条撤回记录，整段历史都能来回拖。
+// 锚点用 events.id 而不是下标：中间有新消息进来也不会把位置整体挪走。
+
+let tapeBuilt = false;
+let tapeKey = "";
+let tapeCenter = 0;
+let tapeBusy = false;
+let tapeTimer = 0;
+
+function tapeRow(item) {
+  const row = el("div", {
+    class: "tl-row" + (item.target ? " on" : "") + (item.role === "bot" ? " bot" : ""),
+  });
+  const who = item.role === "bot" ? "bot" : (item.sender || "");
+  const meta = el("div", { class: "tlmeta", text: `${item.when || ""}\n${who}` });
+  const body = el("div", { class: "tltext", text: (item.recalled ? "[撤回] " : "") + (item.text || "") });
+  if (item.has_image) {
+    body.append(el("img", {
+      src: `/api/brain/image?id=${encodeURIComponent(item.id)}`,
+      alt: "消息原图",
+      loading: "lazy",
+    }));
+  }
+  row.append(meta, body);
+  return row;
+}
+
+function renderTape(data) {
+  const box = $("tape");
+  const label = $("tape-meta");
+  const range = $("tape-range");
+  box.replaceChildren();
+  if (!data || !data.ok) {
+    label.className = "status-line bad";
+    label.textContent = (data && data.error) || "读取失败";
+    box.append(el("div", { class: "empty", text: "这条会话暂时读不到。" }));
+    return;
+  }
+  const items = data.items || [];
+  tapeCenter = Number(data.anchor || 0);
+  if (!items.length) {
+    label.className = "status-line";
+    label.textContent = "没有记录";
+    range.disabled = true;
+    box.append(el("div", { class: "empty", text: "这个会话还没有入库的消息。" }));
+    return;
+  }
+  range.disabled = false;
+  if (tapeCenter) range.value = String(tapeCenter);
+  label.className = "status-line ok";
+  label.textContent = `${items.length} 条`
+    + (data.has_before ? " · 前面还有" : "")
+    + (data.has_after ? " · 后面还有" : "");
+  const first = items[0];
+  const last = items[items.length - 1];
+  $("tape-time").textContent = `${(first.when || "").replace(" ", " ")} → ${hbar(last.when || "")}`;
+  for (const item of items) box.append(tapeRow(item));
+}
+
+async function loadTape(center = 0, key = "") {
+  if (tapeBusy) return;
+  tapeKey = key || tapeKey || $("tape-chat").value || activeChatKey;
+  if (!tapeKey) {
+    $("tape-meta").textContent = "先选会话";
+    return;
+  }
+  $("tape-chat").value = tapeKey;
+  tapeBusy = true;
+  try {
+    const params = new URLSearchParams({
+      key: tapeKey,
+      center: String(Math.max(0, Number(center || 0))),
+      before: "20",
+      after: "20",
+    });
+    const data = await api("/api/timeline/window?" + params.toString());
+    renderTape(data);
+  } finally {
+    tapeBusy = false;
+  }
+}
+
+async function loadTapeBounds(key) {
+  if (!key) return;
+  const data = await api("/api/timeline/bounds?key=" + encodeURIComponent(key));
+  const range = $("tape-range");
+  if (!data || !data.ok || !data.count) {
+    range.min = "0";
+    range.max = "0";
+    range.value = "0";
+    return;
+  }
+  range.min = String(data.min);
+  range.max = String(data.max);
+  range.step = "1";
+  $("tape-meta").textContent = `${data.count} 条`;
+}
+
+async function refreshTapeChats() {
+  const data = await api("/api/chats");
+  if (!data || !data.ok) return;
+  const select = $("tape-chat");
+  const keep = select.value;
+  select.replaceChildren(el("option", { value: "" }, "选择会话…"));
+  for (const item of data.items || []) {
+    select.append(el("option", {
+      value: item.key,
+      text: (item.chat_type === "group" ? "群 · " : "") + (item.name || item.key),
+    }));
+  }
+  if (keep) select.value = keep;
+}
+
+function setupTape() {
+  if (tapeBuilt) return;
+  tapeBuilt = true;
+  $("tape-chat").addEventListener("change", async () => {
+    tapeKey = $("tape-chat").value;
+    tapeCenter = 0;
+    if (!tapeKey) return;
+    await loadTapeBounds(tapeKey);
+    await loadTape(0, tapeKey);
+  });
+  $("btn-tape-latest").onclick = async () => {
+    if (!tapeKey) { toast("先选一个会话", true); return; }
+    await loadTapeBounds(tapeKey);
+    await loadTape(0, tapeKey);
+  };
+  // 拖动时只在松手/停顿后请求：滑块每移动 1px 都打一次接口会把本地服务刷满。
+  $("tape-range").addEventListener("input", () => {
+    clearTimeout(tapeTimer);
+    const value = Number($("tape-range").value || 0);
+    tapeTimer = setTimeout(() => loadTape(value), 180);
+  });
+  refreshTapeChats().catch(() => {});
+}
+
+// ---------------------------------------------------------------- 版本升级
+
+let upgradeBuilt = false;
+
+function renderUpgradePlan(plan) {
+  const msg = $("upgrade-msg");
+  const detail = $("upgrade-detail");
+  const run = $("btn-upgrade-run");
+  if (!plan) {
+    msg.className = "status-line bad";
+    msg.textContent = "读取失败";
+    run.disabled = true;
+    return;
+  }
+  if (!plan.ok) {
+    msg.className = "status-line bad";
+    msg.textContent = plan.error || "不能自动升级";
+    detail.textContent = (plan.dirty || []).join(" · ");
+    run.disabled = true;
+    return;
+  }
+  msg.className = "status-line ok";
+  msg.textContent = `${plan.branch} · ${String(plan.head || "").slice(0, 8)}`;
+  detail.textContent = plan.remote || "";
+  run.disabled = false;
+}
+
+function setupUpgrade() {
+  if (upgradeBuilt) return;
+  upgradeBuilt = true;
+  $("btn-upgrade-check").onclick = async () => {
+    $("upgrade-msg").className = "status-line";
+    $("upgrade-msg").textContent = "检查中…";
+    renderUpgradePlan(await api("/api/upgrade/plan").catch(() => null));
+  };
+  $("btn-upgrade-run").onclick = async () => {
+    const plan = await api("/api/upgrade/plan").catch(() => null);
+    if (!plan || !plan.ok) {
+      renderUpgradePlan(plan);
+      return;
+    }
+    if (!confirm(
+      `从 origin/${plan.branch} 拉取更新并重启 bot？\n\n`
+      + "只做 fast-forward，不会覆盖未提交改动。"
+    )) return;
+    const button = $("btn-upgrade-run");
+    button.disabled = true;
+    $("upgrade-msg").className = "status-line";
+    $("upgrade-msg").textContent = "升级中…（最多 2 分钟）";
+    const result = await api("/api/upgrade", {
+      method: "POST",
+      body: JSON.stringify({ confirm: true }),
+    });
+    button.disabled = false;
+    if (!result || !result.ok) {
+      $("upgrade-msg").className = "status-line bad";
+      $("upgrade-msg").textContent = (result && result.error) || "升级失败";
+      return;
+    }
+    $("upgrade-msg").className = "status-line ok";
+    $("upgrade-msg").textContent = result.up_to_date
+      ? "已经是最新版本"
+      : `已升级 ${String(result.before || "").slice(0, 8)} → ${String(result.after || "").slice(0, 8)}`;
+    setTimeout(() => location.reload(), 1500);
+  };
+}
+
 // ---------------------------------------------------------------- 关键词订阅
 
 let watchBuilt = false;
@@ -5782,6 +6113,8 @@ async function refresh({ keepForms = true } = {}) {
   setupInsights();
   setupPerson();
   setupWatches();
+  setupTape();
+  setupUpgrade();
   setupMorning();
   setupRadar();
   setupInbox();
@@ -6077,6 +6410,11 @@ function hhmmss(ts) {
   if (isNaN(d.getTime())) return "";
   const p = (n) => String(n).padStart(2, "0");
   return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+function hbar(when) {
+  // 档案里的 when 形如 "2026-12-06 23:41:07"；时间轴末尾只留时分秒。
+  return String(when || "").split(" ").pop();
 }
 
 function renderChatList(items, stateDir, override) {

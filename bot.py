@@ -41,6 +41,7 @@ from botlib import control as control_mod
 from botlib import eventsig
 from botlib import gate, llm, media
 from botlib import backup as backup_mod
+from botlib import budgetalert as budgetalert_mod
 from botlib import localreply as localreply_mod
 from botlib import outguard as outguard_mod
 from botlib import pacing as pacing_mod
@@ -141,7 +142,9 @@ if os.path.isdir(_VENDOR_PY) and _VENDOR_PY not in sys.path:
 # profile / WXBOT_STATE_DIR 优先于配置里的 state_dir：双开时两份实例必须
 # 各写各的记忆、提醒、台账，否则会互相覆盖。
 CFG = config_mod.load(CFG_PATH)
-CFG["state_dir"] = instance_mod.state_dir(CFG)
+# 首次升级到 0.9 时把旧版散在仓库根目录的运行数据搬进 state/。
+# 只有 bot 自己搬：GUI / 探针可能和别的进程并发跑，不能挪别人正在读的文件。
+CFG["state_dir"] = instance_mod.state_dir(CFG, migrate=True)
 # profile 实例要连自己的桥，不能还是主实例的 58080。
 if instance_mod.profile_name():
     CFG["onebot"] = instance_mod.describe(CFG)["onebot_url"]
@@ -245,6 +248,7 @@ def _on_llm_usage(usage, model, ms=0.0, ok=True, chat_key=""):
             USAGE_STATE["spent"] = float(USAGE_STATE["spent"]) + float(cost)
     except Exception:
         log("[usage] 记账失败:", traceback.format_exc(limit=2))
+    _maybe_budget_alert()
     if not ok:
         _maybe_model_alert()
 
@@ -287,6 +291,36 @@ def _maybe_model_alert():
             notify_mod.send(CFG, TRANSPORT, target, body, log=log)
         except Exception:
             log("[llm] 告警发送失败:", traceback.format_exc(limit=2))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def _maybe_budget_alert():
+    """花到 70% / 90% 时私聊管理员一次。
+
+    和「超了才拒答」互补：硬闸保证不烧穿，预警给的是处理时间。
+    没有单价 → 花费恒为 0 → 不会触发，不会凭空报一个数。
+    """
+    target = str(CFG.get("admin_target") or "").strip()
+    if not target:
+        return
+    budget = float(CFG.get("usage_daily_budget") or 0)
+    if budget <= 0:
+        return
+    spent = _refresh_usage_spent()
+    level, body = BUDGET_ALERTS.due(spent, budget)
+    if not level:
+        return
+
+    def worker():
+        try:
+            notify_mod.send(CFG, TRANSPORT, target, body, log=log)
+        except Exception:
+            log("[usage] 预算预警发送失败:", traceback.format_exc(limit=2))
+            return
+        # 只有真的发出去了才记「今天这档已提醒」，失败下一轮还能再试。
+        BUDGET_ALERTS.mark(level)
+        log(f"[usage] 预算预警 {int(level * 100)}% 已私聊管理员")
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -427,6 +461,8 @@ MEMORY = MemoryStore(
 )
 STICKERS = StickerBook(os.path.join(STATE_DIR, "sticker_book.json"))
 STICKER_CHAT = stickerchat_mod.ReplyState()
+# 预算预警：每天 70% / 90% 各提醒一次，状态落盘，重启不重发。
+BUDGET_ALERTS = budgetalert_mod.BudgetAlerts(STATE_DIR)
 # 拍一拍的节奏：同一个人 60 秒一次，同一会话 15 秒内只回一句更短的。
 # 旧实现按整个会话限流，B 在 A 之后的 60 秒内拍 bot 会完全没反应。
 PAT_CHAT = pat_mod.PatGate(per_sender=60, per_chat=15)
@@ -2097,7 +2133,7 @@ def _maybe_doc_answer(window_key, messages):
 
 
 def _maybe_pat_reply(window_key, messages, chat_type, head):
-    """被拍一拍了，回一句短的。返回 (文本, 是否冷却中)，不回返回 ("", False)。
+    """被拍一拍了，回一句短的。返回 (文本, 表情md5)，不回返回 ("", "")。
 
     刻意不走模型：
 
@@ -2110,13 +2146,13 @@ def _maybe_pat_reply(window_key, messages, chat_type, head):
       - 同一个人 60 秒内只回一次（防连拍刷屏）；
       - 同一会话 15 秒内再来别人拍，回一句更短的（防刷屏但不冷落人）。
 
-    被限流时返回 cooling=True，调用方必须据此**直接结束这一轮**，
-    否则冷却只挡住了固定回复，消息还会掉进模型，等于白设。
+    第二下回更短的一句；第三下起不再复读文字，改为回一张已学会的表情。
+    调用方必须据此**直接结束这一轮**，否则消息还会掉进模型，等于白设。
     """
     if not CFG.get("pat_reply", True):
-        return "", False
+        return "", ""
     if not any(msg.get("is_pat") for msg in messages or []):
-        return "", False
+        return "", ""
     pat_info = {}
     for msg in messages:
         if msg.get("is_pat"):
@@ -2125,7 +2161,13 @@ def _maybe_pat_reply(window_key, messages, chat_type, head):
     sender = str((pat_info or {}).get("from_wxid") or "")
     mode = PAT_CHAT.decide(window_key, sender)
     if not mode:
-        return "", True
+        return "", ""
+    if mode == "emoji":
+        md5 = _pat_emoji()
+        if md5:
+            PAT_CHAT.mark(window_key, sender)
+            return "", md5
+        # 还没有学会任何表情：退回第二下的短句，不能因为没图就不理人。
     style = CFG.get("pat_style") or "playful"
     renderer = pat_mod.reply_text if mode == "normal" else pat_mod.streak_text
     text = renderer(
@@ -2134,9 +2176,36 @@ def _maybe_pat_reply(window_key, messages, chat_type, head):
         style=style,
     )
     if not text:
-        return "", False
+        return "", ""
     PAT_CHAT.mark(window_key, sender)
-    return text, False
+    return text, ""
+
+
+def _pat_emoji():
+    """给连拍第三次挑一张已学会、且原图还在的表情。没有则返回空串。"""
+    try:
+        rows = [row for row in STICKERS.entries(limit=200)
+                if stickerchat_mod.md5_of(row.get("key"))]
+    except Exception:
+        return ""
+    candidates = []
+    for row in rows:
+        md5 = stickerchat_mod.md5_of(row.get("key"))
+        path = str(row.get("path") or "")
+        if path and not os.path.isfile(path):
+            continue
+        candidates.append(md5)
+    if not candidates:
+        return ""
+    return candidates[int(time.time()) % len(candidates)]
+
+
+def pat_info_of(messages):
+    """从这一轮消息里取拍一拍结构（给失败回退用）。"""
+    for msg in messages or []:
+        if msg.get("is_pat"):
+            return msg.get("pat") or {}
+    return {}
 
 
 def _maybe_sticker_reply(window_key, messages, chat_type, is_at):
@@ -2823,7 +2892,37 @@ def handle_turn(window_key, messages, source):
 
     # 拍一拍不值得起一轮模型调用：一句「诶？拍我干嘛」就够了，
     # 而且这句话必须马上回，等 4 秒模型反而像没反应。
-    pat_reply, pat_cooling = _maybe_pat_reply(window_key, messages, chat_type, head)
+    pat_reply, pat_emoji = _maybe_pat_reply(window_key, messages, chat_type, head)
+    if pat_emoji:
+        # 同一个人连拍第三次：文字会变成复读机，用一张已学会的表情接住。
+        try:
+            outcome = TRANSPORT.send_face(target, pat_emoji, confirm_seconds=0)
+        except Exception:
+            log("[pat] 表情回应失败:", traceback.format_exc(limit=2))
+            outcome = None
+        if outcome and outcome.ok:
+            _tlog(
+                window_key,
+                {
+                    "role": "bot",
+                    "key": window_key,
+                    "chat_type": chat_type,
+                    "chat_name": _chat_name(head),
+                    "sender": CFG.get("bot_name") or "bot",
+                    "text": f"[表情包:{pat_emoji[:8]}]",
+                    "state": outcome.state,
+                    "ok": True,
+                    "detail": "pat-emoji",
+                },
+            )
+            log(f"[pat] 连拍第三下，回敬表情 -> [{outcome.state}] {pat_emoji[:8]}")
+            return
+        # 表情没发出去就退回一句短话，不能让这一下彻底没反应。
+        pat_reply = pat_mod.streak_text(
+            pat_info_of(messages),
+            name_of=lambda wxid, fallback="": NAMES.get(wxid) or str(fallback or ""),
+            style=CFG.get("pat_style") or "playful",
+        )
     if pat_reply:
         outcome = TRANSPORT.send(
             target, pat_reply, confirm_seconds=CFG["echo_confirm_seconds"]
@@ -2845,26 +2944,6 @@ def handle_turn(window_key, messages, source):
         )
         log(f"[pat] 回应拍一拍 -> [{outcome.state}] {pat_reply[:40]}")
         return
-    if pat_cooling:
-        # 冷却里也不许掉进模型：连拍十下只回一句，但绝不能让模型跟着连回十条。
-        # 仍然落一条 skip 台账，界面上「为什么没回」能看到是拍一拍限流。
-        log("[pat] 同一人 60 秒内已回/会话刚回过，忽略这次连拍", window_key)
-        _tlog(
-            window_key,
-            {
-                "role": "skip",
-                "key": window_key,
-                "chat_type": chat_type,
-                "chat_name": _chat_name(head),
-                "sender": head.get("sender_name") or "",
-                "sender_id": head.get("user_id") or "",
-                "text": "拍一拍限流：同一人 60 秒内只回一次，会话 15 秒内只回一句",
-                "reply_to": head.get("message_id"),
-                "ts": head.get("time"),
-            },
-        )
-        return
-
     # 「把上次那张图再发一下」：档案里有原图就直接回发，不必先问模型。
     # 这条路省掉一次模型调用，而且真的把图发出去，而不是描述它。
     if _maybe_resend_archived_image(window_key, messages, target, chat_type):
@@ -3658,6 +3737,77 @@ def night_loop():
             log("[night] 巡检异常:", traceback.format_exc(limit=2))
 
 
+def flush_outbox_once():
+    """尝试补发一轮。返回统计，供后台线程和 GUI 手动触发共用。
+
+    `not-ready` 表示 seed 还没回来：这一条和后面的原样放回队首，保持顺序。
+    其它失败（参数错、找不到会话）重试也没用，如实记一条后继续。
+    """
+    result = {"before": len(OUTBOX), "delivered": 0, "remaining": 0,
+              "state": "empty"}
+    dropped = OUTBOX.expire()
+    if dropped:
+        log("[outbox] 丢弃 %d 条超时未发的回复" % dropped)
+    if not len(OUTBOX):
+        result["state"] = "empty"
+        return result
+    if not OUTBOX.begin_flush():
+        result["state"] = "busy"
+        result["remaining"] = len(OUTBOX)
+        return result
+    try:
+        pending = OUTBOX.drain()
+        for index, item in enumerate(pending):
+            outcome = TRANSPORT.send(
+                item["target"],
+                item["text"],
+                at_list=item.get("at") or [],
+                confirm_seconds=CFG["echo_confirm_seconds"],
+            )
+            if outcome.ok:
+                result["delivered"] += 1
+                log(
+                    "[outbox] 补发成功 -> %s: %s"
+                    % (item["target"], str(item["text"])[:60])
+                )
+                key = (
+                    "group:" + item["target"]
+                    if item.get("chat_type") == "group"
+                    else "user:" + item["target"]
+                )
+                _tlog(
+                    key,
+                    {
+                        "role": "bot",
+                        "key": key,
+                        "chat_type": item.get("chat_type") or "private",
+                        "chat_name": item["target"],
+                        "sender": CFG.get("bot_name") or "bot",
+                        "text": item["text"],
+                        "state": "outbox-delivered",
+                        "ok": True,
+                        "detail": "发送通道恢复后补发",
+                        "at": item.get("at") or [],
+                    },
+                )
+                continue
+            if outcome.state == "not-ready":
+                # 通道还是没就绪：这条和后面的一起放回去，保持顺序。
+                OUTBOX.requeue(pending[index:])
+                result["state"] = "not-ready"
+                break
+            log("[outbox] 补发失败:", item["target"], outcome.state, str(outcome.detail)[:80])
+        if result["state"] == "empty" and result["delivered"]:
+            result["state"] = "ok"
+    except Exception:
+        log("[outbox] 补发异常:", traceback.format_exc(limit=2))
+        result["state"] = "error"
+    finally:
+        result["remaining"] = len(OUTBOX)
+        OUTBOX.end_flush()
+    return result
+
+
 def outbox_loop():
     """发送通道恢复后，把 not-ready 暂存的回复补发出去。
 
@@ -3668,58 +3818,7 @@ def outbox_loop():
         time.sleep(15)
         if not len(OUTBOX):
             continue
-        dropped = OUTBOX.expire()
-        if dropped:
-            log("[outbox] 丢弃 %d 条超时未发的回复" % dropped)
-        if not len(OUTBOX):
-            continue
-        if not OUTBOX.begin_flush():
-            continue
-        try:
-            pending = OUTBOX.drain()
-            for index, item in enumerate(pending):
-                outcome = TRANSPORT.send(
-                    item["target"],
-                    item["text"],
-                    at_list=item.get("at") or [],
-                    confirm_seconds=CFG["echo_confirm_seconds"],
-                )
-                if outcome.ok:
-                    log(
-                        "[outbox] 补发成功 -> %s: %s"
-                        % (item["target"], str(item["text"])[:60])
-                    )
-                    key = (
-                        "group:" + item["target"]
-                        if item.get("chat_type") == "group"
-                        else "user:" + item["target"]
-                    )
-                    _tlog(
-                        key,
-                        {
-                            "role": "bot",
-                            "key": key,
-                            "chat_type": item.get("chat_type") or "private",
-                            "chat_name": item["target"],
-                            "sender": CFG.get("bot_name") or "bot",
-                            "text": item["text"],
-                            "state": "outbox-delivered",
-                            "ok": True,
-                            "detail": "发送通道恢复后补发",
-                            "at": item.get("at") or [],
-                        },
-                    )
-                    continue
-                if outcome.state == "not-ready":
-                    # 通道还是没就绪：这条和后面的一起放回去，保持顺序。
-                    OUTBOX.requeue(pending[index:])
-                    break
-                # 其它失败（参数错、找不到会话）重试也没用，如实记一条。
-                log("[outbox] 补发失败:", item["target"], outcome.state, str(outcome.detail)[:80])
-        except Exception:
-            log("[outbox] 补发异常:", traceback.format_exc(limit=2))
-        finally:
-            OUTBOX.end_flush()
+        flush_outbox_once()
 
 
 def schedule_loop():
@@ -3845,6 +3944,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if path == "/control/outbox/flush":
+            try:
+                control_mod.authorize(CFG, self.headers)
+            except control_mod.ControlError as error:
+                self._json({"ok": False, "error": str(error)}, error.status)
+                return
+            self._json({"ok": True, **flush_outbox_once()})
+            return
         if path == "/control/send":
             self._control_send()
             return

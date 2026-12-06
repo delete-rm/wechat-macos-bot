@@ -68,6 +68,7 @@ RUNTIME_DATA_FILES = (
     "usage.db",
     "usage.db-shm",
     "usage.db-wal",
+    "budget_alerts.json",
     "facts.json",
     "kb.json",
     "notices.json",

@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import urllib.parse
 
@@ -120,22 +121,129 @@ def profile_name():
     return str(raw).strip()
 
 
-def state_dir(cfg=None):
+DEFAULT_STATE_NAME = "state"
+
+# 只有这些「顶层运行文件」会被迁移。目录（transcript/ brain/ 等）按目录整体搬，
+# 但这里保留显式清单，避免把源码目录误当成运行数据搬走。
+LEGACY_DIRS = (
+    "transcript", "brain", "image_store", "sticker_cache", "cdn_dump",
+    "control_inbox", "img_tmp", "doc_cache", "ocr_cache", "journal",
+    "backups", "wcferry_media", "state_logs",
+)
+
+
+def default_state_dir():
+    """没有显式配置时，运行数据落在 `<root>/state/`。
+
+    以前默认就是仓库根目录，导致运行文件和源码混在一起，只能靠 .gitignore
+    一条条兜底；漏一条就是隐私事故。集中到 state/ 后，规则只有一条。
+    """
+    return os.path.join(ROOT, DEFAULT_STATE_NAME)
+
+
+def _legacy_names():
+    """旧版留在仓库根目录的运行文件/目录名。
+
+    和 .gitignore 的运行数据段保持一致；迁移只搬这里列出的东西，
+    源码、示例配置和文档一概不动。
+    """
+    return (
+        "names.json", "profile.json", "events.jsonl", "night.json",
+        "sticker_book.json", "MEMORY.md", "usage.db", "usage.db-shm",
+        "usage.db-wal", "facts.json", "kb.json", "notices.json",
+        "followups.json", "handoff.json", "pollbook.json", "roster.json",
+        "quiz.json", "slang.json", "watches.json", "mute.json",
+        "repush.json", "digest_state.json", "weekly_push.json",
+        "journal_state.json", "morning_state.json", "radar_state.json",
+        "faq_state.json", "llm_breaker.json", "trace.jsonl",
+        "voice_profiles.json", "voiceprints.json", "group_prompts.json",
+        "prompts_backup.json", "schedules.json", "care.json",
+        "supervisor.json", "contacts_export.json", "kb_guide.json",
+        "kb_glance.json", "kb_bulletin.json", "notice.json",
+    )
+
+
+def migrate_legacy(target):
+    """把旧版散落在仓库根目录的运行数据搬进 target。
+
+    规则刻意保守：
+
+      - 只搬白名单里的文件和目录，绝不 `move *`；
+      - 目标已存在同名文件时不覆盖（宁可留两份，也不吞数据）；
+      - 单个文件失败只跳过，不影响 bot 启动；
+      - 迁移完成后往目标写一个 `.migrated` 标记，之后不再扫描。
+
+    返回搬过去的条目数。
+    """
+    target = os.path.abspath(target)
+    if not target or os.path.abspath(target) == os.path.abspath(ROOT):
+        return 0
+    marker = os.path.join(target, ".migrated-from-root")
+    if os.path.exists(marker):
+        return 0
+    moved = 0
+    for name in _legacy_names():
+        source = os.path.join(ROOT, name)
+        if not os.path.exists(source):
+            continue
+        destination = os.path.join(target, name)
+        if os.path.exists(destination):
+            continue
+        try:
+            os.makedirs(os.path.dirname(destination) or target, exist_ok=True)
+            shutil.move(source, destination)
+            moved += 1
+        except OSError:
+            continue
+    for name in LEGACY_DIRS:
+        source = os.path.join(ROOT, name)
+        if not os.path.isdir(source):
+            continue
+        destination = os.path.join(target, name)
+        if os.path.exists(destination):
+            continue
+        try:
+            shutil.move(source, destination)
+            moved += 1
+        except OSError:
+            continue
+    try:
+        os.makedirs(target, exist_ok=True)
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write("migrated\n")
+    except OSError:
+        pass
+    return moved
+
+
+def state_dir(cfg=None, migrate=False):
     """实例状态目录。
 
     `WXBOT_STATE_DIR` 永远最高（测试和隔离实例都靠它）；其次是 profile；
-    最后才是配置里的 state_dir，空值落到仓库根目录（沿用旧行为）。
+    再其次是配置里的 state_dir；都没有时落到 `<root>/state/`。
+
+    默认值从「仓库根目录」改成 `state/` 是有意的：运行数据不再和源码混放，
+    忽略规则、分享包排除和发布检查只需要认一个目录。
+
+    `migrate=True` 只给 bot 启动时用：界面或探针先跑时不应该搬文件，
+    否则可能把正在被另一个进程打开的数据挪走。
     """
     override = os.environ.get("WXBOT_STATE_DIR")
     if override:
         return os.path.abspath(override)
     name = profile_name()
     if name:
-        path = os.path.join(ROOT, "state", name)
+        path = os.path.join(ROOT, DEFAULT_STATE_NAME, name)
         os.makedirs(path, exist_ok=True)
         return path
-    raw = (cfg or {}).get("state_dir") or ROOT
-    return raw if os.path.isabs(raw) else os.path.join(ROOT, raw)
+    raw = str((cfg or {}).get("state_dir") or "").strip()
+    if raw:
+        return raw if os.path.isabs(raw) else os.path.join(ROOT, raw)
+    path = default_state_dir()
+    os.makedirs(path, exist_ok=True)
+    if migrate:
+        migrate_legacy(path)
+    return path
 
 
 def describe(cfg=None):

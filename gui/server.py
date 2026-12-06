@@ -704,6 +704,21 @@ def read_timeline(event_id):
     return {"ok": True, "items": rows, "event": store.event(event_id)}
 
 
+def read_timeline_window(chat_key="", center=0, before=12, after=12):
+    """会话时间轴：围绕某条消息取一段连续对话，供回放滑块拖动。"""
+    return brain().replay(
+        chat_key=str(chat_key or ""),
+        center=int(center or 0),
+        before=before,
+        after=after,
+    )
+
+
+def read_timeline_bounds(chat_key=""):
+    """时间轴两端，给滑块 min/max。"""
+    return brain().replay_bounds(chat_key=str(chat_key or ""))
+
+
 def build_digest_preview(use_model=False):
     """生成今天的摘要预览。默认不调模型，界面点「用模型」才花 token。"""
     buckets = digest_mod.collect(brain(), chats=_digest_chat_filter())
@@ -1357,6 +1372,37 @@ def restart_stack():
         "ok": result.returncode == 0,
         "message": output[-2000:] or ("退出码 %s" % result.returncode),
     }
+
+
+def flush_outbox():
+    """让 bot 立刻补发一次，而不是等它自己的 15 秒轮询。
+
+    走 bot 的 `/control/outbox/flush`：补发要复用 bot 进程内的发送通道、
+    seed 状态和台账，GUI 自己另发一遍会重复。令牌沿用 control_token。
+    """
+    cfg = _bridge_config()
+    token = str(cfg.get("control_token") or cfg.get("token") or "")
+    host, port = "127.0.0.1", instance_mod.bot_port()
+    request = urllib.request.Request(
+        "http://%s:%d/control/outbox/flush" % (host, port),
+        b"{}",
+        {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            payload = json.load(error)
+        except Exception:
+            payload = {}
+        return {
+            "ok": False,
+            "error": payload.get("error") or ("HTTP %s" % error.code),
+        }
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        return {"ok": False, "error": "bot 未响应：%s" % str(error)[:160]}
 
 
 def _windows_restart_stack():
@@ -2745,6 +2791,31 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 hours = 0
             self._json(read_replay(chat_key, max(0, min(168, hours))))
+        elif path == "/api/timeline/bounds":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            self._json(read_timeline_bounds(chat_key))
+        elif path == "/api/timeline/window":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            chat_key = str((query.get("key") or [""])[0])[:200]
+            try:
+                center = int((query.get("center") or ["0"])[0])
+            except ValueError:
+                center = 0
+            try:
+                before = int((query.get("before") or ["12"])[0])
+            except ValueError:
+                before = 12
+            try:
+                after = int((query.get("after") or ["12"])[0])
+            except ValueError:
+                after = 12
+            self._json(read_timeline_window(
+                chat_key,
+                center=max(0, center),
+                before=max(0, min(100, before)),
+                after=max(0, min(100, after)),
+            ))
         elif path == "/api/weekly":
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             chat_key = str((query.get("key") or [""])[0])[:200]
@@ -2857,6 +2928,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(read_log(max(20, min(2000, lines))))
         elif path == "/api/deploy":
             self._json(deploy.patch_status())
+        elif path == "/api/send-status":
+            # 只读探针：发送通道有没有 seed、下一步该做什么。
+            # 不在这里真的发消息，避免刷新页面变成对好友的打扰。
+            probed = probe.collect(read_config())
+            platform = (probed or {}).get("platform") or ("windows" if IS_WINDOWS else "macos")
+            self._json(probe.seed_guide(ROOT, platform))
+        elif path == "/api/upgrade/plan":
+            # 只读检查：是否干净、是不是 git 仓库、当前分支。
+            # 真正的升级是 POST，并且必须带 confirm。
+            self._json(updates_mod.upgrade_plan(ROOT))
         elif path == "/api/chats":
             # 带上实际读取的目录：界面直接显示出来，省得"这数据是哪来的"靠猜。
             # 验界面请用 WXBOT_STATE_DIR 指到临时目录，别往正式目录写测试数据。
@@ -2922,6 +3003,21 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "error": "未知操作 " + action}, 400)
                 else:
                     self._json(handler())
+            elif path == "/api/outbox/flush":
+                self._json(flush_outbox())
+            elif path == "/api/upgrade":
+                if not bool(payload.get("confirm")):
+                    self._json({
+                        "ok": False,
+                        "error": "升级会改动源码目录，需要二次确认",
+                    }, 400)
+                    return
+                result = updates_mod.upgrade(ROOT, target="main")
+                if result.get("ok") and not result.get("up_to_date"):
+                    # 新代码只有在 bot 重启后才生效；这里不自动重启整条链路，
+                    # 避免升级瞬间把微信/Gadget 一起打断。
+                    result["restart"] = restart_bot()
+                self._json(result)
             elif path == "/api/memory":
                 action = str(payload.get("action") or "read")
                 self._json(clear_memory() if action == "clear" else read_memory())

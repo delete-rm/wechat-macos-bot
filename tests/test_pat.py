@@ -204,7 +204,7 @@ class ReplyTests(unittest.TestCase):
             bot._maybe_pat_reply(
                 "group:1@chatroom", [self.msg()], "group", self.msg()
             ),
-            ("", False),
+            ("", ""),
         )
 
     def test_non_pat_returns_empty(self):
@@ -212,19 +212,15 @@ class ReplyTests(unittest.TestCase):
             bot._maybe_pat_reply(
                 "group:1@chatroom", [self.msg(False)], "group", self.msg(False)
             ),
-            ("", False),
+            ("", ""),
         )
 
     def test_prompt_marks_pat(self):
         block = bot.incoming_block([self.msg()])
         self.assertIn("拍一拍", block)
 
-    def test_pat_reply_respects_cooldown(self):
-        """连拍不能刷屏：冷却期内第二次不回，但要告诉调用方「是在冷却」。
-
-        cooling=True 是关键：调用方据此直接结束这一轮。只返回空串时，消息会
-        继续往下走到模型，冷却等于没设。
-        """
+    def test_second_pat_gets_short_reply_not_model(self):
+        """同一个人 60 秒内第二下：回更短的一句，且不落进模型。"""
         first, first_cooling = bot._maybe_pat_reply(
             "group:1@chatroom", [self.msg()], "group", self.msg()
         )
@@ -234,8 +230,19 @@ class ReplyTests(unittest.TestCase):
         )
         self.assertTrue(first)
         self.assertFalse(first_cooling)
-        self.assertEqual(second, "")
-        self.assertTrue(second_cooling)
+        self.assertTrue(second)
+        self.assertLessEqual(len(second), 20)
+        self.assertFalse(second_cooling)
+
+    def test_third_pat_uses_emoji_mode(self):
+        """第三下不再复读文字，交给表情通道。"""
+        for _ in range(2):
+            bot._maybe_pat_reply(
+                "group:1@chatroom", [self.msg()], "group", self.msg()
+            )
+            self.now[0] += 2
+        mode = bot.PAT_CHAT.decide("group:1@chatroom", "wxid_a")
+        self.assertEqual(mode, "emoji")
 
     def test_another_person_is_not_blocked_by_first(self):
         """A 拍完 3 秒后 B 也拍：B 不该被 A 的冷却吞掉。"""
@@ -277,12 +284,18 @@ class GateUnitTests(unittest.TestCase):
         now[0] = 16
         self.assertEqual(gate.decide("g", "b"), "normal")
 
-    def test_same_sender_silent_within_a_minute(self):
+    def test_same_sender_brief_then_emoji(self):
         now = [0.0]
         gate = pat.PatGate(per_sender=60, per_chat=15, clock=lambda: now[0])
         gate.mark("g", "a")
         now[0] = 30
-        self.assertEqual(gate.decide("g", "a"), "")
+        self.assertEqual(gate.decide("g", "a"), "brief")
+        gate.mark("g", "a")
+        now[0] = 35
+        self.assertEqual(gate.decide("g", "a"), "emoji")
+        gate.mark("g", "a")
+        now[0] = 40
+        self.assertEqual(gate.decide("g", "a"), "emoji")
 
     def test_chats_are_independent(self):
         now = [0.0]

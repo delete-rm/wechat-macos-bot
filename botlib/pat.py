@@ -214,7 +214,10 @@ class PatGate:
       * 同一会话 15 秒内最多一句（防多人同时拍把屏幕刷满），
         但 15 秒后再有人拍，可以回一句更短的。
 
-    decide() 返回 "normal" / "brief" / ""。brief 用 streak_text。
+    decide() 返回 "normal" / "brief" / "emoji" / ""。
+
+    "emoji" 表示同一个人已经连拍第三次：再回文字就成复读机了，交给调用方
+    挑一张已学会的表情回敬；没有可用表情时退回 brief 文案。
     """
 
     def __init__(self, per_sender=60, per_chat=15, clock=None):
@@ -223,6 +226,7 @@ class PatGate:
         self.clock = clock or time.time
         self._sender = {}
         self._chat = {}
+        self._streak = {}
 
     def decide(self, chat_key, sender=""):
         now = self.clock()
@@ -231,8 +235,13 @@ class PatGate:
         if sender:
             last = self._sender.get((chat_key, sender))
             if last is not None and now - last < self.per_sender:
-                # 同一个人 60 秒内反复拍：这是刷屏，不是找人。
-                return ""
+                # 同一个人 60 秒内反复拍：第二下用更短的话，第三下起用表情。
+                # 以前这里直接返回 ""，第三下开始完全没反应，看起来像 bot 死了。
+                # 已经回过几次：1 = 这是第二下，2 = 这是第三下。
+                count = int(self._streak.get((chat_key, sender)) or 1)
+                if count >= 2:
+                    return "emoji"
+                return "brief"
         last_chat = self._chat.get(chat_key)
         if last_chat is not None and now - last_chat < self.per_chat:
             # 刚回过一次（多半是别人拍的），这次用更短的一句，别让屏幕连着刷。
@@ -242,10 +251,17 @@ class PatGate:
     def mark(self, chat_key, sender=""):
         now = self.clock()
         chat_key = str(chat_key or "")
+        key = (chat_key, str(sender or ""))
+        last = self._sender.get(key)
+        if last is not None and now - last < self.per_sender:
+            self._streak[key] = int(self._streak.get(key) or 1) + 1
+        else:
+            self._streak[key] = 1
         self._chat[chat_key] = now
         if sender:
-            self._sender[(chat_key, str(sender))] = now
+            self._sender[key] = now
 
     def clear(self):
         self._sender.clear()
         self._chat.clear()
+        self._streak.clear()
