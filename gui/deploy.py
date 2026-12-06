@@ -57,6 +57,16 @@ EXCLUDE_FILES = {
     "sticker_book.json", "group_prompts.json", "events.jsonl",
     "bot.log", "bot.out", "bot.test.log", "prompts_backup.json",
     "schedules.json", "schedules.json.tmp", ".env",
+    # 运行数据：默认 state_dir 就是仓库根目录，这些文件会和源码放在一起。
+    # usage.db 含会话 key 与花费；facts/kb 含真人原话；trace 含上下文统计。
+    "usage.db", "usage.db-shm", "usage.db-wal",
+    "facts.json", "kb.json", "notices.json", "followups.json",
+    "handoff.json", "pollbook.json", "roster.json", "quiz.json",
+    "slang.json", "watches.json", "mute.json", "repush.json",
+    "digest_state.json", "weekly_push.json", "journal_state.json",
+    "morning_state.json", "radar_state.json", "faq_state.json",
+    "llm_breaker.json", "trace.jsonl",
+    "voice_profiles.json", "voiceprints.json",
 }
 EXCLUDE_SUFFIXES = (".bak", ".bak-", ".log", ".orig")
 

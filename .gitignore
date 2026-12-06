@@ -5,17 +5,50 @@ profile.json
 events.jsonl
 night.json
 sticker_book.json
+sticker_cache/
 prompts_backup.json
 group_prompts.json
 group_prompts.json.tmp
 MEMORY.md
 MEMORY.md.bak*
 
+# 默认 state_dir 就是仓库根目录（instance.state_dir 的旧行为），所以凡是
+# bot.py 用 os.path.join(STATE_DIR, ...) 落盘的文件都必须在这里逐条列出来。
+# 漏一条就等于把用户数据交给 `git add -A`：usage.db 里有会话 key 与花费，
+# facts.json / kb.json 里有真人和群里的原话。tests/test_private_ignores.py
+# 会在新增状态文件却忘记忽略时直接失败。
+usage.db
+usage.db-shm
+usage.db-wal
+facts.json
+kb.json
+notices.json
+followups.json
+handoff.json
+pollbook.json
+roster.json
+quiz.json
+slang.json
+watches.json
+mute.json
+repush.json
+digest_state.json
+weekly_push.json
+journal_state.json
+morning_state.json
+radar_state.json
+faq_state.json
+llm_breaker.json
+trace.jsonl
+doc_cache/
+ocr_cache/
+voice_profiles.json
+voiceprints.json
+
 # 台账 / 媒体缓存 / 临时目录
 transcript/
 image_store/
 brain/
-sticker_cache/
 control_inbox/
 img_tmp/
 cdn_dump/

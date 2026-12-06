@@ -59,6 +59,38 @@ PRIVATE_IGNORES = (
     ".wechatbot-tasks/",
 )
 
+# 默认 state_dir 就是仓库根目录，这些文件会和源码并列。它们含会话 key、花费、
+# 真人原话或声纹信息，一旦随 `git add -A` 提交就是隐私事故。
+RUNTIME_DATA_FILES = (
+    "usage.db",
+    "usage.db-shm",
+    "usage.db-wal",
+    "facts.json",
+    "kb.json",
+    "notices.json",
+    "followups.json",
+    "handoff.json",
+    "pollbook.json",
+    "roster.json",
+    "quiz.json",
+    "slang.json",
+    "watches.json",
+    "mute.json",
+    "repush.json",
+    "digest_state.json",
+    "weekly_push.json",
+    "journal_state.json",
+    "morning_state.json",
+    "radar_state.json",
+    "faq_state.json",
+    "llm_breaker.json",
+    "trace.jsonl",
+    "voice_profiles.json",
+    "voiceprints.json",
+    "sticker_book.json",
+    "group_prompts.json",
+)
+
 MARKET_INDEX_URL = (
     "https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/"
     "refs/heads/main/dsh-onebot-control/market/index.json"
@@ -158,6 +190,9 @@ def check_policies():
     except OSError:
         return fail("读不到 .gitignore")
     for pattern in PRIVATE_IGNORES:
+        if pattern not in ignores:
+            bad += fail(".gitignore 缺少运行数据规则：%s" % pattern)
+    for pattern in RUNTIME_DATA_FILES:
         if pattern not in ignores:
             bad += fail(".gitignore 缺少运行数据规则：%s" % pattern)
     return bad or ok("隐私/安全文档与运行数据忽略规则齐全")
