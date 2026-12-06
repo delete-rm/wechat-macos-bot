@@ -105,6 +105,10 @@ class GuiControlTests(unittest.TestCase):
         self.assertTrue(view["control_token__set"])
         self.assertIn("\u2026", view["control_token"])
         self.assertEqual(data["schedule"]["pending"], 0)
+        # 更新检查必须只是「附带信息」：第一次读状态不能等网络，
+        # 也不允许把检查结果写进任何状态文件。
+        self.assertIn("updates", data)
+        self.assertIn("update_available", data["updates"])
         self.assertEqual(os.path.realpath(data["media"]["dir"]), os.path.realpath(self.media))
 
     def test_masked_secret_is_not_written_back(self):

@@ -1,3 +1,41 @@
+## 0.8.3 · 漏网的状态文件与新版本提示
+
+0.8.2 把 `bot.py` 里的运行文件补进了忽略名单，但漏了一类：`botlib/` 和
+`wcferry_bridge.py` 也在往 `state_dir` 写文件。这一版把口子堵死，并补上
+一个每个用户都会用到的界面能力。
+
+### 还有 10 个运行文件可以被 `git add -A` 带进仓库
+
+最危险的是 `backups/`：配置每保存一次就复制一份旧版过去，里面原样带着
+`api_key` 和 `control_token`。`journal/` 则是每日摘要的 Markdown，全是真人
+原话。两者之前都没被忽略。同样漏掉的还有：
+
+- `care.json`（情绪关怀状态）、`supervisor.json`（守护进程状态）；
+- `contacts_export.json`（通讯录导出，含真实昵称与 wxid）；
+- `kb_guide.json` / `kb_glance.json` / `kb_bulletin.json`（知识库派生的群内容）；
+- `notice.json`（公告快照）、`wcferry_media/`（Windows 桥下载的图片与语音）。
+
+`tests/test_private_ignores.py` 以前只扫 `bot.py`，所以完全看不到这些。
+现在它扫描全仓 Python（含 `botlib/`、`gui/`、`wcferry_bridge.py`），并且能
+解析 `DIR_NAME` 这类常量，新增状态文件却忘记忽略时会直接测试失败。
+
+`tools/check_release.py` 也从「检查 `.gitignore` 里有没有写」升级为
+「检查真实被跟踪的路径」：规则写错位置、或者在规则生效前就被提交，同样会拦住。
+
+### 界面会提示新版本
+
+打开 GUI 时会在后台查一次 GitHub 的最新 release，有更新就在顶部显示一条横幅：
+
+- 只比较数字版本，`0.8.10` 能正确判为高于 `0.8.9`；
+- 首次请求不阻塞：结果在后台线程里拿，`/api/state` 的 8 秒轮询不会被网络拖慢；
+- 成功缓存 6 小时、失败 30 分钟后再试，断网时完全不打扰；
+- 「跳过这个版本」只跳过当前版本，下一个版本还会提醒；
+- 不写任何文件，也不上传任何本地信息。
+
+### 升级
+
+无需迁移。已有的 `backups/`、`journal/` 目录不会被删除，只是不再进入 git。
+
 # 更新日志
 
 版本号以仓库根目录 `VERSION` 为准；插件包与市场索引同步到同一版本。

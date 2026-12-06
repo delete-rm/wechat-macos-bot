@@ -57,6 +57,9 @@ PRIVATE_IGNORES = (
     ".env",
     "state/",
     ".wechatbot-tasks/",
+    "backups/",
+    "journal/",
+    "wcferry_media/",
 )
 
 # 默认 state_dir 就是仓库根目录，这些文件会和源码并列。它们含会话 key、花费、
@@ -89,6 +92,13 @@ RUNTIME_DATA_FILES = (
     "voiceprints.json",
     "sticker_book.json",
     "group_prompts.json",
+    "care.json",
+    "supervisor.json",
+    "contacts_export.json",
+    "kb_guide.json",
+    "kb_glance.json",
+    "kb_bulletin.json",
+    "notice.json",
 )
 
 MARKET_INDEX_URL = (
@@ -134,6 +144,21 @@ def check_privacy():
     print("[隐私]")
     bad = 0
     files = set(tracked_files())
+    # 只查 .gitignore 写没写还不够：规则可能写错位置，或者文件在规则生效前
+    # 就已经被提交。这里直接看真实被跟踪的路径，命中就拦住。
+    runtime_dirs = {
+        "backups", "journal", "wcferry_media", "transcript", "brain",
+        "image_store", "cdn_dump", "control_inbox", "img_tmp", "state",
+        "doc_cache", "ocr_cache", "sticker_cache", ".wechatbot-tasks",
+        "codex-sessions", "staging",
+    }
+    runtime_files = set(RUNTIME_DATA_FILES) | set(PRIVATE_IGNORES)
+    for rel in files:
+        parts = rel.split("/")
+        if len(parts) > 1 and parts[0] in runtime_dirs:
+            bad += fail("运行目录里的文件被跟踪了：%s" % rel)
+        elif rel in runtime_files or os.path.basename(rel) in runtime_files:
+            bad += fail("运行数据文件被跟踪了：%s" % rel)
     for rel in files:
         if rel in ("LICENSE", "wechat_chatter/LICENSE") or rel.startswith(
             "vendor/insert_dylib/"

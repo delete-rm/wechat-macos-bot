@@ -1023,8 +1023,14 @@ python3 tools/check_release.py
 
 ## 更新日志
 
-完整的历史见 [CHANGELOG.md](CHANGELOG.md)。当前 0.8.2 的主要变化：
+完整的历史见 [CHANGELOG.md](CHANGELOG.md)。当前 0.8.3 的主要变化：
 
+- **隐私补漏**：`botlib/` 和 `wcferry_bridge.py` 也会往 `state_dir` 写文件，
+  `backups/`（整份配置副本，含 api_key）、`journal/`（每日摘要）、`care.json`、
+  `contacts_export.json` 等 10 项此前没被忽略。现在补齐规则、分享包排除与
+  发布前真实跟踪路径校验，测试改为扫描全仓 Python。
+- **新版本提示**：GUI 打开时后台查询 GitHub 最新 release，有更新在顶部提示，
+  可跳过当前版本；版本号按数字比较，检查失败静默且不阻塞界面。
 - **隐私修复**：默认落在仓库根目录的 `usage.db`、`facts.json`、`kb.json`、
   `voiceprints.json` 等运行数据以前没被全部忽略，`git add -A` 会提交真人原话；
   现已补齐忽略规则、分享包排除和发布前强制校验，并有测试防回归。

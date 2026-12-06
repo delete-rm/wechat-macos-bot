@@ -39,6 +39,7 @@ from botlib import netutil  # noqa: E402
 from botlib import pythonenv  # noqa: E402
 from botlib import supervisor as supervisor_mod  # noqa: E402
 from botlib import version as version_mod  # noqa: E402
+from gui import updates as updates_mod  # noqa: E402
 from botlib import transcript as transcript_mod  # noqa: E402
 from botlib import prompts as prompts_mod  # noqa: E402
 from botlib import profile as profile_mod  # noqa: E402
@@ -2528,6 +2529,7 @@ class Handler(BaseHTTPRequestHandler):
                     "media": media_summary(),
                     "runtime": runtime_view(),
                     "autostart": _autostart_enabled(),
+                    "updates": updates_mod.status(),
                 }
             )
         elif path == "/api/schedule":

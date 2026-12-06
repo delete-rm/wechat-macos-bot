@@ -21,10 +21,12 @@ import shutil
 import time
 
 MAX_BACKUPS = 30
+# 目录名单独抽出来，tests/test_private_ignores.py 靠它确认 .gitignore 没漏。
+DIR_NAME = "backups"
 
 
 def _backup_dir(state_dir):
-    path = os.path.join(str(state_dir or "."), "backups")
+    path = os.path.join(str(state_dir or "."), DIR_NAME)
     os.makedirs(path, mode=0o700, exist_ok=True)
     return path
 

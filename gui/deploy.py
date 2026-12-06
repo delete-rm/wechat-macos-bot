@@ -47,6 +47,9 @@ EXCLUDE_DIRS = {
     ".git", "__pycache__", ".container_backup", "staging",
     "image_store", "sticker_cache", "transcript", "cdn_dump", "brain",
     "control_inbox", "state", ".wechatbot-tasks", "codex-sessions",
+    "backups",                         # 每次保存的整份配置副本，含 api_key
+    "journal",                         # 每日摘要 Markdown，含真人原话
+    "wcferry_media",                   # Windows 桥下载的图片/语音
     "version_bin",                     # 700MB 的 dmg/dylib，属于逆向素材
     "wechat_chatter",                  # IDA / diaphora 分析工程
     "tests",                           # 可选：分享时不需要
@@ -67,6 +70,9 @@ EXCLUDE_FILES = {
     "morning_state.json", "radar_state.json", "faq_state.json",
     "llm_breaker.json", "trace.jsonl",
     "voice_profiles.json", "voiceprints.json",
+    "care.json", "supervisor.json", "supervisor.json.tmp",
+    "contacts_export.json",            # 通讯录导出，含真实昵称与 wxid
+    "kb_guide.json", "kb_glance.json", "kb_bulletin.json", "notice.json",
 }
 EXCLUDE_SUFFIXES = (".bak", ".bak-", ".log", ".orig")
 

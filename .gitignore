@@ -55,6 +55,19 @@ cdn_dump/
 state/
 .wechatbot-tasks/
 codex-sessions/
+backups/
+journal/
+wcferry_media/
+
+# botlib 直接往 state_dir 写的结构化状态，含配置副本、摘要与通讯录
+care.json
+supervisor.json
+supervisor.json.tmp
+contacts_export.json
+kb_guide.json
+kb_glance.json
+kb_bulletin.json
+notice.json
 
 # 持久化提醒与控制端上传
 schedules.json

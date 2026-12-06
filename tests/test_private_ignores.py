@@ -18,16 +18,51 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BOT = os.path.join(ROOT, "bot.py")
 DEPLOY = os.path.join(ROOT, "gui", "deploy.py")
 
-# 只抓「STATE_DIR 拼接」这一种写法：它们是运行时状态，不是源码。
+# 运行时状态不只写在 bot.py：botlib/、gui/、wcferry_bridge.py 都会往
+# state_dir 落文件。只扫 bot.py 会漏掉 backups/、journal/、care.json 这类，
+# 2026-12 就因此把整份含 api_key 的配置副本留成了「可提交」状态。
+# 这里扫全仓 Python，凡是 join(state_dir, "...") 都算运行数据。
 _STATE_JOIN = re.compile(
-    r'os\.path\.join\(\s*STATE_DIR\s*,\s*"([^"]+)"\s*\)'
+    r'os\.path\.join\(\s*(?:str\()?'
+    r'(?:state_dir|STATE_DIR|self\.state|self\.state_dir)'
+    r'\b[^,)]*(?:\))?\s*,\s*(?:"([^"/]+)"|([A-Za-z_][A-Za-z0-9_]*))'
 )
+
+# 有的模块把目录名抽成常量（backup.DIR_NAME、journal.DIR_NAME），
+# 这样 .gitignore 和测试能引用同一处。这里把同文件里的纯字符串常量解出来。
+_CONST = re.compile(r'^([A-Z_][A-Z0-9_]*)\s*=\s*"([^"/]+)"\s*$', re.M)
+
+# 不是运行数据的目录：逆向工程素材、第三方源码、测试夹具、二进制产物。
+_SKIP_DIRS = {
+    ".git", "vendor", "wechat_chatter", "tests", "node_modules",
+    "onebot_release", "version_bin", "staging",
+}
+
+
+def _source_files():
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        for name in filenames:
+            if name.endswith(".py"):
+                yield os.path.join(dirpath, name)
 
 
 def state_paths():
-    with open(BOT, encoding="utf-8") as handle:
-        text = handle.read()
-    return sorted(set(_STATE_JOIN.findall(text)))
+    names = set()
+    for path in _source_files():
+        try:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        consts = dict(_CONST.findall(text))
+        for literal, identifier in _STATE_JOIN.findall(text):
+            if literal:
+                names.add(literal)
+            elif identifier in consts:
+                names.add(consts[identifier])
+    # 文档字符串/占位符会混进来，它们不是真实文件名。
+    return sorted(name for name in names if "..." not in name and name.strip())
 
 
 def git_ignored(names):
@@ -62,9 +97,9 @@ def git_ignored(names):
 
 
 class StateIgnoreTests(unittest.TestCase):
-    def test_bot_state_files_are_ignored(self):
+    def test_state_files_are_ignored(self):
         names = state_paths()
-        self.assertTrue(names, "没从 bot.py 里解析出任何 STATE_DIR 路径")
+        self.assertTrue(names, "没从源码里解析出任何 state_dir 路径")
         result = git_ignored(names)
         missing = sorted(name for name, ok in result.items() if not ok)
         self.assertEqual(
@@ -77,10 +112,14 @@ class StateIgnoreTests(unittest.TestCase):
     def test_usage_and_brain_files_covered(self):
         """抽查最容易泄露的几项，防止正则在重构后被悄悄改坏。"""
         names = set(state_paths())
-        for expected in ("usage.db", "facts.json", "kb.json", "trace.jsonl"):
+        for expected in ("usage.db", "facts.json", "kb.json", "trace.jsonl",
+                         "backups", "journal", "care.json", "supervisor.json",
+                         "contacts_export.json"):
             self.assertIn(expected, names)
         result = git_ignored(sorted(names))
-        for expected in ("usage.db", "facts.json", "kb.json", "trace.jsonl"):
+        for expected in ("usage.db", "facts.json", "kb.json", "trace.jsonl",
+                         "backups", "journal", "care.json", "supervisor.json",
+                         "contacts_export.json"):
             self.assertTrue(result[expected], expected + " 没有被忽略")
 
 
@@ -90,11 +129,19 @@ class ShareBundleTests(unittest.TestCase):
         with open(DEPLOY, encoding="utf-8") as handle:
             text = handle.read()
         for expected in ("usage.db", "facts.json", "kb.json", "trace.jsonl",
-                         "voiceprints.json", "voice_profiles.json"):
+                         "voiceprints.json", "voice_profiles.json",
+                         "care.json", "supervisor.json",
+                         "contacts_export.json"):
             self.assertIn(
                 '"%s"' % expected,
                 text,
                 "gui/deploy.py 的分享包没有排除 %s" % expected,
+            )
+        for expected in ("backups", "journal", "wcferry_media"):
+            self.assertIn(
+                '"%s"' % expected,
+                text,
+                "gui/deploy.py 的分享包没有排除 %s/ 目录" % expected,
             )
 
 

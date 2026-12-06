@@ -436,6 +436,7 @@
 
 <main>
   <div id="config-banner" class="banner" hidden></div>
+  <div id="update-banner" class="banner" hidden></div>
   <div class="left" id="forms"></div>
 
   <div class="right">
@@ -1434,6 +1435,51 @@ function el(tag, attrs = {}, ...children) {
 function markDirty() {
   dirty = true;
   $("dirty").hidden = false;
+}
+
+const DISMISSED_VERSION_KEY = "wxbot.dismissedVersion";
+
+function renderUpdateBanner(updates) {
+  const box = $("update-banner");
+  box.replaceChildren();
+  if (!updates || !updates.update_available) {
+    box.hidden = true;
+    return;
+  }
+  let dismissed = "";
+  try {
+    dismissed = localStorage.getItem(DISMISSED_VERSION_KEY) || "";
+  } catch (error) {
+    dismissed = "";
+  }
+  // 关掉的是「这个具体版本」，不是「更新提示」：下个版本还会再提醒一次。
+  if (dismissed && dismissed === updates.remote_version) {
+    box.hidden = true;
+    return;
+  }
+  const notes = [
+    el("span", { class: "grow" },
+      el("b", { text: `有新版本 v${updates.remote_version}。` }),
+      `当前 v${updates.local_version}，升级后配置与数据都保留。`
+    ),
+    el("a", {
+      href: updates.url || "https://github.com/delete-rm/wechat-macos-bot/releases",
+      target: "_blank",
+      rel: "noopener noreferrer",
+      style: "font-weight:600",
+    }, "查看更新说明"),
+    el("button", {
+      type: "button",
+      onclick: () => {
+        try {
+          localStorage.setItem(DISMISSED_VERSION_KEY, updates.remote_version || "");
+        } catch (error) {}
+        box.hidden = true;
+      },
+    }, "跳过这个版本"),
+  ];
+  box.hidden = false;
+  box.append(...notes);
 }
 
 function renderConfigBanner(config) {
@@ -5727,6 +5773,7 @@ async function refresh({ keepForms = true } = {}) {
     $("dirty").hidden = true;
   }
   renderConfigBanner(data.config);
+  renderUpdateBanner(data.updates);
   renderMemory(data.memory);
   if (data.brain) renderBrain(data.brain);
   if (data.followups) renderFollowups(data.followups);

@@ -17,10 +17,12 @@ import time
 
 MAX_DAYS = 365
 NAME = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
+# 目录名单独抽出来，tests/test_private_ignores.py 靠它确认 .gitignore 没漏。
+DIR_NAME = "journal"
 
 
 def _dir(state_dir):
-    path = os.path.join(str(state_dir or "."), "journal")
+    path = os.path.join(str(state_dir or "."), DIR_NAME)
     os.makedirs(path, mode=0o700, exist_ok=True)
     return path
 
