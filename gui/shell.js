@@ -547,6 +547,35 @@
 
     box.append(hero, kpis, cols, note);
     refreshBadges(ov);
+    markTruncated(box);
+  }
+
+  // 长群名和长 wxid 会被省略号截断，但截断后没有任何地方能看到全称。
+  // 只在真的溢出时挂 title，避免给每一行都加一个多余的悬浮提示。
+  function markTruncated(root) {
+    // .lname 是 flex 项（flex:1 1 0%; min-width:0），它自己的
+    // scrollWidth 被钳到 clientWidth，量不出真实文本宽度。用一个
+    // 脱离文档流的克隆体（white-space:nowrap、宽度 auto）来测。
+    const probe = document.createElement("span");
+    probe.style.cssText =
+      "position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;width:auto;";
+    for (const el of root.querySelectorAll(".lname, .svc-detail, .ov-note div")) {
+      el.removeAttribute("title");
+      const text = (el.textContent || "").trim();
+      if (!text) continue;
+      if (el.scrollWidth > el.clientWidth + 1) {
+        el.title = text;
+        continue;
+      }
+      const cs = getComputedStyle(el);
+      probe.style.font = cs.font;
+      probe.style.letterSpacing = cs.letterSpacing;
+      probe.textContent = text;
+      document.body.append(probe);
+      const textWidth = probe.getBoundingClientRect().width;
+      probe.remove();
+      if (textWidth > el.clientWidth + 1) el.title = text;
+    }
   }
 
   async function loadOverview() {

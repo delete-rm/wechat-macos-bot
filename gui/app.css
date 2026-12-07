@@ -723,6 +723,11 @@ input:focus, textarea:focus, select:focus {
   backdrop-filter: blur(16px);
 }
 
+/* .banner 自带 display:flex，会盖掉 hidden 的浏览器默认样式。
+   没有告警时这两个横幅仍会留下一条 18px 高的空玻璃条，
+   正文被整体下推一截，看起来像排版坏了。 */
+.banner[hidden] { display: none !important; }
+
 /* 总览已经有独立的体检提示，配置横幅留在设置页即可；
    否则首屏一上来就是一条黄色告警，像出了事故。 */
 #app-main[data-page="overview"] .banner.is-overview { display: none; }
