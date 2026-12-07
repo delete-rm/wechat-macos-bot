@@ -126,6 +126,14 @@ class GuiShellTests(unittest.TestCase):
         self.assertIn('"bot 正在启动"', js)
         self.assertIn("const streamOk = Boolean(botHealth) && !bot.silent;", js)
 
+    def test_drawer_closes_on_escape(self):
+        # 回归：窄屏抽屉只支持点遮罩关闭，键盘按 Esc 没反应。
+        _, _, body = self.get("/shell.js")
+        js = body.decode("utf-8")
+        drawer = js.split("function initDrawer", 1)[1].split("function ", 1)[0]
+        self.assertIn('event.key !== "Escape"', drawer)
+        self.assertIn("closeNav();", drawer)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -795,8 +795,21 @@
     $("btn-nav-toggle").onclick = () => {
       const open = $("app-nav").classList.toggle("open");
       $("nav-backdrop").hidden = !open;
+      if (open) {
+        // 抽屉打开后把焦点送进导航，键盘用户不必再 Tab 一路穿过去。
+        const active = document.querySelector("#nav-groups .nav-item.active");
+        (active || document.querySelector("#nav-groups .nav-item"))?.focus();
+      }
     };
     $("nav-backdrop").onclick = closeNav;
+    // Esc 关闭抽屉是最基本的键盘预期；之前只处理遮罩点击。
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const nav = $("app-nav");
+      if (!nav || !nav.classList.contains("open")) return;
+      closeNav();
+      $("btn-nav-toggle").focus();
+    });
   }
 
   // ── Boot ────────────────────────────────────────────────────

@@ -2265,7 +2265,6 @@ function renderDocStore(store) {
       : "空";
     dir.textContent = store.dir || "";
   }
-  loadDocList().catch(() => {});
 }
 
 let traceBuilt = false;
@@ -2346,7 +2345,6 @@ function buildTracePanel() {
   if (traceBuilt) return;
   traceBuilt = true;
   $("btn-trace-refresh").onclick = () => loadTrace().catch(() => {});
-  loadTrace().catch(() => {});
 }
 
 let docBuilt = false;
@@ -2862,10 +2860,6 @@ function setupUsage() {
   if (usageBuilt) return;
   usageBuilt = true;
   $("btn-usage").onclick = () => loadUsage().catch(() => {});
-  if (!usageLoaded) {
-    usageLoaded = true;
-    loadUsage().catch(() => {});
-  }
 }
 
 function setupDoctor() {
@@ -2966,14 +2960,12 @@ function setupDoctor() {
     msg.className = "status-line ok";
     msg.textContent = "只读检查，不会删除任何内容";
   };
-  loadDoctor().catch(() => {});
 }
 
 function setupBackups() {
   if (backupBuilt) return;
   backupBuilt = true;
   $("btn-backup-refresh").onclick = loadBackups;
-  loadBackups().catch(() => {});
 }
 
 // ---------------------------------------------------------------- 晨间简报
@@ -3108,7 +3100,6 @@ function setupInbox() {
   if (inboxBuilt) return;
   inboxBuilt = true;
   $("btn-inbox-refresh").onclick = loadInbox;
-  loadInbox().catch(() => {});
 }
 
 // ---------------------------------------------------------------- 事实卡
@@ -3210,7 +3201,6 @@ function setupFacts() {
     if (result && result.facts) renderFacts(result.facts);
     toast("事实卡已清空");
   };
-  loadFacts().catch(() => {});
 }
 
 // ---------------------------------------------------------------- 关系图
@@ -3734,7 +3724,6 @@ function setupKb() {
     msg.className = "status-line ok";
     msg.textContent = `已导入 ${result.count || 0} 条`;
   };
-  loadKb(false).catch(() => {});
 }
 
 // ---------------------------------------------------------------- 群内黑话
@@ -3823,7 +3812,6 @@ function setupSlang() {
     if (result.slang) renderSlang(result.slang);
     toast("已记下");
   };
-  loadSlang(false).catch(() => {});
 }
 
 // ---------------------------------------------------------------- 实时投票 / 接龙
@@ -4329,10 +4317,8 @@ function setupAgenda() {
 function primePanels() {
   if (panelsPrimed) return;
   panelsPrimed = true;
-  loadDecisions(false).catch(() => {});
-  loadFaq(false).catch(() => {});
-  loadPolls(false).catch(() => {});
-  loadLinks(false).catch(() => {});
+  // 这些统计接口以前在首屏就全拉一遍。总览用不到它们，
+  // 改成第一次打开对应页面时由外壳（registerPanel）触发。
 }
 
 let exportBuilt = false;
@@ -4650,7 +4636,6 @@ function setupTape() {
     const value = Number($("tape-range").value || 0);
     tapeTimer = setTimeout(() => loadTape(value), 180);
   });
-  refreshTapeChats().catch(() => {});
 }
 
 // ---------------------------------------------------------------- 版本升级
@@ -5038,7 +5023,6 @@ function setupJournal() {
   if (journalBuilt) return;
   journalBuilt = true;
   $("btn-journal-load").onclick = () => loadJournal().catch(() => {});
-  loadJournal().catch(() => {});
 }
 
 // 了解面板：展示从这个会话里学到的东西，外加人工补充和清空。
@@ -6205,10 +6189,8 @@ async function refresh({ keepForms = true } = {}) {
   buildDocPanel();
   buildTracePanel();
   primePanels();
-  // 打开界面就把几块「只读、零成本」的面板填上，避免全是空态。
-  // 晨报和雷达不自动调模型；这里只取统计数据。
-  loadRadar(24).catch(() => {});
-  loadInbox().catch(() => {});
+  // 雷达与待处理是「待处理」页的内容，总览用不到。以前在这里无条件
+  // 拉取，等于每次开窗都多打两个接口；现在由 registerPanel 按需触发。
   if (activeChatKey) {
     loadThreads().catch(() => {});
     loadGraph().catch(() => {});
@@ -6241,6 +6223,34 @@ async function refresh({ keepForms = true } = {}) {
   });
   shell.registerPanel("logs", async () => {
     await loadLog().catch((error) => console.warn("[gui] 日志加载失败", error));
+  });
+  shell.registerPanel("triage", async () => {
+    await Promise.allSettled([
+      loadRadar(24).catch(() => {}),
+      loadInbox().catch(() => {}),
+    ]);
+  });
+  shell.registerPanel("insights", async () => {
+    await Promise.allSettled([
+      loadFacts().catch(() => {}),
+      loadDecisions(false).catch(() => {}),
+    ]);
+  });
+  shell.registerPanel("knowledge", async () => {
+    await Promise.allSettled([
+      loadKb(false).catch(() => {}),
+      loadSlang(false).catch(() => {}),
+      loadFaq(false).catch(() => {}),
+      loadLinks(false).catch(() => {}),
+    ]);
+  });
+  shell.registerPanel("groups", async () => {
+    await loadPolls(false).catch(() => {});
+  });
+  shell.registerPanel("timeline", async () => {
+    await refreshTapeChats().catch(() => {});
+    await loadTrace().catch(() => {});
+    await loadJournal().catch(() => {});
   });
   shell.registerPanel("health", async () => {
     await loadBackups().catch((error) => console.warn("[gui] 备份加载失败", error));
