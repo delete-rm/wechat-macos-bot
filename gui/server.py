@@ -93,6 +93,8 @@ console_io.utf8_stdio()
 # 会显示一份配置、改的却是另一份，而 bot 根本读不到。
 CONFIG_PATH = os.environ.get("WXBOT_CONFIG") or os.path.join(ROOT, "bot_config.json")
 INDEX_PATH = os.path.join(HERE, "index.html")
+APP_CSS_PATH = os.path.join(HERE, "app.css")
+APP_JS_PATH = os.path.join(HERE, "shell.js")
 # bot.py 自己写 ROOT/bot.log（谁启动它都一样）。面板读这个文件才不会因为
 # 「用 nohup 起的」还是「用界面起的」而显示不同的内容。
 # 界面启动 bot 时把 stdout 收到这里，避免和 bot.log 里的同一批日志重复。
@@ -514,6 +516,69 @@ def read_usage(days=14):
             or float(cfg.get("usage_output_price") or 0)
             or cfg.get("usage_prices")
         ),
+    }
+
+
+def read_overview():
+    """总览页的一次性聚合：本地只读，不调模型、不发消息。
+
+    首页要同时显示链路、花费、档案规模和最近活跃会话。以前前端要并发
+    打六个接口，桌面壳首次打开时会明显白屏；这里合成一个响应，
+    任何一块出错都只降级成该块的空值，不影响其它块。
+    """
+    probed = probe.collect(read_config())
+    components = probed.get("components") or {}
+    health = probed.get("health") or {}
+
+    usage = {}
+    try:
+        usage = read_usage(14)
+    except Exception:
+        usage = {"ok": False}
+
+    brain = {}
+    try:
+        brain = brain_summary()
+    except Exception:
+        brain = {"ok": False, "stats": {}}
+
+    chats = []
+    try:
+        chats = _chat_index()[:8]
+    except Exception:
+        chats = []
+
+    inbound = components.get("bot", {}).get("inbound") or {}
+    return {
+        "ok": True,
+        "ts": time.time(),
+        "version": version_mod.read(),
+        "platform": probed.get("platform") or ("windows" if IS_WINDOWS else "macos"),
+        "components": components,
+        "health": health,
+        "usage": {
+            "today_cost": (usage.get("today") or {}).get("cost", 0),
+            "today_tokens": int((usage.get("today") or {}).get("prompt_tokens", 0))
+            + int((usage.get("today") or {}).get("completion_tokens", 0)),
+            "today_calls": (usage.get("today") or {}).get("calls", 0),
+            "month_cost": (usage.get("month") or {}).get("cost", 0),
+            "budget": usage.get("budget", 0),
+            "remaining": usage.get("remaining"),
+            "priced": usage.get("priced", False),
+            "daily": (usage.get("daily") or [])[-14:],
+            "failed": int((usage.get("today") or {}).get("failed", 0)),
+            "avg_ms": (usage.get("today") or {}).get("avg_ms", 0),
+            "models": (usage.get("models") or [])[:3],
+        },
+        "brain": {
+            "total": (brain.get("stats") or {}).get("total", 0),
+            "recalled": (brain.get("stats") or {}).get("recalled", 0),
+            "images": (brain.get("stats") or {}).get("images", 0),
+            "voices": (brain.get("stats") or {}).get("voices", 0),
+            "bytes": (brain.get("stats") or {}).get("bytes", 0),
+        },
+        "chats": chats,
+        "inbound": inbound,
     }
 
 
@@ -2551,6 +2616,14 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path in ("/", "/index.html"):
             self._send_file(INDEX_PATH, "text/html; charset=utf-8")
+        elif path == "/app.css":
+            # 控制台外壳样式单独一个文件：改版式时不用碰那 7000 行的旧样式，
+            # 也方便桌面壳按版本号做缓存校验。
+            self._send_file(APP_CSS_PATH, "text/css; charset=utf-8")
+        elif path == "/shell.js":
+            self._send_file(APP_JS_PATH, "text/javascript; charset=utf-8")
+        elif path == "/overview":
+            self._json(read_overview())
         elif path.startswith("/api/") and not self._trusted():
             self._json({"ok": False, "error": "forbidden origin"}, 403)
         elif path == "/api/state":

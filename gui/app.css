@@ -1,0 +1,1047 @@
+/* ─────────────────────────────────────────────────────────────
+   WeChat Bot Console · liquid glass shell
+   Loaded after the legacy stylesheet, so it only has to override
+   the shell, tokens and the surfaces that carry the new language.
+   ───────────────────────────────────────────────────────────── */
+
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+  --wx-green: #07c160;
+  --wx-green-deep: #06a854;
+  --wx-green-soft: rgba(7, 193, 96, 0.12);
+  --wx-green-line: rgba(7, 193, 96, 0.28);
+
+  --bg: #e9eee9;
+  --panel: rgba(255, 255, 255, 0.62);
+  --panel-solid: #f7faf7;
+  --ink: #111714;
+  --muted: rgba(17, 23, 20, 0.58);
+  --faint: rgba(17, 23, 20, 0.4);
+  --line: rgba(17, 23, 20, 0.1);
+  --line-strong: rgba(255, 255, 255, 0.72);
+  --accent: var(--wx-green-deep);
+  --accent-ink: #ffffff;
+  --warn: #a86412;
+  --bad: #c0392b;
+  --ok: #07874a;
+  --radius: 18px;
+
+  --glass-bg: linear-gradient(
+    152deg,
+    rgba(255, 255, 255, 0.7) 0%,
+    rgba(255, 255, 255, 0.42) 42%,
+    rgba(255, 255, 255, 0.5) 100%
+  );
+  --glass-strong: rgba(255, 255, 255, 0.78);
+  --glass-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 -1px 0 rgba(255, 255, 255, 0.35) inset,
+    0 18px 44px -26px rgba(20, 52, 38, 0.35),
+    0 2px 8px -4px rgba(20, 52, 38, 0.18);
+  --glass-blur: blur(22px) saturate(185%);
+  --sheen: rgba(255, 255, 255, 0.55);
+  --shadow-soft: 0 10px 30px -22px rgba(15, 45, 32, 0.45);
+  --bg-alpha: 0.55;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --wx-green: #2ee878;
+  --wx-green-deep: #07c160;
+  --wx-green-soft: rgba(46, 232, 120, 0.12);
+  --wx-green-line: rgba(46, 232, 120, 0.3);
+
+  --bg: #080b09;
+  --panel: rgba(20, 26, 22, 0.62);
+  --panel-solid: #141a16;
+  --ink: #f0f5f1;
+  --muted: rgba(240, 245, 241, 0.58);
+  --faint: rgba(240, 245, 241, 0.38);
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --accent: #2ee878;
+  --accent-ink: #06210f;
+  --warn: #f0b429;
+  --bad: #ff7b6b;
+  --ok: #4fe39a;
+
+  --glass-bg: linear-gradient(
+    152deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0.025) 44%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  --glass-strong: rgba(28, 36, 30, 0.82);
+  --glass-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.14) inset,
+    0 -1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 24px 60px -30px rgba(0, 0, 0, 0.8),
+    0 2px 10px -4px rgba(0, 0, 0, 0.5);
+  --glass-blur: blur(26px) saturate(165%);
+  --sheen: rgba(255, 255, 255, 0.14);
+  --shadow-soft: 0 14px 36px -24px rgba(0, 0, 0, 0.9);
+  --bg-alpha: 0.5;
+}
+
+html {
+  background: var(--bg);
+  scrollbar-color: color-mix(in srgb, var(--ink) 24%, transparent) transparent;
+}
+
+body {
+  min-height: 100vh;
+  background:
+    radial-gradient(900px 620px at 8% -8%, rgba(7, 193, 96, 0.2), transparent 62%),
+    radial-gradient(760px 560px at 98% 4%, rgba(46, 145, 196, 0.14), transparent 60%),
+    radial-gradient(900px 700px at 78% 100%, rgba(7, 193, 96, 0.1), transparent 64%),
+    var(--bg);
+  background-attachment: fixed;
+  transition: background-color 0.4s ease;
+}
+
+/* Film grain + a very soft vertical light falloff keep large glass panes
+   from looking like flat grey rectangles. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.5;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.22'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+}
+
+html[data-theme="light"] body::after {
+  opacity: 0.35;
+}
+
+/* ── Shell ─────────────────────────────────────────────────── */
+
+#app-nav {
+  position: fixed;
+  inset: 14px auto 14px 14px;
+  width: 232px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 12px 12px;
+  border-radius: 24px;
+  border: 1px solid var(--line-strong);
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  overflow: hidden;
+}
+
+#app-nav::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background:
+    radial-gradient(120% 40% at 20% 0%, var(--sheen), transparent 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22), transparent 18%);
+  opacity: 0.75;
+}
+
+#app-nav > * { position: relative; z-index: 1; }
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 4px 6px 12px;
+}
+
+.brand-mark {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background:
+    linear-gradient(150deg, #20d977 0%, #07c160 48%, #059a4c 100%);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.5) inset,
+    0 10px 24px -12px rgba(7, 193, 96, 0.8);
+  flex: none;
+}
+
+.brand-mark svg { width: 22px; height: 22px; }
+
+.brand-text { min-width: 0; }
+.brand-text strong {
+  display: block;
+  font-size: 14px;
+  letter-spacing: 0.2px;
+  font-weight: 650;
+}
+.brand-text span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+.nav-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin: 0 -4px;
+  padding: 0 4px 6px;
+  scrollbar-width: none;
+}
+.nav-scroll::-webkit-scrollbar { display: none; }
+
+.nav-group {
+  margin: 12px 0 2px;
+  padding: 0 10px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  margin: 1px 0;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.nav-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  border-color: transparent;
+  transform: none;
+}
+
+.nav-item.active {
+  background:
+    linear-gradient(135deg, var(--wx-green-soft), rgba(7, 193, 96, 0.04));
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.5) inset,
+    0 0 0 1px var(--wx-green-line) inset;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+html[data-theme="dark"] .nav-item.active {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.1) inset,
+    0 0 0 1px var(--wx-green-line) inset,
+    0 8px 22px -16px rgba(46, 232, 120, 0.7);
+}
+
+.nav-item .ico {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  opacity: 0.86;
+}
+.nav-item.active .ico { color: var(--wx-green-deep); opacity: 1; }
+html[data-theme="dark"] .nav-item.active .ico { color: var(--wx-green); }
+
+.nav-item .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.nav-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.nav-badge.hot {
+  color: #fff;
+  background: var(--wx-green);
+}
+html[data-theme="dark"] .nav-badge.hot { color: #06210f; }
+.nav-badge.warn { color: #fff; background: var(--warn); }
+
+.nav-foot {
+  border-top: 1px solid var(--line);
+  padding: 10px 4px 2px;
+  display: grid;
+  gap: 8px;
+}
+
+.theme-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  border: 1px solid var(--line);
+}
+
+.theme-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 5px 2px;
+  border-radius: 8px;
+}
+.theme-seg button:hover:not(:disabled) { background: transparent; border-color: transparent; }
+.theme-seg button.on {
+  background: var(--glass-strong);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.build-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--faint);
+  padding: 0 6px;
+}
+.build-line a { color: var(--muted); }
+
+/* ── Top bar ───────────────────────────────────────────────── */
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  /* 和 #app-main 的内容左缘对齐：侧栏右缘 246 + 20 间距。 */
+  margin-left: 246px;
+  padding: 16px 26px 12px 20px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg) 82%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 58%, transparent) 70%,
+    transparent 100%
+  );
+  border-bottom: 0;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+header h1 {
+  font-size: 19px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+  flex: none;
+  white-space: nowrap;
+}
+header .pills { flex: 1 1 240px; }
+
+.pill {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  padding: 3px 10px;
+  font-size: 11.5px;
+}
+
+.search-box {
+  position: relative;
+  width: min(300px, 40vw);
+  flex: none;
+}
+
+.search-box input {
+  width: 100%;
+  height: 34px;
+  padding: 0 34px 0 32px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  font-size: 12.5px;
+}
+.search-box svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 15px;
+  color: var(--faint);
+  pointer-events: none;
+}
+.search-box kbd {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  font: 10px/1 ui-monospace, monospace;
+  color: var(--faint);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 3px 4px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.search-pop {
+  position: absolute;
+  top: 40px;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--glass-strong);
+  box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.4);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  max-height: 340px;
+  overflow: auto;
+}
+.search-pop[hidden] { display: none; }
+.search-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.search-hit:hover, .search-hit.on { background: var(--wx-green-soft); }
+.search-hit small { margin-left: auto; color: var(--faint); font-size: 10.5px; }
+.search-empty { padding: 12px; color: var(--muted); font-size: 12px; }
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+}
+.icon-btn svg { width: 17px; height: 17px; }
+#btn-nav-toggle { display: none; }
+
+/* ── Main grid ─────────────────────────────────────────────── */
+
+#app-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  /* 侧栏是 fixed 定位，主区用左内边距让位。这里不能再叠加 max-width 居中：
+     两者一起会把正文推离侧栏一百多像素，视觉上像断了一截。 */
+  max-width: none;
+  margin: 0;
+  padding: 6px 26px 90px calc(246px + 20px);
+}
+
+/* 旧布局把 .left/.right 当分栏容器。display:contents 会把里面每个
+   section 提升成 12 栅格的直接子项，而跨列规则又匹配不到它们，结果每张
+   卡片只剩 1/12 宽：设置页目录被压成一列一个字。改成真正的两栏容器。 */
+#app-main > #forms,
+#app-main > .right {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  min-width: 0;
+}
+
+/* grid 子项默认 min-width:auto，长 wxid / 长句会把卡片顶出栏宽。 */
+#app-main section,
+#app-main .chats,
+#app-main .chat-stream,
+#app-main .body { min-width: 0; }
+
+/* 只有左右都有内容时才分栏，单栏页面不该被空右栏挤窄。 */
+#app-main[data-rail="both"] {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 364px);
+}
+#app-main[data-rail="both"] > .right { grid-column: 2; }
+#app-main[data-rail="left"] > .right,
+#app-main[data-rail="none"] > .right { display: none; }
+
+/* 只有右栏的页面（分群提示词、配置体检）占满整行；
+   否则单张卡片被塞进 360px，表单和日志都读不了。 */
+#app-main[data-rail="right"] > .right { grid-column: 1; }
+
+#app-main[data-rail="left"] > #forms,
+#app-main[data-rail="right"] > .right { max-width: 980px; }
+
+/* 总览页只显示自己的仪表盘；设置表单和右侧面板都收起来，
+   否则 40 多个旧区块会在总览下面继续铺开。 */
+#app-main[data-page="overview"] #forms,
+#app-main[data-page="overview"] .right { display: none; }
+
+/* 总览页不参与排版的历史区块一律收起。上面那条 display:none 只作用于
+   两个容器；但旧样式给 section 设了 display 相关规则，hidden 在个别
+   引擎里会被覆盖，这里用显式选择器兜底。 */
+#app-main[data-page="overview"] section,
+#app-main[data-page="overview"] .chats,
+#app-main[data-page="overview"] .log-tools { display: none; }
+
+/* 非总览页隐藏掉的区块必须真的离开排版。display:contents 的父容器
+   不生成盒子，子元素的 section 规则会覆盖 hidden 的浏览器默认样式。 */
+#app-main[data-page="page"] section[hidden] { display: none !important; }
+
+#app-main > .banner { grid-column: 1 / -1; }
+
+#app-main > #overview-page,
+#app-main > .page-head,
+#app-main > .banner { grid-column: 1 / -1; }
+
+@media (max-width: 1180px) {
+  /* 窄一档时右栏移到表单下方，并排会把输入框压到 400px 以下。 */
+  #app-main[data-rail="both"] { grid-template-columns: minmax(0, 1fr); }
+  #app-main[data-rail="both"] > .right { grid-column: 1; }
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 2px 0;
+}
+/* .page-head 自己有 display:flex，会盖掉 hidden 的浏览器默认样式；
+   总览页必须真的隐藏它，否则标题会压在概览骨架上。 */
+.page-head[hidden] { display: none; }
+.page-head .eyebrow {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin-bottom: 3px;
+}
+.page-head h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.page-head p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.page-head .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ── Glass cards ───────────────────────────────────────────── */
+
+section {
+  --mx: 50%;
+  --my: 0%;
+  position: relative;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  overflow: clip;
+  transition: box-shadow 0.3s ease, transform 0.3s ease, border-color 0.3s ease;
+}
+
+section::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background:
+    radial-gradient(
+      ellipse 42% 28% at var(--mx) var(--my),
+      rgba(255, 255, 255, 0.5),
+      rgba(255, 255, 255, 0.08) 40%,
+      transparent 72%
+    ),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, transparent 8%);
+  opacity: 0.55;
+  mix-blend-mode: screen;
+}
+
+html[data-theme="dark"] section::before {
+  background:
+    radial-gradient(
+      ellipse 46% 30% at var(--mx) var(--my),
+      rgba(220, 255, 236, 0.16),
+      rgba(220, 255, 236, 0.03) 42%,
+      transparent 74%
+    ),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, transparent 9%);
+  opacity: 0.8;
+}
+
+section > * { position: relative; z-index: 1; }
+
+section:hover {
+  border-color: color-mix(in srgb, var(--wx-green) 25%, var(--line-strong));
+  box-shadow:
+    var(--glass-shadow),
+    0 24px 60px -34px rgba(7, 193, 96, 0.4);
+}
+
+section > h2 {
+  padding: 13px 18px;
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+
+section > h2::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 9px;
+  background: var(--wx-green);
+  box-shadow: 0 0 0 4px var(--wx-green-soft);
+  flex: none;
+}
+
+section > h2 > .h2-title { flex: 1; }
+section > h2 > .status-line { font-weight: 400; font-size: 11.5px; }
+
+section .body { padding: 15px 18px 17px; gap: 12px; }
+
+/* ── Controls ──────────────────────────────────────────────── */
+
+button, .btn {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 76%, transparent);
+  padding: 7px 13px;
+  font-size: 12.5px;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wx-green) 9%, var(--panel));
+  border-color: var(--wx-green-line);
+}
+
+button:active:not(:disabled) { transform: scale(0.98); }
+
+button.primary {
+  background: linear-gradient(180deg, #12d873, var(--wx-green) 55%, var(--wx-green-deep));
+  border-color: color-mix(in srgb, var(--wx-green-deep) 70%, transparent);
+  color: #fff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.4) inset,
+    0 -1px 0 rgba(0, 0, 0, 0.12) inset,
+    0 8px 20px -12px rgba(7, 193, 96, 0.9);
+}
+html[data-theme="dark"] button.primary {
+  color: #05200f;
+  text-shadow: none;
+  background: linear-gradient(180deg, #52f39a, #2ee878 55%, #14c464);
+}
+
+input[type="text"],
+input[type="password"],
+input[type="number"],
+input[type="search"],
+textarea,
+select {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 42%, var(--panel));
+  padding: 8px 11px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+input:focus, textarea:focus, select:focus {
+  outline: 0;
+  border-color: var(--wx-green);
+  box-shadow: 0 0 0 4px var(--wx-green-soft);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+}
+
+.switch input {
+  background: color-mix(in srgb, var(--ink) 18%, transparent);
+}
+.switch input:checked {
+  background: linear-gradient(90deg, var(--wx-green-deep), var(--wx-green));
+  box-shadow: 0 0 0 4px var(--wx-green-soft);
+}
+.switch input::after {
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.field .help { color: var(--faint); }
+
+.chip {
+  border-color: var(--wx-green-line);
+  background: var(--wx-green-soft);
+}
+
+/* 旧样式把删除按钮压成 8px，鼠标和触控都点不中。 */
+.chip button {
+  min-width: 18px;
+  height: 18px;
+  margin: -2px -5px -2px 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+.chip button:hover { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+
+.status-line.ok { color: var(--ok); }
+.status-line.warn { color: var(--warn); }
+.status-line.bad { color: var(--bad); }
+
+.banner {
+  border-radius: 14px;
+  border-color: color-mix(in srgb, var(--warn) 35%, var(--line-strong));
+  background: color-mix(in srgb, var(--warn) 9%, var(--panel));
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+}
+
+/* 总览已经有独立的体检提示，配置横幅留在设置页即可；
+   否则首屏一上来就是一条黄色告警，像出了事故。 */
+#app-main[data-page="overview"] .banner.is-overview { display: none; }
+
+.notice {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+
+.export-box {
+  border-radius: 12px;
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--bg) 40%, transparent);
+}
+
+/* ── Conversation ──────────────────────────────────────────── */
+
+.chats {
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 420px;
+}
+.chat-list {
+  max-height: 560px;
+  border-right: 1px solid var(--line);
+}
+.chat-stream { max-height: 560px; padding: 14px; gap: 9px; }
+.chat-row { padding: 9px 13px; }
+.chat-row.active {
+  background: var(--wx-green-soft);
+  box-shadow: inset 3px 0 0 var(--wx-green);
+}
+
+.bubble {
+  border-radius: 13px;
+  padding: 7px 11px;
+  box-shadow: var(--shadow-soft);
+}
+.bubble.in { background: color-mix(in srgb, var(--panel) 86%, transparent); }
+.bubble.out {
+  background: linear-gradient(180deg, #3ad97f, var(--wx-green));
+  color: #06210f;
+}
+.bubble.out .who { color: rgba(6, 33, 15, 0.62); }
+.bubble.out .tag {
+  color: rgba(6, 33, 15, 0.72);
+  border-color: rgba(6, 33, 15, 0.25);
+}
+.bubble.out.bad {
+  background: color-mix(in srgb, var(--bad) 16%, var(--panel));
+  color: var(--ink);
+}
+
+.log {
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+/* ── Overview ──────────────────────────────────────────────── */
+
+#overview-page { display: grid; gap: 18px; }
+#overview-page[hidden] { display: none; }
+
+.ov-hero {
+  position: relative;
+  overflow: clip;
+  border-radius: 24px;
+  border: 1px solid var(--line-strong);
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  padding: 24px 26px;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  flex-wrap: wrap;
+  min-height: 168px;
+}
+.ov-hero::before {
+  content: "";
+  position: absolute;
+  inset: -40% -10% auto auto;
+  width: 380px;
+  height: 380px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(7, 193, 96, 0.28), transparent 64%);
+  filter: blur(12px);
+  pointer-events: none;
+}
+.ov-hero > * { position: relative; }
+
+.ov-orbit {
+  width: 66px;
+  height: 66px;
+  flex: none;
+  border-radius: 20px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(150deg, #22dd7b, #07c160 52%, #049446);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.55) inset,
+    0 18px 40px -18px rgba(7, 193, 96, 0.9);
+}
+.ov-orbit svg { width: 32px; height: 32px; }
+
+.ov-greet { min-width: 240px; flex: 1; }
+.ov-greet .kicker {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.ov-greet h2 {
+  margin: 4px 0 4px;
+  font-size: 25px;
+  letter-spacing: -0.025em;
+}
+.ov-greet p { margin: 0; color: var(--muted); font-size: 12.5px; }
+.ov-greet .ov-actions { margin-top: 13px; display: flex; gap: 8px; flex-wrap: wrap; }
+
+.ov-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 1180px) { .ov-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.kpi {
+  position: relative;
+  overflow: clip;
+  padding: 15px 16px;
+  border-radius: 18px;
+  border: 1px solid var(--line-strong);
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+.kpi .k-label { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.kpi .k-value {
+  margin-top: 7px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.kpi .k-sub { margin-top: 3px; font-size: 11px; color: var(--faint); }
+.kpi.accent .k-value { color: var(--wx-green-deep); }
+html[data-theme="dark"] .kpi.accent .k-value { color: var(--wx-green); }
+.kpi .k-spark {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: var(--wx-green-deep);
+  background: var(--wx-green-soft);
+}
+.kpi .k-spark svg { width: 17px; height: 17px; }
+
+.ov-cols { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 18px; }
+@media (max-width: 1180px) { .ov-cols { grid-template-columns: 1fr; } }
+
+.ov-panel {
+  border-radius: 20px;
+  border: 1px solid var(--line-strong);
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  overflow: clip;
+}
+.ov-panel h3 {
+  margin: 0;
+  padding: 13px 17px;
+  font-size: 12.5px;
+  font-weight: 650;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ov-panel h3 .go { margin-left: auto; font-size: 11px; color: var(--muted); cursor: pointer; border: 0; background: none; padding: 2px 4px; }
+.ov-panel h3 .go:hover { color: var(--wx-green-deep); background: none; }
+.ov-panel .ov-body { padding: 12px 17px 15px; display: grid; gap: 2px; }
+
+.link-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 6px;
+  border-radius: 10px;
+  cursor: pointer;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+.link-row:last-child { border-bottom: 0; }
+.link-row:hover { background: var(--wx-green-soft); }
+.link-row .lname { flex: 1; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-row .lmeta { font-size: 10.5px; color: var(--faint); white-space: nowrap; }
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+}
+.dot.on { background: var(--wx-green); box-shadow: 0 0 0 4px var(--wx-green-soft); }
+.dot.warn { background: var(--warn); box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 16%, transparent); }
+.dot.off { background: var(--bad); box-shadow: 0 0 0 4px color-mix(in srgb, var(--bad) 14%, transparent); }
+
+.svc-row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; font-size: 12.5px; }
+.svc-row .svc-name { width: 78px; flex: none; font-weight: 560; }
+.svc-row .svc-detail { flex: 1; min-width: 0; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ov-note {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  padding: 13px 16px;
+  border-radius: 16px;
+  border: 1px dashed var(--wx-green-line);
+  background: linear-gradient(135deg, var(--wx-green-soft), transparent 70%);
+  font-size: 12px;
+  color: var(--muted);
+}
+.ov-note b { color: var(--ink); }
+
+/* ── Flash highlight after search jump ─────────────────────── */
+
+@keyframes flash-ring {
+  0% { box-shadow: 0 0 0 0 rgba(7, 193, 96, 0.55), var(--glass-shadow); }
+  100% { box-shadow: 0 0 0 12px rgba(7, 193, 96, 0), var(--glass-shadow); }
+}
+.flash { animation: flash-ring 1.1s ease-out 2; }
+
+/* ── Responsive ────────────────────────────────────────────── */
+
+@media (max-width: 1080px) {
+  #app-nav {
+    transform: translateX(-118%);
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #app-nav.open { transform: none; }
+  #nav-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 35;
+    background: rgba(4, 10, 7, 0.42);
+    -webkit-backdrop-filter: blur(3px);
+    backdrop-filter: blur(3px);
+  }
+  #nav-backdrop[hidden] { display: none; }
+  header { margin-left: 0; padding: 12px 16px 10px; }
+  #btn-nav-toggle { display: grid; }
+  #app-main { padding: 4px 16px 80px; }
+  .ov-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  header h1 { font-size: 16px; }
+  /* 搜索框不再整行下移：那样顶栏会从 62px 涨到 100px，
+     小窗口里第一屏几乎看不到内容。改成让状态胶囊内部横向滚动。 */
+  header .pills {
+    /* 必须用 0 作基准：auto 会按内容撑开并把搜索框挤到第二行。 */
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  header .pills::-webkit-scrollbar { display: none; }
+  header .pills > * { flex: none; }
+  .search-box { width: 150px; flex: 0 1 150px; }
+  .search-box kbd { display: none; }
+  .page-head h2 { font-size: 20px; }
+  .ov-hero { padding: 18px; gap: 14px; }
+  .ov-orbit { width: 52px; height: 52px; border-radius: 16px; }
+  .ov-greet h2 { font-size: 21px; }
+  .ov-kpis { gap: 10px; }
+  .kpi .k-value { font-size: 22px; }
+  .chats { grid-template-columns: 1fr; }
+  .chat-list { max-height: 190px; border-right: 0; border-bottom: 1px solid var(--line); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* 键盘可达性：玻璃卡片上的焦点环要够清楚，且不能改变布局。 */
+:focus-visible {
+  outline: 2px solid var(--wx-green);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+.nav-item:focus-visible {
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 2px var(--wx-green);
+}
+section:focus-within {
+  border-color: color-mix(in srgb, var(--wx-green) 32%, var(--line-strong));
+}
+@media (prefers-reduced-transparency: reduce) {
+  #app-nav, section, .ov-panel, .ov-hero, .kpi {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--panel-solid);
+  }
+}
+
+@supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  #app-nav, section, .ov-panel, .ov-hero, .kpi, .search-pop {
+    background: var(--panel-solid);
+  }
+}

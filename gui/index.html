@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>微信机器人 · 管理</title>
+<title>微信机器人 · 控制台</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -431,18 +431,72 @@
   .log-tools input { max-width: 240px; }
   .mono { font-variant-numeric: tabular-nums; }
 </style>
+<link rel="stylesheet" href="/app.css">
 </head>
 <body>
+<aside id="app-nav" aria-label="主导航">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4.5 8.5a3 3 0 0 1 3-3h9a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-6l-4 3.2V17.5a3 3 0 0 1-3-3z"/>
+        <path d="M9 10.2h6M9 13h4"/>
+      </svg>
+    </div>
+    <div class="brand-text">
+      <strong>微信机器人</strong>
+      <span id="brand-sub">本地控制台</span>
+    </div>
+  </div>
+  <div class="nav-scroll" id="nav-groups"></div>
+  <div class="nav-foot">
+    <div class="theme-seg" id="theme-seg" role="group" aria-label="外观">
+      <button type="button" data-theme-choice="light">浅色</button>
+      <button type="button" data-theme-choice="dark">深色</button>
+      <button type="button" data-theme-choice="system">跟随系统</button>
+    </div>
+    <div class="build-line">
+      <span id="build-version">v—</span>
+      <a href="https://github.com/delete-rm/wechat-macos-bot" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </div>
+</aside>
+<div id="nav-backdrop" hidden></div>
 <header>
-  <h1>微信机器人 <span>管理</span></h1>
+  <button id="btn-nav-toggle" class="icon-btn" type="button" aria-label="打开导航">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <path d="M4 7h16M4 12h16M4 17h16"/>
+    </svg>
+  </button>
+  <h1 id="page-title">总览</h1>
   <div class="pills" id="pills"></div>
+  <div class="search-box">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>
+    </svg>
+    <input id="nav-search" type="search" placeholder="搜索设置、会话、功能" autocomplete="off" spellcheck="false">
+    <kbd>⌘K</kbd>
+    <div class="search-pop" id="search-pop" hidden></div>
+  </div>
   <div class="actions">
     <span id="dirty" class="dirty" hidden>有未保存修改</span>
-    <button id="btn-reload">刷新</button>
+    <button id="btn-reload" class="icon-btn" type="button" title="刷新" aria-label="刷新">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+        <path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>
+      </svg>
+    </button>
   </div>
 </header>
 
-<main>
+<main id="app-main" data-layout="grid" data-page="overview">
+  <div id="overview-page"></div>
+  <div class="page-head" id="page-head" hidden>
+    <div>
+      <div class="eyebrow" id="page-eyebrow"></div>
+      <h2 id="page-heading"></h2>
+      <p id="page-desc"></p>
+    </div>
+    <div class="head-actions" id="page-actions"></div>
+  </div>
   <div id="config-banner" class="banner" hidden></div>
   <div id="update-banner" class="banner" hidden></div>
   <div class="left" id="forms"></div>
@@ -1408,6 +1462,7 @@
 </main>
 
 <div class="toast" id="toast"></div>
+<script src="/shell.js"></script>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -1452,6 +1507,9 @@ function toast(message, bad = false) {
   clearTimeout(el._timer);
   el._timer = setTimeout(() => { el.className = "toast"; }, bad ? 5200 : 2600);
 }
+// 外壳脚本先于本脚本加载，它的 toast 只是兜底；这里覆盖成 Inline 版本，
+// 让所有面板共用同一个提示条。
+window.wxbotShell.toast = toast;
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -2047,9 +2105,12 @@ function renderRuntime(runtime) {
 function renderPills(components) {
   const pills = $("pills");
   pills.replaceChildren();
+  // 顶栏只放链路主干的四个状态；可选组件（语音识别、微信安装）即使正常
+  // 也收起来，否则 1512 宽的窗口里顶栏会被七个胶囊挤满。
+  // 但可选组件「明确异常」必须露出来：发送通道没就绪就是 red flag。
+  const CORE = new Set(["wechat", "gadget", "onebot", "bot"]);
   for (const [key, item] of Object.entries(components)) {
-    // 可选组件默认不占位，但"明确异常"（degraded）必须露出来：
-    // 发送通道没就绪就是 red flag，藏起来等于骗人。
+    if (!CORE.has(key) && !item.degraded) continue;
     if (item.optional && !item.running && !item.degraded) continue;
     const cls = "pill " + (item.running ? (item.degraded ? "warn" : "on") : "off");
     pills.append(el("span", { class: cls, title: item.detail },
@@ -4345,7 +4406,8 @@ function setupInsights() {
   if (insightBuilt) return;
   insightBuilt = true;
   $("btn-insight-refresh").onclick = () => loadInsights(7);
-  loadInsights(7).catch(() => {});
+  // 洞察是纯本地聚合，但第一次进来才值得算；不要在启动时拖慢首屏。
+  window.wxbotShell.registerPanel("insights", () => loadInsights(7));
 }
 
 // ---------------------------------------------------------------- 人物速查
@@ -6158,22 +6220,34 @@ async function refresh({ keepForms = true } = {}) {
   // 这些面板各自读接口。以前串行 await，任意一个接口抛错（例如上游
   // 超时）就会让后面的日志、会话一起停在「加载中」。现在逐个兜住，
   // 坏一块不影响其他块，日志面板永远能刷新出来。
-  for (const [name, task] of [
-    ["语音绑定", () => renderVoiceBinds()],
-    ["声纹", () => renderVoiceprints()],
-    ["语音周报", () => renderWeekly()],
-    ["提醒", () => loadSchedule()],
-    ["媒体", () => loadMedia()],
-    ["后台任务", () => loadTasks()],
-    ["会话", () => loadChats()],
-    ["日志", () => loadLog()],
-  ]) {
-    try {
-      await task();
-    } catch (error) {
-      console.warn(`[gui] ${name}加载失败`, error);
-    }
-  }
+  // 首屏不再串行拉所有面板：总览页只需要链路和用量。其余面板在用户
+  // 第一次进入对应页面时再由外壳调度，避免开个窗口就打十几个接口。
+  const shell = window.wxbotShell;
+  shell.registerPanel("voice", async () => {
+    await Promise.allSettled([renderVoiceBinds(), renderVoiceprints(), renderWeekly()]);
+  });
+  shell.registerPanel("ops", async () => {
+    await loadSchedule().catch((error) => console.warn("[gui] 提醒加载失败", error));
+  });
+  shell.registerPanel("misc", async () => {
+    await loadMedia().catch((error) => console.warn("[gui] 媒体加载失败", error));
+    await loadTasks().catch((error) => console.warn("[gui] 后台任务加载失败", error));
+  });
+  shell.registerPanel("memory", async () => {
+    await loadDocList().catch((error) => console.warn("[gui] 文档列表加载失败", error));
+  });
+  shell.registerPanel("chats", async () => {
+    await loadChats().catch((error) => console.warn("[gui] 会话加载失败", error));
+  });
+  shell.registerPanel("logs", async () => {
+    await loadLog().catch((error) => console.warn("[gui] 日志加载失败", error));
+  });
+  shell.registerPanel("health", async () => {
+    await loadBackups().catch((error) => console.warn("[gui] 备份加载失败", error));
+    await loadUsage().catch((error) => console.warn("[gui] 用量加载失败", error));
+  });
+  // 如果启动时不在总览（例如直接打开 #logs），外壳会立刻触发对应面板。
+  shell.goto(shell.currentPage() || "overview", { scroll: false });
 }
 
 let activeChatKey = "";
@@ -6516,6 +6590,7 @@ async function loadChats() {
 
 // 日志原文只取一次，过滤在本地做：输入时就地筛，不每敲一个字就打一次接口。
 let rawLog = "";
+let logLoadedAt = 0;
 
 function renderLog() {
   const box = $("log");
@@ -6536,6 +6611,7 @@ function renderLog() {
 async function loadLog() {
   const data = await api("/api/log?lines=400");
   rawLog = data.text || "";
+  logLoadedAt = Date.now();
   $("log-path").textContent = data.path || "";
   renderLog();
 }

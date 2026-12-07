@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleExecutable</key>
+  <string>WeChatBotConsole</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.delete-rm.wechat-bot-console</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>微信机器人</string>
+  <key>CFBundleDisplayName</key>
+  <string>微信机器人</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.9.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <!-- The console reads the repository (config, state, logs) which often
+       lives under ~/Documents. Without these strings macOS denies the read
+       silently instead of showing the usual permission prompt. -->
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>读取仓库里的配置、日志与本地聊天档案，用来启动微信机器人控制台。</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>仓库放在桌面时，需要读取配置与本地数据。</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>仓库放在下载目录时，需要读取配置与本地数据。</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>需要打开终端窗口来启动本地服务。</string>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Local-only console for wechat-macos-bot</string>
+</dict>
+</plist>

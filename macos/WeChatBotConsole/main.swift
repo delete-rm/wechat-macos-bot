@@ -1,0 +1,485 @@
+// WeChatBotConsole — native macOS shell for the local web console.
+//
+// The web console already owns all the state and the API. This app only:
+//   1. finds a free port and starts `gui/server.py` if it is not running;
+//   2. shows it in a WKWebView with native window chrome;
+//   3. keeps the server alive while the window is open, and tears it down
+//      only when the app launched it itself.
+//
+// Deliberately no third-party dependencies: one Swift file + one Info.plist.
+
+import Cocoa
+import WebKit
+
+// MARK: - Repository discovery
+
+enum Repo {
+    /// Set when the user picks the repository through NSOpenPanel. Choosing
+    /// the folder is also what grants TCC read access under ~/Documents.
+    static var override: URL?
+
+    private static let bookmarkKey = "wxbot.repoBookmark"
+
+    /// Persist the user's choice as a security-scoped bookmark. Without this,
+    /// every relaunch under ~/Documents would ask for the folder again.
+    static func remember(_ url: URL) {
+        override = url
+        do {
+            let data = try url.bookmarkData(
+                options: .withSecurityScope,
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+            UserDefaults.standard.set(data, forKey: bookmarkKey)
+        } catch {
+            UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        }
+    }
+
+    private static func restore() -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return nil }
+        var stale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: data,
+            options: .withSecurityScope,
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ) else { return nil }
+        _ = url.startAccessingSecurityScopedResource()
+        return url
+    }
+
+    /// The .app lives at <repo>/macos/WeChatBotConsole.app/Contents/MacOS/…
+    /// Search both the bundle path and the app's parent chain so a copied app
+    /// still works when it is dropped back into the repo.
+    static func root() -> URL? {
+        if override == nil { override = restore() }
+        if let override, findRoot(from: override) != nil { return override }
+        var candidates: [URL] = []
+        let bundle = Bundle.main.bundleURL
+        var cursor = bundle
+        for _ in 0..<6 {
+            candidates.append(cursor)
+            cursor.deleteLastPathComponent()
+        }
+        if let env = ProcessInfo.processInfo.environment["WXBOT_ROOT"], !env.isEmpty {
+            candidates.insert(URL(fileURLWithPath: env), at: 0)
+        }
+        for base in candidates {
+            if let hit = findRoot(from: base) { return hit }
+        }
+        return nil
+    }
+
+    private static func findRoot(from base: URL) -> URL? {
+        var dir = base
+        for _ in 0..<6 {
+            let server = dir.appendingPathComponent("gui/server.py")
+            let bot = dir.appendingPathComponent("bot.py")
+            if FileManager.default.fileExists(atPath: server.path),
+               FileManager.default.fileExists(atPath: bot.path) {
+                return dir
+            }
+            dir.deleteLastPathComponent()
+        }
+        return nil
+    }
+
+    /// Prefer the project venv: it is what install.sh populated and it has
+    /// Pillow/frida that the system python may lack.
+    static func python(in root: URL) -> String {
+        let venv = root.appendingPathComponent(".venv/bin/python")
+        if FileManager.default.isExecutableFile(atPath: venv.path) {
+            return venv.path
+        }
+        for candidate in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] {
+            if FileManager.default.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return "/usr/bin/python3"
+    }
+}
+
+// MARK: - Server supervision
+
+final class ConsoleServer {
+    private(set) var port: Int = 0
+    private var process: Process?
+    private var launchedByUs = false
+    private var logHandle: FileHandle?
+
+    var baseURL: URL { URL(string: "http://127.0.0.1:\(port)/")! }
+
+    /// Reuse an already-running console on the conventional ports first, so
+    /// opening the app twice doesn't spawn a second server that fights over
+    /// bot_config.json.
+    func resolve() throws {
+        for candidate in Self.preferredPorts() {
+            if Self.probe(port: candidate) {
+                port = candidate
+                return
+            }
+        }
+        guard let root = Repo.root() else {
+            throw ConsoleError.noRepo
+        }
+        port = Self.freePort(startingAt: 36061)
+        try launch(root: root)
+        if !Self.waitUntilReady(port: port, timeout: 12) {
+            shutdown()
+            throw ConsoleError.folderBlocked
+        }
+    }
+
+    /// Scan the profile offsets the repo uses (36061 + 10 per extra profile)
+    /// so the app attaches to an existing console instead of starting a
+    /// second server that would fight over the same state directory.
+    private static func preferredPorts() -> [Int] {
+        var ports: [Int] = []
+        if let raw = ProcessInfo.processInfo.environment["WXBOT_GUI_PORT"], let n = Int(raw), n > 0 {
+            ports.append(n)
+        }
+        ports.append(contentsOf: (0..<6).map { 36061 + $0 * 10 })
+        return Array(NSOrderedSet(array: ports)) as? [Int] ?? ports
+    }
+
+    private static func probe(port: Int) -> Bool {
+        // A console from an older checkout answers /api/state but has no
+        // /app.css. Reusing it would show the legacy page with a broken
+        // stylesheet, so treat "state ok but asset missing" as not reusable.
+        guard let cssURL = URL(string: "http://127.0.0.1:\(port)/app.css") else {
+            return false
+        }
+        // /app.css is registered before /api/state, so checking it alone is
+        // enough and avoids making the server build a full health probe just
+        // to decide whether the app can reuse the port.
+        return httpOK(cssURL)
+    }
+
+    private static func httpOK(_ url: URL) -> Bool {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1.2
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 { ok = true }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 2)
+        return ok
+    }
+
+    private static func freePort(startingAt base: Int) -> Int {
+        for port in base..<(base + 40) {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = in_port_t(UInt16(port).bigEndian)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let bound = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if bound == 0 { return port }
+        }
+        return base + 41
+    }
+
+    private func launch(root: URL) throws {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: Repo.python(in: root))
+        // Absolute script path + "/" as cwd: starting inside ~/Documents makes
+        // the GUI-launched child block on the protected folder (and may wait
+        // on a TCC prompt that never appears behind the window).
+        proc.arguments = [root.appendingPathComponent("gui/server.py").path]
+        proc.currentDirectoryURL = URL(fileURLWithPath: "/")
+        var env = ProcessInfo.processInfo.environment
+        env["WXBOT_GUI_PORT"] = String(port)
+        env["WXBOT_GUI_HOST"] = "127.0.0.1"
+        // A child launched from a GUI app inherits the app's sandbox/seatbelt
+        // profile. Without these, Python blocks in getcwd() on the repo folder
+        // and never reaches the listen() call.
+        for key in ["APP_SANDBOX_CONTAINER_ID", "SANDBOX_PROFILE", "XPC_SERVICE_NAME"] {
+            env.removeValue(forKey: key)
+        }
+        env["HOME"] = NSHomeDirectory()
+        proc.environment = env
+
+        let logURL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("wxbot-console-\(port).log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: logURL)
+        proc.standardOutput = handle
+        proc.standardError = handle
+        try proc.run()
+        process = proc
+        launchedByUs = true
+        logHandle = handle
+    }
+
+    private static func waitUntilReady(port: Int, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if probe(port: port) { return true }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return false
+    }
+
+    func shutdown() {
+        guard launchedByUs, let proc = process, proc.isRunning else { return }
+        proc.terminate()
+        // Give uvicorn/HTTPServer a moment to release the port, then force.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) {
+            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+        }
+    }
+}
+
+enum ConsoleError: LocalizedError {
+    case noRepo
+    case folderBlocked
+
+    var errorDescription: String? {
+        switch self {
+        case .noRepo:
+            return "找不到 wechat-macos-bot 仓库。请把 App 放在仓库的 macos/ 目录下，或设置 WXBOT_ROOT。"
+        case .folderBlocked:
+            return "服务没有启动起来。仓库可能位于「文稿/桌面/下载」，而 macOS 还没授权这个 App 访问。点「选择仓库文件夹」重新授权后再试。"
+        }
+    }
+}
+
+// MARK: - Window controller
+
+final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
+    private let webView: WKWebView
+    private let server: ConsoleServer
+    private let statusLabel = NSTextField(labelWithString: "正在启动本地服务…")
+
+    init(server: ConsoleServer) {
+        self.server = server
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        webView = WKWebView(frame: .zero, configuration: config)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
+            // No .fullSizeContentView: the page has its own fixed sidebar, and
+            // letting it run under the traffic lights puts the brand mark
+            // underneath the close button.
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "微信机器人"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = false
+        window.minSize = NSSize(width: 900, height: 620)
+        window.backgroundColor = .clear
+        window.isOpaque = false
+
+        super.init(window: window)
+        window.delegate = self
+        webView.navigationDelegate = self
+        webView.allowsMagnification = true
+        webView.setValue(false, forKey: "drawsBackground")
+
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.alignment = .center
+
+        container.addSubview(webView)
+        container.addSubview(statusLabel)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: container.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            statusLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            statusLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+        window.contentView = container
+        window.center()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func present() {
+        showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        load()
+    }
+
+    private func load() {
+        statusLabel.isHidden = false
+        webView.load(URLRequest(url: server.baseURL))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        statusLabel.isHidden = true
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        statusLabel.isHidden = false
+        statusLabel.stringValue = "加载失败：\(error.localizedDescription)"
+    }
+
+    func reload() {
+        webView.reload()
+    }
+
+    /// WKWebView page zoom is per-origin and persists, so this also doubles
+    /// as the accessibility preference for users on smaller screens.
+    func zoom(by delta: CGFloat) {
+        let next = min(2.2, max(0.6, webView.pageZoom + delta))
+        webView.pageZoom = next
+    }
+
+    func zoomReset() {
+        webView.pageZoom = 1
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        server.shutdown()
+        NSApp.terminate(nil)
+    }
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var controller: ConsoleWindowController?
+    private let server = ConsoleServer()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        buildMenu()
+        start()
+    }
+
+    private func start() {
+        do {
+            try server.resolve()
+            controller = ConsoleWindowController(server: server)
+            controller?.present()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "无法启动控制台"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .critical
+            alert.addButton(withTitle: "选择仓库文件夹")
+            alert.addButton(withTitle: "退出")
+            if alert.runModal() == .alertFirstButtonReturn {
+                pickRepo()
+            } else {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private func pickRepo() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 wechat-macos-bot 仓库"
+        panel.message = "选中包含 bot.py 和 gui/ 的那一层文件夹。"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = Repo.root() ?? FileManager.default.homeDirectoryForCurrentUser
+        guard panel.runModal() == .OK, let url = panel.url else {
+            NSApp.terminate(nil)
+            return
+        }
+        Repo.remember(url)
+        start()
+    }
+
+    @objc private func chooseRepo(_ sender: Any?) {
+        pickRepo()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    private func buildMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "关于 微信机器人", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let choose = NSMenuItem(title: "选择仓库文件夹…", action: #selector(chooseRepo(_:)), keyEquivalent: "o")
+        choose.target = self
+        appMenu.addItem(choose)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: "编辑")
+        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+
+        let viewItem = NSMenuItem()
+        main.addItem(viewItem)
+        let view = NSMenu(title: "显示")
+        let reload = NSMenuItem(title: "重新载入", action: #selector(reloadPage(_:)), keyEquivalent: "r")
+        reload.keyEquivalentModifierMask = [.command]
+        reload.target = self
+        view.addItem(reload)
+        view.addItem(.separator())
+        let zoomIn = NSMenuItem(title: "放大", action: #selector(zoomIn(_:)), keyEquivalent: "+")
+        zoomIn.target = self
+        let zoomOut = NSMenuItem(title: "缩小", action: #selector(zoomOut(_:)), keyEquivalent: "-")
+        zoomOut.target = self
+        let zoomReset = NSMenuItem(title: "实际大小", action: #selector(zoomReset(_:)), keyEquivalent: "0")
+        zoomReset.target = self
+        view.addItem(zoomIn)
+        view.addItem(zoomOut)
+        view.addItem(zoomReset)
+        viewItem.submenu = view
+
+        NSApp.mainMenu = main
+    }
+
+    @objc private func reloadPage(_ sender: Any?) {
+        controller?.reload()
+    }
+
+    @objc private func zoomIn(_ sender: Any?) {
+        controller?.zoom(by: 0.1)
+    }
+
+    @objc private func zoomOut(_ sender: Any?) {
+        controller?.zoom(by: -0.1)
+    }
+
+    @objc private func zoomReset(_ sender: Any?) {
+        controller?.zoomReset()
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

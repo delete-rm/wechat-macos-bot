@@ -117,6 +117,9 @@ build/
 wxbot-share-*.zip
 # DSH 插件本地打包产物（pnpm pack / npm pack）
 dsh-onebot-control-*.tgz
+# macOS 本地构建的 .app（源码在 macos/，用 build-app.sh 现场生成；
+# 产物里有本机路径和 ad-hoc 签名，不该进仓库）
+macos/*.app/
 
 # ---------------------------------------------------------------- 编辑 & 系统
 .DS_Store
