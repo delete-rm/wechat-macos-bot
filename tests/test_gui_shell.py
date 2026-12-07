@@ -115,6 +115,17 @@ class GuiShellTests(unittest.TestCase):
         self.assertIn('addEventListener("popstate"', js)
         self.assertIn('historyMode = "push"', js)
 
+    def test_overview_does_not_claim_healthy_before_health_ready(self):
+        """回归：进程在但健康接口没起来时，首页曾显示「事件流 正常」。
+
+        这是最容易误导人的状态：用户看到全绿，实际上一条微信事件都进不来。
+        """
+        _, _, body = self.get("/shell.js")
+        js = body.decode("utf-8")
+        self.assertIn("const starting = running && !botHealth;", js)
+        self.assertIn('"bot 正在启动"', js)
+        self.assertIn("const streamOk = Boolean(botHealth) && !bot.silent;", js)
+
 
 if __name__ == "__main__":
     unittest.main()

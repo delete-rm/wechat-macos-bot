@@ -380,6 +380,11 @@
     const brain = ov.brain || {};
     const ident = (health.instance || {});
     const running = Boolean(bot.running);
+    // 进程在、健康接口还没起来（刚点启动或正在崩溃重启）时，不能宣称
+    // “事件流正常”；否则用户会以为一切就绪，实际一条消息都收不到。
+    const botHealth = bot.health || null;
+    const starting = running && !botHealth;
+    const streamOk = Boolean(botHealth) && !bot.silent;
     const outbox = ((bot.outbox || {}).count) || 0;
     const budget = Number(usage.budget) || 0;
     const spent = Number(usage.today_cost) || 0;
@@ -389,16 +394,18 @@
 
     const hero = document.createElement("div");
     hero.className = "ov-hero";
+    const heroTitle = !running ? "bot 已停止" : starting ? "bot 正在启动" : "bot 正在运行";
+    const heroNote = !running
+      ? "点下面的启动按钮，或到「运行控制」看整条链路。"
+      : starting
+        ? `进程已拉起，健康接口还没响应。微信 ${wechat.running ? (wechat.degraded ? "开着但没注入 Gadget" : "在线") : "未连上"}，稍等几秒或到「运行控制」看日志。`
+        : `微信 ${wechat.running ? (wechat.degraded ? "在线（未注入 Gadget）" : "在线") : "未连上"} · 发送通道 ${send.running ? "就绪" : (send.degraded ? "待恢复" : "未知")} · 事件流 ${streamOk ? "正常" : "已静默"}`;
     hero.innerHTML = `
       <div class="ov-orbit"></div>
       <div class="ov-greet">
         <div class="kicker">${greeting()} · ${ov.platform === "windows" ? "Windows" : "macOS"}</div>
-        <h2>${running ? "bot 正在运行" : "bot 已停止"}</h2>
-        <p>${
-          running
-            ? `微信 ${wechat.running ? "在线" : "未连上"} · 发送通道 ${send.running ? "就绪" : (send.degraded ? "待恢复" : "未知")} · 事件流 ${bot.silent ? "已静默" : "正常"}`
-            : "点下面的启动按钮，或到「运行控制」看整条链路。"
-        }</p>
+        <h2>${heroTitle}</h2>
+        <p>${heroNote}</p>
         <div class="ov-actions"></div>
       </div>
     `;
