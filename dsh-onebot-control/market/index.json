@@ -72,7 +72,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/delete-rm/wechat-macos-bot",
-            "commit": "420ff8ff05a7c6e9747b1c11bec24448373ec036",
+            "commit": "055df672e11e4b0be4b8953d37d57ddde3dec144",
             "path": "dsh-onebot-control"
           },
           "engines": {
