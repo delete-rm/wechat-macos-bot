@@ -115,6 +115,19 @@ html[data-theme="dark"] {
   --titlebar-left: env(titlebar-area-x, 0px);
 }
 
+/* 正文列的最大宽度，以及侧栏让位后的左右居中留白。
+   窗口够宽时两侧各让出同样的距离，正文不再贴着侧栏。 */
+:root {
+  --content-max: 1080px;
+  --content-rail: 246px;
+  --content-gap-left: 24px;
+  --content-gap-right: 24px;
+  --content-side: max(
+    0px,
+    calc((100vw - var(--content-rail) - var(--content-gap-left) - var(--content-gap-right) - var(--content-max)) / 2)
+  );
+}
+
 /* 内容整体下移，避开红绿灯那条。--titlebar-h 由原生外壳注入；
    浏览器里没有这个变量时退化成 0，布局与原来一致。
    注意这条必须写在下面对 #app-nav 的完整定义之后，否则同优先级会被盖掉。 */
@@ -411,9 +424,10 @@ header {
   position: sticky;
   top: 0;
   z-index: 30;
-  /* 和 #app-main 的内容左缘对齐：侧栏右缘 246 + 20 间距。 */
-  margin-left: 246px;
-  padding: 16px 26px 12px 20px;
+  /* 和 #app-main 的内容左缘对齐：侧栏让位 + 居中留白。 */
+  margin-left: calc(var(--content-rail) + var(--content-side));
+  /* 右侧同样让出居中留白，顶栏的搜索框不会比正文多探出去一截。 */
+  padding: 16px calc(var(--content-gap-right) + var(--content-side)) 12px var(--content-gap-left);
   background: linear-gradient(
     180deg,
     color-mix(in srgb, var(--bg) 82%, transparent) 0%,
@@ -531,11 +545,15 @@ header .pills { flex: 1 1 240px; }
   grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   align-items: start;
-  /* 侧栏是 fixed 定位，主区用左内边距让位。这里不能再叠加 max-width 居中：
-     两者一起会把正文推离侧栏一百多像素，视觉上像断了一截。 */
+  /* 侧栏是 fixed 定位，主区用左内边距让位；再叠加两侧等量留白，
+     正文在侧栏右侧的剩余区域里居中。 */
   max-width: none;
   margin: 0;
-  padding: 6px 26px 90px calc(246px + 20px);
+  padding:
+    6px
+    calc(var(--content-gap-right) + var(--content-side))
+    90px
+    calc(var(--content-rail) + var(--content-gap-left) + var(--content-side));
 }
 
 /* 旧布局把 .left/.right 当分栏容器。display:contents 会把里面每个
@@ -566,9 +584,6 @@ header .pills { flex: 1 1 240px; }
 /* 只有右栏的页面（分群提示词、配置体检）占满整行；
    否则单张卡片被塞进 360px，表单和日志都读不了。 */
 #app-main[data-rail="right"] > .right { grid-column: 1; }
-
-#app-main[data-rail="left"] > #forms,
-#app-main[data-rail="right"] > .right { max-width: 980px; }
 
 /* 总览页只显示自己的仪表盘；设置表单和右侧面板都收起来，
    否则 40 多个旧区块会在总览下面继续铺开。 */
