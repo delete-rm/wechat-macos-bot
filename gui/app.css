@@ -43,6 +43,7 @@ html[data-theme="light"] {
   --sheen: rgba(255, 255, 255, 0.55);
   --shadow-soft: 0 10px 30px -22px rgba(15, 45, 32, 0.45);
   --bg-alpha: 0.55;
+  --bg-art: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 960 720'%3E%3Cdefs%3E%3CradialGradient id='g' cx='44%' cy='48%' r='54%'%3E%3Cstop offset='0' stop-color='%2307c160' stop-opacity='.15'/%3E%3Cstop offset='52%' stop-color='%2307c160' stop-opacity='.055'/%3E%3Cstop offset='100%' stop-color='%2307c160' stop-opacity='0'/%3E%3C/radialGradient%3E%3ClinearGradient id='bm' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2307c160' stop-opacity='0'/%3E%3Cstop offset='50%' stop-color='%2307c160' stop-opacity='.26'/%3E%3Cstop offset='100%' stop-color='%2307c160' stop-opacity='0'/%3E%3C/linearGradient%3E%3CradialGradient id='vg' cx='50%' cy='50%' r='50%'%3E%3Cstop offset='0' stop-color='%2307c160' stop-opacity='.10'/%3E%3Cstop offset='100%' stop-color='%2307c160' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='430' cy='360' r='336' fill='url(%23g)'/%3E%3C!-- 轨道：虚线环、实线环、刻度 --%3E%3Ccircle cx='430' cy='360' r='322' fill='none' stroke='%2307c160' stroke-opacity='0.14' stroke-width='1' stroke-dasharray='2 13'/%3E%3Ccircle cx='430' cy='360' r='276' fill='none' stroke='%2307c160' stroke-opacity='0.09' stroke-width='1'/%3E%3Cg stroke='%2307c160' stroke-opacity='0.23' stroke-width='1' stroke-linecap='round'%3E%3Cpath d='M430 30v16M430 674v16M100 360h16M744 360h16'/%3E%3Cpath d='M196 126l11 11M653 583l11 11M653 137l11-11M196 594l11-11'/%3E%3C/g%3E%3C!-- 左上点阵 --%3E%3Cg fill='%2307c160' fill-opacity='0.16'%3E%3Ccircle cx='70' cy='150' r='2'/%3E%3Ccircle cx='88' cy='150' r='2'/%3E%3Ccircle cx='106' cy='150' r='2'/%3E%3Ccircle cx='124' cy='150' r='2'/%3E%3Ccircle cx='70' cy='168' r='2'/%3E%3Ccircle cx='88' cy='168' r='2'/%3E%3Ccircle cx='106' cy='168' r='2'/%3E%3Ccircle cx='124' cy='168' r='2'/%3E%3Ccircle cx='70' cy='186' r='2'/%3E%3Ccircle cx='88' cy='186' r='2'/%3E%3Ccircle cx='106' cy='186' r='2'/%3E%3Ccircle cx='124' cy='186' r='2'/%3E%3Ccircle cx='70' cy='204' r='2'/%3E%3Ccircle cx='88' cy='204' r='2'/%3E%3Ccircle cx='106' cy='204' r='2'/%3E%3Ccircle cx='124' cy='204' r='2'/%3E%3C/g%3E%3C!-- 短光束 --%3E%3Cpath d='M716 96l118 118' stroke='url(%23bm)' stroke-width='1.3' stroke-linecap='round'/%3E%3C!-- 小气泡（右上） --%3E%3Cg fill='none' stroke='%2307c160' stroke-opacity='0.21' stroke-width='2.2' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M742 250h108a40 40 0 0 1 40 40v54a40 40 0 0 1-40 40h-46l-38 38v-38h-24a40 40 0 0 1-40-40v-54a40 40 0 0 1 40-40z'/%3E%3C/g%3E%3Cg fill='%2307c160' fill-opacity='0.16'%3E%3Ccircle cx='774' cy='318' r='5'/%3E%3Ccircle cx='806' cy='318' r='5'/%3E%3Ccircle cx='838' cy='318' r='5'/%3E%3C/g%3E%3C!-- 回复气泡（右下） --%3E%3Cg fill='none' stroke='%2307c160' stroke-opacity='0.28' stroke-width='2.8' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M556 410h176a50 50 0 0 1 50 50v84a50 50 0 0 1-50 50h-30l-32 46v-46H556a50 50 0 0 1-50-50v-84a50 50 0 0 1 50-50z'/%3E%3C/g%3E%3Cg fill='%2307c160' fill-opacity='0.23'%3E%3Ccircle cx='600' cy='502' r='7'/%3E%3Ccircle cx='642' cy='502' r='7'/%3E%3C/g%3E%3C!-- 主气泡 --%3E%3Cg fill='none' stroke='%2307c160' stroke-opacity='0.35' stroke-width='3.4' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M214 146h330a66 66 0 0 1 66 66v136a66 66 0 0 1-66 66h-136l-56 64v-64h-138a66 66 0 0 1-66-66V212a66 66 0 0 1 66-66z'/%3E%3C/g%3E%3Cg fill='%2307c160' fill-opacity='0.3'%3E%3Ccircle cx='300' cy='282' r='10'/%3E%3Ccircle cx='380' cy='282' r='10'/%3E%3Ccircle cx='460' cy='282' r='10'/%3E%3C/g%3E%3C!-- 波形 --%3E%3Cg fill='none' stroke='%2307c160' stroke-opacity='0.23' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M92 512v-18M112 518v-36M132 506v-20M152 530v-64M172 514v-30M192 522v-44M212 508v-20M232 526v-52'/%3E%3C/g%3E%3Ccircle cx='92' cy='540' r='2.5' fill='%2307c160' fill-opacity='0.15'/%3E%3Ccircle cx='232' cy='540' r='2.5' fill='%2307c160' fill-opacity='0.15'/%3E%3C!-- 标签胶囊 --%3E%3Cg fill='none' stroke='%2307c160' stroke-opacity='0.23' stroke-width='1.2'%3E%3Crect x='120' y='596' width='132' height='34' rx='17'/%3E%3C/g%3E%3Cg stroke='%2307c160' stroke-opacity='0.24' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M140 613h34M186 613h22M220 613h14'/%3E%3C/g%3E%3C!-- 信号节点 --%3E%3Ccircle cx='792' cy='150' r='4.5' fill='%2307c160' fill-opacity='0.25'/%3E%3Ccircle cx='792' cy='150' r='15' fill='none' stroke='%2307c160' stroke-opacity='0.21'/%3E%3Ccircle cx='792' cy='150' r='26' fill='none' stroke='%2307c160' stroke-opacity='0.08'/%3E%3Ccircle cx='150' cy='650' r='3' fill='%2307c160' fill-opacity='0.175'/%3E%3C!-- 十字节点 --%3E%3Cg stroke='%2307c160' stroke-opacity='0.24' stroke-width='1'%3E%3Cpath d='M842 486h22M853 475v22'/%3E%3Cpath d='M138 268h16M146 260v16'/%3E%3Cpath d='M660 84h14M667 77v14'/%3E%3C/g%3E%3C!-- 星芒 --%3E%3Cpath d='M868 196l6 17 17 6-17 6-6 17-6-17-17-6 17-6z' fill='%2307c160' fill-opacity='0.18'/%3E%3Cpath d='M112 92l4 11 11 4-11 4-4 11-4-11-11-4 11-4z' fill='%2307c160' fill-opacity='0.11'/%3E%3C!-- 细网格 --%3E%3Cg stroke='%2307c160' stroke-opacity='0.0425' stroke-width='1'%3E%3Cpath d='M0 640h960M0 160h960M786 0v720M228 0v720'/%3E%3C/g%3E%3C/svg%3E");
 }
 
 html[data-theme="dark"] {
@@ -78,26 +79,31 @@ html[data-theme="dark"] {
     0 -1px 0 rgba(255, 255, 255, 0.04) inset,
     0 24px 60px -30px rgba(0, 0, 0, 0.8),
     0 2px 10px -4px rgba(0, 0, 0, 0.5);
-  --glass-blur: blur(26px) saturate(165%);
+  --glass-blur: blur(11px) saturate(150%);
   --sheen: rgba(255, 255, 255, 0.14);
   --shadow-soft: 0 14px 36px -24px rgba(0, 0, 0, 0.9);
   --bg-alpha: 0.5;
+  --bg-art: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 960 720'%3E%3Cdefs%3E%3CradialGradient id='g' cx='44%25' cy='48%25' r='54%25'%3E%3Cstop offset='0' stop-color='%232ee878' stop-opacity='.15'/%3E%3Cstop offset='52%25' stop-color='%232ee878' stop-opacity='.055'/%3E%3Cstop offset='100%25' stop-color='%232ee878' stop-opacity='0'/%3E%3C/radialGradient%3E%3ClinearGradient id='bm' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%232ee878' stop-opacity='0'/%3E%3Cstop offset='50%25' stop-color='%232ee878' stop-opacity='.26'/%3E%3Cstop offset='100%25' stop-color='%232ee878' stop-opacity='0'/%3E%3C/linearGradient%3E%3CradialGradient id='vg' cx='50%25' cy='50%25' r='50%25'%3E%3Cstop offset='0' stop-color='%232ee878' stop-opacity='.10'/%3E%3Cstop offset='100%25' stop-color='%232ee878' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='430' cy='360' r='336' fill='url(%23g)'/%3E%3C!-- 轨道：虚线环、实线环、刻度 --%3E%3Ccircle cx='430' cy='360' r='322' fill='none' stroke='%232ee878' stroke-opacity='.28' stroke-width='1' stroke-dasharray='2 13'/%3E%3Ccircle cx='430' cy='360' r='276' fill='none' stroke='%232ee878' stroke-opacity='.18' stroke-width='1'/%3E%3Cg stroke='%232ee878' stroke-opacity='.46' stroke-width='1' stroke-linecap='round'%3E%3Cpath d='M430 30v16M430 674v16M100 360h16M744 360h16'/%3E%3Cpath d='M196 126l11 11M653 583l11 11M653 137l11-11M196 594l11-11'/%3E%3C/g%3E%3C!-- 左上点阵 --%3E%3Cg fill='%232ee878' fill-opacity='.32'%3E%3Ccircle cx='70' cy='150' r='2'/%3E%3Ccircle cx='88' cy='150' r='2'/%3E%3Ccircle cx='106' cy='150' r='2'/%3E%3Ccircle cx='124' cy='150' r='2'/%3E%3Ccircle cx='70' cy='168' r='2'/%3E%3Ccircle cx='88' cy='168' r='2'/%3E%3Ccircle cx='106' cy='168' r='2'/%3E%3Ccircle cx='124' cy='168' r='2'/%3E%3Ccircle cx='70' cy='186' r='2'/%3E%3Ccircle cx='88' cy='186' r='2'/%3E%3Ccircle cx='106' cy='186' r='2'/%3E%3Ccircle cx='124' cy='186' r='2'/%3E%3Ccircle cx='70' cy='204' r='2'/%3E%3Ccircle cx='88' cy='204' r='2'/%3E%3Ccircle cx='106' cy='204' r='2'/%3E%3Ccircle cx='124' cy='204' r='2'/%3E%3C/g%3E%3C!-- 短光束 --%3E%3Cpath d='M716 96l118 118' stroke='url(%23bm)' stroke-width='1.3' stroke-linecap='round'/%3E%3C!-- 小气泡（右上） --%3E%3Cg fill='none' stroke='%232ee878' stroke-opacity='.42' stroke-width='2.2' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M742 250h108a40 40 0 0 1 40 40v54a40 40 0 0 1-40 40h-46l-38 38v-38h-24a40 40 0 0 1-40-40v-54a40 40 0 0 1 40-40z'/%3E%3C/g%3E%3Cg fill='%232ee878' fill-opacity='.32'%3E%3Ccircle cx='774' cy='318' r='5'/%3E%3Ccircle cx='806' cy='318' r='5'/%3E%3Ccircle cx='838' cy='318' r='5'/%3E%3C/g%3E%3C!-- 回复气泡（右下） --%3E%3Cg fill='none' stroke='%232ee878' stroke-opacity='.56' stroke-width='2.8' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M556 410h176a50 50 0 0 1 50 50v84a50 50 0 0 1-50 50h-30l-32 46v-46H556a50 50 0 0 1-50-50v-84a50 50 0 0 1 50-50z'/%3E%3C/g%3E%3Cg fill='%232ee878' fill-opacity='.46'%3E%3Ccircle cx='600' cy='502' r='7'/%3E%3Ccircle cx='642' cy='502' r='7'/%3E%3C/g%3E%3C!-- 主气泡 --%3E%3Cg fill='none' stroke='%232ee878' stroke-opacity='.7' stroke-width='3.4' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M214 146h330a66 66 0 0 1 66 66v136a66 66 0 0 1-66 66h-136l-56 64v-64h-138a66 66 0 0 1-66-66V212a66 66 0 0 1 66-66z'/%3E%3C/g%3E%3Cg fill='%232ee878' fill-opacity='.6'%3E%3Ccircle cx='300' cy='282' r='10'/%3E%3Ccircle cx='380' cy='282' r='10'/%3E%3Ccircle cx='460' cy='282' r='10'/%3E%3C/g%3E%3C!-- 波形 --%3E%3Cg fill='none' stroke='%232ee878' stroke-opacity='.46' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M92 512v-18M112 518v-36M132 506v-20M152 530v-64M172 514v-30M192 522v-44M212 508v-20M232 526v-52'/%3E%3C/g%3E%3Ccircle cx='92' cy='540' r='2.5' fill='%232ee878' fill-opacity='.3'/%3E%3Ccircle cx='232' cy='540' r='2.5' fill='%232ee878' fill-opacity='.3'/%3E%3C!-- 标签胶囊 --%3E%3Cg fill='none' stroke='%232ee878' stroke-opacity='.46' stroke-width='1.2'%3E%3Crect x='120' y='596' width='132' height='34' rx='17'/%3E%3C/g%3E%3Cg stroke='%232ee878' stroke-opacity='.48' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M140 613h34M186 613h22M220 613h14'/%3E%3C/g%3E%3C!-- 信号节点 --%3E%3Ccircle cx='792' cy='150' r='4.5' fill='%232ee878' fill-opacity='.5'/%3E%3Ccircle cx='792' cy='150' r='15' fill='none' stroke='%232ee878' stroke-opacity='.42'/%3E%3Ccircle cx='792' cy='150' r='26' fill='none' stroke='%232ee878' stroke-opacity='.16'/%3E%3Ccircle cx='150' cy='650' r='3' fill='%232ee878' fill-opacity='.35'/%3E%3C!-- 十字节点 --%3E%3Cg stroke='%232ee878' stroke-opacity='.48' stroke-width='1'%3E%3Cpath d='M842 486h22M853 475v22'/%3E%3Cpath d='M138 268h16M146 260v16'/%3E%3Cpath d='M660 84h14M667 77v14'/%3E%3C/g%3E%3C!-- 星芒 --%3E%3Cpath d='M868 196l6 17 17 6-17 6-6 17-6-17-17-6 17-6z' fill='%232ee878' fill-opacity='.36'/%3E%3Cpath d='M112 92l4 11 11 4-11 4-4 11-4-11-11-4 11-4z' fill='%232ee878' fill-opacity='.22'/%3E%3C!-- 细网格 --%3E%3Cg stroke='%232ee878' stroke-opacity='.085' stroke-width='1'%3E%3Cpath d='M0 640h960M0 160h960M786 0v720M228 0v720'/%3E%3C/g%3E%3C/svg%3E");
 }
 
 html {
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: var(--bg-art);
+  background-repeat: no-repeat;
+  background-position: right 2vw bottom 3vh;
+  background-size: clamp(340px, 34vw, 520px) auto;
+  background-attachment: fixed;
   scrollbar-color: color-mix(in srgb, var(--ink) 24%, transparent) transparent;
 }
 
 body {
   min-height: 100vh;
-  background:
-    radial-gradient(900px 620px at 8% -8%, rgba(7, 193, 96, 0.2), transparent 62%),
-    radial-gradient(760px 560px at 98% 4%, rgba(46, 145, 196, 0.14), transparent 60%),
-    radial-gradient(900px 700px at 78% 100%, rgba(7, 193, 96, 0.1), transparent 64%),
-    var(--bg);
-  background-attachment: fixed;
+  background: transparent;
   transition: background-color 0.4s ease;
+}
+
+html[data-theme="dark"] {
+  background-color: #000;
 }
 
 /* ── 桌面 App 的标题栏 ──────────────────────────────────────────
@@ -123,13 +129,18 @@ body::after {
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  opacity: 0.5;
+  opacity: 0.34;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.22'/%3E%3C/svg%3E");
   mix-blend-mode: overlay;
 }
 
 html[data-theme="light"] body::after {
   opacity: 0.35;
+}
+
+/* 深色主题要的是纯黑底，颗粒层会把 #000 抬到 6–10 的灰，直接关掉。 */
+html[data-theme="dark"] body::after {
+  display: none;
 }
 
 /* ── Shell ─────────────────────────────────────────────────── */
@@ -145,7 +156,7 @@ html[data-theme="light"] body::after {
   gap: 10px;
   padding: 16px 12px 12px;
   border-radius: 24px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid transparent;
   background: var(--glass-bg);
   box-shadow: var(--glass-shadow);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -166,6 +177,33 @@ html[data-theme="light"] body::after {
 }
 
 #app-nav > * { position: relative; z-index: 1; }
+
+/* 侧栏描边改成两端渐隐，圆角收口处不再出现一截突然消失的绿线。 */
+#app-nav::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--line-strong) 9%,
+    var(--line-strong) 62%,
+    color-mix(in srgb, var(--line-strong) 55%, transparent) 84%,
+    transparent 98%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
 
 .brand {
   display: flex;
@@ -226,6 +264,7 @@ html[data-theme="light"] body::after {
 }
 
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -250,20 +289,48 @@ html[data-theme="light"] body::after {
 }
 
 .nav-item.active {
-  background:
-    linear-gradient(135deg, var(--wx-green-soft), rgba(7, 193, 96, 0.04));
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.5) inset,
-    0 0 0 1px var(--wx-green-line) inset;
+  background: linear-gradient(
+    94deg,
+    rgba(7, 193, 96, 0.17) 0%,
+    rgba(7, 193, 96, 0.08) 42%,
+    rgba(7, 193, 96, 0.025) 82%,
+    transparent 100%
+  );
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset;
   color: var(--ink);
   font-weight: 600;
 }
 
 html[data-theme="dark"] .nav-item.active {
+  background: linear-gradient(
+    94deg,
+    rgba(46, 232, 120, 0.18) 0%,
+    rgba(46, 232, 120, 0.07) 44%,
+    rgba(46, 232, 120, 0.02) 84%,
+    transparent 100%
+  );
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.1) inset,
-    0 0 0 1px var(--wx-green-line) inset,
     0 8px 22px -16px rgba(46, 232, 120, 0.7);
+}
+
+/* 选中指示线两端渐隐，不会在按钮上下沿被硬切成一截绿线。 */
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--wx-green) 22%,
+    var(--wx-green) 78%,
+    transparent 100%
+  );
+  opacity: 0.9;
 }
 
 .nav-item .ico {
@@ -771,9 +838,31 @@ input:focus, textarea:focus, select:focus {
 }
 .chat-stream { max-height: 560px; padding: 14px; gap: 9px; }
 .chat-row { padding: 9px 13px; }
+.chat-row { position: relative; }
 .chat-row.active {
-  background: var(--wx-green-soft);
-  box-shadow: inset 3px 0 0 var(--wx-green);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--wx-green) 15%, transparent) 0%,
+    color-mix(in srgb, var(--wx-green) 5%, transparent) 46%,
+    transparent 100%
+  );
+  box-shadow: none;
+}
+.chat-row.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--wx-green) 26%,
+    var(--wx-green) 74%,
+    transparent 100%
+  );
 }
 
 .bubble {
