@@ -380,31 +380,59 @@ enum ConsoleError: LocalizedError {
 
 // MARK: - Window controller
 
+/// 透明的拖动条：吃掉标题栏上的按下/拖动事件并把窗口挪走。
+final class DragStripView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        // 双击标题栏按系统习惯缩放/最大化。
+        if event.clickCount == 2 {
+            window?.zoom(nil)
+            return
+        }
+        window?.performDrag(with: event)
+    }
+}
+
 final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
     private let webView: WKWebView
     private let server: ConsoleServer
     private let statusLabel = NSTextField(labelWithString: "正在启动本地服务…")
+    /// 网页铺满整窗后，标题栏那条的鼠标事件归网页所有，系统不再当它是拖动区。
+    /// 这里盖一层只吃拖动的透明视图，把拖动能力还回来。
+    private let dragStrip = DragStripView()
 
     init(server: ConsoleServer) {
         self.server = server
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        // env(titlebar-area-height) 在 WKWebView 里拿不到值（实测为 0），
+        // 所以由原生侧把红绿灯那条的高度告诉页面，页面据此让出空间。
+        config.userContentController.addUserScript(
+            WKUserScript(
+                source: "window.__wxbotTitlebar = function (h) {"
+                    + "document.documentElement.style.setProperty('--titlebar-h', h + 'px');};",
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+        )
         webView = WKWebView(frame: .zero, configuration: config)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
-            // No .fullSizeContentView: the page has its own fixed sidebar, and
-            // letting it run under the traffic lights puts the brand mark
-            // underneath the close button.
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            // 网页要铺到标题栏下面，否则标题栏那条只能是系统灰或直接透出桌面，
+            // 和页面的深色背景拼成一条很显眼的色带。页面用
+            // env(titlebar-area-*) 自己给红绿灯让位。
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "微信机器人"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.isMovableByWindowBackground = false
+        // 网页铺满整窗后系统不再把顶部当标题栏，允许用背景拖动补回来。
+        window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 900, height: 620)
         window.backgroundColor = .clear
         window.isOpaque = false
@@ -413,7 +441,13 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNav
         window.delegate = self
         webView.navigationDelegate = self
         webView.allowsMagnification = true
+        // 页面自己画背景并铺满整窗（含标题栏）；WebKit 的默认白底必须关掉，
+        // 否则加载瞬间和圆角边缘会闪出一条白边。
         webView.setValue(false, forKey: "drawsBackground")
+        if #available(macOS 12.0, *) {
+            // 仅 macOS：让 env(titlebar-area-*) 反映真实红绿灯宽度。
+            webView.underPageBackgroundColor = .clear
+        }
 
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
@@ -425,6 +459,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNav
 
         container.addSubview(webView)
         container.addSubview(statusLabel)
+        dragStrip.translatesAutoresizingMaskIntoConstraints = false
+        dragStrip.wantsLayer = true
+        // 必须最后置顶，否则会压在铺满整窗的 webView 下面，一个事件都收不到。
+        container.addSubview(dragStrip, positioned: .above, relativeTo: webView)
+        container.addSubview(statusLabel, positioned: .above, relativeTo: dragStrip)
         NSLayoutConstraint.activate([
             webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -432,6 +471,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNav
             webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             statusLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             statusLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            // 只盖标题栏高度，左侧让出红绿灯，右侧留到窗口边缘。
+            dragStrip.topAnchor.constraint(equalTo: container.topAnchor),
+            dragStrip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            dragStrip.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 88),
+            dragStrip.heightAnchor.constraint(equalToConstant: 28),
         ])
         window.contentView = container
         window.center()
@@ -455,6 +499,26 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNav
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         statusLabel.isHidden = true
+        applyTitlebarInset()
+    }
+
+    /// 全屏时系统把标题栏收起来，inset 归零，页面内容才能重新顶到顶部。
+    func windowDidEnterFullScreen(_ notification: Notification) { applyTitlebarInset() }
+    func windowDidExitFullScreen(_ notification: Notification) { applyTitlebarInset() }
+    func windowDidResize(_ notification: Notification) { applyTitlebarInset() }
+
+    private func applyTitlebarInset() {
+        guard let window else { return }
+        // .fullSizeContentView 让 contentLayoutRect 等于整窗高，差值恒为 0，
+        // 所以要直接量标题栏视图本身：红绿灯按钮的父视图就是标题栏。
+        var inset: CGFloat = 0
+        if !window.styleMask.contains(.fullScreen),
+           let close = window.standardWindowButton(.closeButton),
+           let titlebar = close.superview {
+            inset = titlebar.frame.height
+        }
+        webView.evaluateJavaScript("window.__wxbotTitlebar && window.__wxbotTitlebar(\(inset));")
+        NSLog("titlebar inset = %@", String(describing: inset))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

@@ -100,6 +100,21 @@ body {
   transition: background-color 0.4s ease;
 }
 
+/* ── 桌面 App 的标题栏 ──────────────────────────────────────────
+   WKWebView 铺满整窗后，网页要自己给红绿灯和标题栏留位置。
+   env(titlebar-area-*) 只在 macOS 原生外壳里才有值；浏览器里全部退化成 0，
+   所以这段对网页版没有任何影响。 */
+:root {
+  --titlebar-h: env(titlebar-area-height, 0px);
+  --titlebar-left: env(titlebar-area-x, 0px);
+}
+
+/* 内容整体下移，避开红绿灯那条。--titlebar-h 由原生外壳注入；
+   浏览器里没有这个变量时退化成 0，布局与原来一致。
+   注意这条必须写在下面对 #app-nav 的完整定义之后，否则同优先级会被盖掉。 */
+#app-main { padding-top: calc(6px + var(--titlebar-h, 0px)); }
+header { top: var(--titlebar-h, 0px); }
+
 /* Film grain + a very soft vertical light falloff keep large glass panes
    from looking like flat grey rectangles. */
 body::after {
@@ -121,7 +136,8 @@ html[data-theme="light"] body::after {
 
 #app-nav {
   position: fixed;
-  inset: 14px auto 14px 14px;
+  /* 顶部多留出原生标题栏的高度，红绿灯才不会压在品牌标识上。 */
+  inset: calc(14px + var(--titlebar-h, 0px)) auto 14px 14px;
   width: 232px;
   z-index: 40;
   display: flex;
