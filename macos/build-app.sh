@@ -39,6 +39,10 @@ if [ -f "$SRC/AppIcon.icns" ]; then
   cp "$SRC/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
 
+# 记录构建时的仓库路径：App 被拷到「应用程序」后，向上找 6 层也找不到仓库，
+# 有了这一行就能自己找回来，用户不用第一次启动就被要求选文件夹。
+printf '%s\n' "$ROOT" > "$APP/Contents/Resources/repo-path.txt"
+
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 
@@ -60,6 +64,7 @@ cat <<EOF
 打开方式：
   open "$OUT"
 
-App 会先找已在运行的 36061 端口；没有就自己起一个 gui/server.py，
-关闭窗口时只停掉它自己启动的那个进程。
+App 会复用正在运行、且代码与本仓库一致的控制台；
+没有就自己起一个 gui/server.py，关闭窗口时只停掉它自己启动的那个进程。
+装到「应用程序」后可直接双击：仓库路径写在 Contents/Resources/repo-path.txt。
 EOF

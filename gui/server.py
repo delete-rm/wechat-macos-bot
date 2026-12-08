@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,30 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+
+# 同一台机器上常常同时挂着几个旧 GUI 进程，光看端口或版本号分不出
+# 「哪个是改完代码后新起的」。桌面 App 用启动时间 + 构建指纹来挑：
+# 指纹只随代码内容变，不会因为一次无关的文件重写就作废所有旧进程。
+PROCESS_STARTED_AT = time.time()
+
+
+def build_fingerprint():
+    """server.py 与前端资源的 sha256 摘要。
+
+    读盘失败时返回空串，调用方会把它当成「无法证明是当前代码」。
+    """
+    digest = hashlib.sha256()
+    for relative in ("gui/server.py", "gui/app.css", "gui/shell.js", "gui/index.html"):
+        try:
+            with open(os.path.join(ROOT, relative), "rb") as handle:
+                digest.update(handle.read())
+        except OSError:
+            return ""
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
+BUILD_FINGERPRINT = build_fingerprint()
 # sherpa-onnx 装在项目内 vendor/python（和 bot.py 一样），GUI 里试听/注册
 # 声纹也要用它。不加这一步，界面会报 "No module named 'sherpa_onnx'"。
 _VENDOR_PY = os.path.join(ROOT, "vendor", "python")
@@ -1125,6 +1150,10 @@ def runtime_view():
         "version": version_mod.read(),
         # 顶层也放一份根目录：botctl / 外部脚本判「端口是谁的」时不必再往里钻。
         "root": ROOT,
+        # 桌面 App 用这几项判断「这个进程是不是当前代码」。
+        "pid": os.getpid(),
+        "started_at": PROCESS_STARTED_AT,
+        "build": BUILD_FINGERPRINT,
         "instance": ident,
         "supervisor": guard,
         "platform": "windows" if IS_WINDOWS else "macos",

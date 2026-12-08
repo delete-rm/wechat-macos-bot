@@ -9,6 +9,7 @@
 // Deliberately no third-party dependencies: one Swift file + one Info.plist.
 
 import Cocoa
+import CryptoKit
 import WebKit
 
 // MARK: - Repository discovery
@@ -19,11 +20,16 @@ enum Repo {
     static var override: URL?
 
     private static let bookmarkKey = "wxbot.repoBookmark"
+    /// Plain path of the last repo we successfully used. The security-scoped
+    /// bookmark only exists after the user picks the folder by hand, so an app
+    /// installed into /Applications would otherwise have nothing to go on.
+    private static let pathKey = "wxbot.repoPath"
 
     /// Persist the user's choice as a security-scoped bookmark. Without this,
     /// every relaunch under ~/Documents would ask for the folder again.
     static func remember(_ url: URL) {
         override = url
+        UserDefaults.standard.set(url.path, forKey: pathKey)
         do {
             let data = try url.bookmarkData(
                 options: .withSecurityScope,
@@ -54,19 +60,75 @@ enum Repo {
     /// still works when it is dropped back into the repo.
     static func root() -> URL? {
         if override == nil { override = restore() }
-        if let override, findRoot(from: override) != nil { return override }
+        if let override, let hit = findRoot(from: override) {
+            UserDefaults.standard.set(hit.path, forKey: pathKey)
+            return hit
+        }
+        // An app copied to /Applications has no repo above it. Start from the
+        // path we used last time, then from the usual project locations.
+        if let remembered = UserDefaults.standard.string(forKey: pathKey), !remembered.isEmpty,
+           let hit = findRoot(from: URL(fileURLWithPath: remembered)) {
+            return hit
+        }
         var candidates: [URL] = []
+        if let env = ProcessInfo.processInfo.environment["WXBOT_ROOT"], !env.isEmpty {
+            candidates.append(URL(fileURLWithPath: env))
+        }
+        if let resource = Bundle.main.resourceURL?
+            .appendingPathComponent("repo-path.txt"),
+           let text = try? String(contentsOf: resource, encoding: .utf8) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { candidates.append(URL(fileURLWithPath: trimmed)) }
+        }
         let bundle = Bundle.main.bundleURL
         var cursor = bundle
         for _ in 0..<6 {
             candidates.append(cursor)
             cursor.deleteLastPathComponent()
         }
-        if let env = ProcessInfo.processInfo.environment["WXBOT_ROOT"], !env.isEmpty {
-            candidates.insert(URL(fileURLWithPath: env), at: 0)
-        }
+        candidates.append(FileManager.default.homeDirectoryForCurrentUser)
         for base in candidates {
-            if let hit = findRoot(from: base) { return hit }
+            if let hit = findRoot(from: base) {
+                UserDefaults.standard.set(hit.path, forKey: pathKey)
+                return hit
+            }
+        }
+        if let hit = scanForRepo() {
+            UserDefaults.standard.set(hit.path, forKey: pathKey)
+            return hit
+        }
+        return nil
+    }
+
+    /// Last resort for a freshly installed app: look a few levels deep in the
+    /// folders people actually keep code in, instead of asking them to pick the
+    /// folder again on first launch.
+    private static func scanForRepo() -> URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let names = ["Documents", "Desktop", "Developer", "Code", "code", "Projects", "repos", "src"]
+        var queue: [(URL, Int)] = names
+            .map { home.appendingPathComponent($0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+            .map { ($0, 0) }
+        let skip: Set<String> = [".git", "node_modules", "Library", "Applications", "state",
+                                 "backups", ".venv", "venv", "__pycache__", ".Trash"]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        while !queue.isEmpty {
+            let (dir, depth) = queue.removeFirst()
+            if depth > 4 { continue }
+            if let hit = findRoot(from: dir), hit.path == dir.path { return hit }
+            guard let children = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for child in children {
+                let name = child.lastPathComponent
+                if skip.contains(name) { continue }
+                guard let values = try? child.resourceValues(forKeys: keys),
+                      values.isDirectory == true, values.isSymbolicLink != true else { continue }
+                queue.append((child, depth + 1))
+            }
         }
         return nil
     }
@@ -103,24 +165,47 @@ enum Repo {
 
 // MARK: - Server supervision
 
+/// What a listening console says about itself.
+struct ConsoleInfo {
+    let port: Int
+    let root: String
+    let version: String
+    let build: String
+    /// The console runs the exact code that is on disk right now.
+    let fresh: Bool
+}
+
 final class ConsoleServer {
     private(set) var port: Int = 0
     private var process: Process?
     private var launchedByUs = false
     private var logHandle: FileHandle?
+    /// How many stale consoles we skipped, so the window can say so instead of
+    /// silently showing an old page.
+    private(set) var skippedStale: Int = 0
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(port)/")! }
 
-    /// Reuse an already-running console on the conventional ports first, so
-    /// opening the app twice doesn't spawn a second server that fights over
-    /// bot_config.json.
+    /// Reuse an already-running console, but only a current one.
+    ///
+    /// Several consoles can survive on this machine after code changes. Picking
+    /// the first open port would show the oldest UI, which is exactly the
+    /// "it looks broken / shows v—" symptom. Ask each one who it is, prefer the
+    /// repo we launched from, then prefer code that is not older than disk.
     func resolve() throws {
-        for candidate in Self.preferredPorts() {
-            if Self.probe(port: candidate) {
-                port = candidate
-                return
-            }
+        let wantRoot = Repo.root()?.path
+        let consoles = Self.discoverConsoles()
+        let mine = consoles.filter { info in
+            guard let wantRoot, !info.root.isEmpty else { return false }
+            return info.root == wantRoot
         }
+        let pool = mine.isEmpty ? consoles : mine
+        let fresh = pool.filter(\.fresh).sorted { $0.port < $1.port }
+        if let best = fresh.first {
+            port = best.port
+            return
+        }
+        skippedStale = pool.count
         guard let root = Repo.root() else {
             throw ConsoleError.noRepo
         }
@@ -132,19 +217,57 @@ final class ConsoleServer {
         }
     }
 
-    /// Scan the profile offsets the repo uses (36061 + 10 per extra profile)
-    /// so the app attaches to an existing console instead of starting a
-    /// second server that would fight over the same state directory.
-    private static func preferredPorts() -> [Int] {
-        var ports: [Int] = []
-        if let raw = ProcessInfo.processInfo.environment["WXBOT_GUI_PORT"], let n = Int(raw), n > 0 {
-            ports.append(n)
+    /// Every console currently listening in the range these servers use.
+    private static func discoverConsoles() -> [ConsoleInfo] {
+        var found: [ConsoleInfo] = []
+        for port in 36061...36200 {
+            if let info = identity(port: port) { found.append(info) }
         }
-        ports.append(contentsOf: (0..<6).map { 36061 + $0 * 10 })
-        return Array(NSOrderedSet(array: ports)) as? [Int] ?? ports
+        return found
     }
 
-    private static func probe(port: Int) -> Bool {
+    /// Ask a port to describe itself. `/api/state` carries the runtime block on
+    /// current builds; older consoles answer but without identity, and those
+    /// are treated as stale on purpose.
+    private static func identity(port: Int) -> ConsoleInfo? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/api/state") else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 0.6
+        let sem = DispatchSemaphore(value: 0)
+        var payload: [String: Any]?
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            defer { sem.signal() }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return }
+            payload = object
+        }.resume()
+        _ = sem.wait(timeout: .now() + 1.0)
+        guard let payload else { return nil }
+        let runtime = payload["runtime"] as? [String: Any] ?? [:]
+        let root = runtime["root"] as? String ?? ""
+        let version = runtime["version"] as? String ?? ""
+        let build = runtime["build"] as? String ?? ""
+        // A console too old to report its build cannot prove it is current.
+        let fresh = !build.isEmpty && build == Self.expectedBuild(root: root)
+        return ConsoleInfo(port: port, root: root, version: version, build: build, fresh: fresh)
+    }
+
+    /// 与 gui/server.py 的 build_fingerprint() 完全一致：同一组文件、
+    /// 同样的分隔符、同样的前 16 位十六进制。
+    private static func expectedBuild(root: String) -> String {
+        var hasher = SHA256()
+        for relative in ["gui/server.py", "gui/app.css", "gui/shell.js", "gui/index.html"] {
+            let path = (root as NSString).appendingPathComponent(relative)
+            guard let data = FileManager.default.contents(atPath: path) else { return "" }
+            hasher.update(data: data)
+            hasher.update(data: Data([0]))
+        }
+        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return String(hex.prefix(16))
+    }
+
+    private static func probe(port: Int, timeout: TimeInterval = 0.35) -> Bool {
         // A console from an older checkout answers /api/state but has no
         // /app.css. Reusing it would show the legacy page with a broken
         // stylesheet, so treat "state ok but asset missing" as not reusable.
@@ -154,19 +277,20 @@ final class ConsoleServer {
         // /app.css is registered before /api/state, so checking it alone is
         // enough and avoids making the server build a full health probe just
         // to decide whether the app can reuse the port.
-        return httpOK(cssURL)
+        // timeouts inside a sweep must be short, not the single-port default.
+        return httpOK(cssURL, timeout: timeout)
     }
 
-    private static func httpOK(_ url: URL) -> Bool {
+    private static func httpOK(_ url: URL, timeout: TimeInterval = 1.2) -> Bool {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 1.2
+        request.timeoutInterval = timeout
         let sem = DispatchSemaphore(value: 0)
         var ok = false
         URLSession.shared.dataTask(with: request) { _, response, _ in
             if let http = response as? HTTPURLResponse, http.statusCode == 200 { ok = true }
             sem.signal()
         }.resume()
-        _ = sem.wait(timeout: .now() + 2)
+        _ = sem.wait(timeout: .now() + timeout + 0.3)
         return ok
     }
 
@@ -224,7 +348,7 @@ final class ConsoleServer {
     private static func waitUntilReady(port: Int, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if probe(port: port) { return true }
+            if probe(port: port, timeout: 1.0) { return true }
             Thread.sleep(forTimeInterval: 0.25)
         }
         return false
@@ -323,6 +447,9 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNav
 
     private func load() {
         statusLabel.isHidden = false
+        if server.skippedStale > 0 {
+            statusLabel.stringValue = "已跳过 \(server.skippedStale) 个旧控制台进程，正在用最新代码启动…"
+        }
         webView.load(URLRequest(url: server.baseURL))
     }
 

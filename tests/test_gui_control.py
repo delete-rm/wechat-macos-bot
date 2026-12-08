@@ -462,6 +462,42 @@ class LivePollRosterApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["roster"]["people"][0]["name"], "小明")
 
+    def test_runtime_reports_build_identity(self):
+        """桌面 App 靠这三项判断一个控制台进程是不是当前代码。
+
+        少了 build 或 started_at，App 只能靠端口猜，就会连到改代码之前
+        起的旧进程，界面表现成「版本 v—、页面像坏了一样」。
+        """
+        status, data = self.get("/api/state")
+        self.assertEqual(status, 200)
+        runtime = data["runtime"]
+        self.assertEqual(runtime["root"], server.ROOT)
+        self.assertEqual(runtime["build"], server.BUILD_FINGERPRINT)
+        self.assertEqual(len(server.BUILD_FINGERPRINT), 16)
+        int(server.BUILD_FINGERPRINT, 16)
+        self.assertGreater(runtime["started_at"], 0)
+        self.assertGreater(runtime["pid"], 0)
+
+    def test_build_fingerprint_tracks_code_changes(self):
+        """指纹必须跟着代码内容变；只改一个字节也要变。"""
+        expected = server.build_fingerprint()
+        self.assertEqual(expected, server.BUILD_FINGERPRINT)
+        original = server.ROOT
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                os.makedirs(os.path.join(tmp, "gui"))
+                for relative in ("gui/server.py", "gui/app.css", "gui/shell.js", "gui/index.html"):
+                    with open(os.path.join(tmp, relative), "w", encoding="utf-8") as handle:
+                        handle.write("x")
+                server.ROOT = tmp
+                baseline = server.build_fingerprint()
+                self.assertEqual(len(baseline), 16)
+                with open(os.path.join(tmp, "gui/app.css"), "a", encoding="utf-8") as handle:
+                    handle.write("y")
+                self.assertNotEqual(server.build_fingerprint(), baseline)
+        finally:
+            server.ROOT = original
+
 
 if __name__ == "__main__":
     unittest.main()
