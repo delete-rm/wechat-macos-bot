@@ -984,3 +984,118 @@ def channels(cfg, headers, raw, *, hub):
             raise ControlError(res.get("error") or "事件入脑失败", 400)
         return res
     raise ControlError("action 只能是 status 或 ingest")
+
+
+def intel(
+    cfg,
+    headers,
+    raw,
+    *,
+    brain=None,
+    followups=None,
+    facts=None,
+    radar=None,
+    links=None,
+    copilot=None,
+    transport=None,
+):
+    """每日个人情报海报接口（POST /control/intel）：preview / send。"""
+    import base64
+    from . import intel as intel_mod
+
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "send").strip().lower()
+    data = intel_mod.build_daily_intel(
+        brain=brain,
+        followups=followups,
+        facts=facts,
+        radar=radar,
+        links=links,
+        copilot=copilot,
+    )
+    if action == "preview":
+        return {"ok": True, "intel": data}
+    if action != "send":
+        raise ControlError("action 只能是 preview 或 send")
+    target = str(payload.get("target") or cfg.get("admin_target") or "").strip()
+    if target.startswith(("group:", "user:")):
+        target = target.split(":", 1)[1].strip()
+    if not target:
+        raise ControlError("未指定目标且未配置 admin_target", 409)
+    if transport is None:
+        raise ControlError("transport 未就绪", 500)
+    theme = str(payload.get("theme") or "dark").strip().lower()
+    if theme not in ("dark", "light"):
+        theme = "dark"
+    png = intel_mod.render_intel_card(data, theme=theme)
+    if png and hasattr(transport, "send_media"):
+        outcome = transport.send_media(
+            target, image_base64=base64.b64encode(png).decode("ascii")
+        )
+        if outcome.ok:
+            return {
+                "ok": True,
+                "kind": "image",
+                "target": target,
+                "state": outcome.state,
+                "bytes": len(png),
+                "title": data.get("title") or "",
+                "message": "已推送今日情报海报卡片",
+            }
+    outcome = transport.send(
+        target,
+        data.get("summary_text") or data.get("title") or "今日个人情报",
+        confirm_seconds=cfg.get("echo_confirm_seconds", 3),
+    )
+    if not outcome.ok:
+        raise ControlError(f"发送情报失败：{outcome.detail}", 502)
+    return {
+        "ok": True,
+        "kind": "text",
+        "target": target,
+        "state": outcome.state,
+        "title": data.get("title") or "",
+        "message": "已推送今日情报文字版",
+    }
+
+
+def mcp(cfg, headers, raw, *, registry=None):
+    """原生 MCP 工具服务状态与发现接口（POST /control/mcp）：status / tools。"""
+    from . import mcp_client as mcp_mod
+
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "status").strip().lower()
+    reg = registry if registry is not None else mcp_mod.MCPRegistry(cfg)
+    if action == "status":
+        return {"ok": True, **reg.status()}
+    if action == "tools":
+        tools = reg.list_tools()
+        return {"ok": True, "tools": tools, "count": len(tools)}
+    raise ControlError("action 只能是 status 或 tools")
+
+
+def offsets(cfg, headers, raw, *, repo_root=""):
+    """微信偏移配置与 3 步开箱体检接口（POST /control/offsets）：list / onboarding / check。"""
+    from . import offsets as offsets_mod
+
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "list").strip().lower()
+    root = repo_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if action == "list":
+        return {"ok": True, "offsets": offsets_mod.local_configs(root)}
+    if action == "onboarding":
+        return {"ok": True, "steps": offsets_mod.onboarding_steps(root, cfg)}
+    if action == "check":
+        local = offsets_mod.local_configs(root)
+        url = str(payload.get("manifest_url") or cfg.get("offset_manifest_url") or "").strip()
+        remote = offsets_mod.check_manifest(url, repo_root=root) if url else None
+        return {
+            "ok": True,
+            "offsets": local,
+            "remote": remote,
+            "message": f"本地已加载 {len(local)} 份微信偏移配置",
+        }
+    raise ControlError("action 只能是 list、onboarding 或 check")

@@ -1499,6 +1499,209 @@ def flush_outbox():
         return {"ok": False, "error": "bot 未响应：%s" % str(error)[:160]}
 
 
+def _post_bot_control(endpoint, payload=None, timeout=15):
+    """代理 POST 请求到运行中的 bot `/control/*` 接口（沿用 control_token 或 token）。"""
+    cfg = _bridge_config()
+    token = str(cfg.get("control_token") or cfg.get("token") or "")
+    host, port = "127.0.0.1", instance_mod.bot_port()
+    body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        "http://%s:%d%s" % (host, port, endpoint),
+        body,
+        {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            err_body = json.load(error)
+        except Exception:
+            err_body = {}
+        return {
+            "ok": False,
+            "error": err_body.get("error") or ("HTTP %s" % error.code),
+        }
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        return {"ok": False, "error": "bot 未响应：%s" % str(error)[:160]}
+
+
+def read_lifeos():
+    """聚合个人数字外脑（Life OS）首页所需的全部实时状态，供原生 App 与 Web 使用。"""
+    from botlib import copilot as copilot_mod
+    from botlib import crm as crm_mod
+    from botlib import facts as facts_mod
+    from botlib import followup as followup_mod
+    from botlib import mcp_client as mcp_mod
+    from botlib import offsets as offsets_mod
+    from botlib import remote_ops as remote_ops_mod
+
+    cfg = read_config()
+    sdir = state_dir()
+
+    drafts = []
+    try:
+        drafts = copilot_mod.CopilotBook(
+            os.path.join(sdir, "copilot_drafts.json")
+        ).list(status="pending", limit=20)
+    except Exception:
+        drafts = []
+
+    people = []
+    try:
+        people = crm_mod.list_people(
+            facts=facts_mod.FactBook(os.path.join(sdir, "facts.json")),
+            followups=followup_mod.FollowUpBook(os.path.join(sdir, "followups.json")),
+            limit=20,
+        )
+    except Exception:
+        people = []
+
+    approvals = []
+    try:
+        approvals = remote_ops_mod.ApprovalBook(
+            os.path.join(sdir, "remote_approvals.json")
+        ).list(status="pending")
+    except Exception:
+        approvals = []
+
+    mcp_status = {"servers": [], "tool_count": 0}
+    try:
+        mcp_status = dict(mcp_mod.MCPRegistry(cfg).status() or {})
+        mcp_status.setdefault("servers", [])
+        mcp_status["tool_count"] = int(
+            mcp_status.get("tool_count")
+            if mcp_status.get("tool_count") is not None
+            else (mcp_status.get("tools_total") or 0)
+        )
+    except Exception:
+        mcp_status = {"servers": [], "tool_count": 0}
+
+    offsets_list = []
+    onboarding = []
+    try:
+        offsets_list = offsets_mod.local_configs(ROOT)
+        onboarding = offsets_mod.onboarding_steps(ROOT, cfg)
+    except Exception:
+        offsets_list = []
+        onboarding = []
+
+    channels_list = []
+    ch_res = _post_bot_control("/control/channels", {"action": "status"}, timeout=1.5)
+    if ch_res.get("ok") and isinstance(ch_res.get("channels"), list):
+        channels_list = ch_res["channels"]
+    else:
+        channels_list = [{"channel": "wechat", "kind": "onebot", "ok": bool(ch_res.get("ok"))}]
+
+    return {
+        "ok": True,
+        "copilot_mode": str(cfg.get("copilot_mode") or "off"),
+        "drafts": drafts,
+        "people": people,
+        "approvals": approvals,
+        "remote_ops_enabled": bool(cfg.get("remote_ops_enabled", False)),
+        "channels": channels_list,
+        "mcp": mcp_status,
+        "offsets": offsets_list,
+        "onboarding": onboarding,
+        "firewall": {
+            "guard_enabled": bool(cfg.get("guard_enabled", True)),
+            "privacy_mask": bool(cfg.get("privacy_mask", True)),
+            "evolve_corrections_enabled": bool(cfg.get("evolve_corrections_enabled", True)),
+        },
+    }
+
+
+def lifeos_action(payload):
+    """处理原生 App「数字外脑」面板与菜单栏 Copilot 的快捷动作。"""
+    from botlib import copilot as copilot_mod
+    from botlib import offsets as offsets_mod
+    from botlib import remote_ops as remote_ops_mod
+
+    action = str((payload or {}).get("action") or "").strip().lower()
+    sdir = state_dir()
+
+    if action == "copilot_approve":
+        draft_id = str(payload.get("id") or "").strip()
+        if not draft_id:
+            return {"ok": False, "error": "缺少草稿 id"}
+        res = _post_bot_control(
+            "/control/copilot",
+            {
+                "action": "approve",
+                "id": draft_id,
+                "variant_index": int(payload.get("variant_index") or 0),
+                "text": str(payload.get("text") or ""),
+            },
+        )
+        if res.get("ok"):
+            res.setdefault("message", f"已发送草稿 #{draft_id}")
+        return res
+
+    if action == "copilot_reject":
+        draft_id = str(payload.get("id") or "").strip()
+        if not draft_id:
+            return {"ok": False, "error": "缺少草稿 id"}
+        res = _post_bot_control("/control/copilot", {"action": "reject", "id": draft_id})
+        if not res.get("ok"):
+            res = copilot_mod.CopilotBook(
+                os.path.join(sdir, "copilot_drafts.json")
+            ).reject(draft_id)
+        if res.get("ok"):
+            res.setdefault("message", f"已忽略草稿 #{draft_id}")
+        return res
+
+    if action == "remote_confirm":
+        ticket_id = str(payload.get("id") or "").strip()
+        if not ticket_id:
+            return {"ok": False, "error": "缺少工单 id"}
+        res = _post_bot_control(
+            "/control/remote", {"action": "confirm", "id": ticket_id, "actor": "gui"}
+        )
+        if res.get("ok"):
+            res.setdefault("message", f"已确认放行工单 #{ticket_id}")
+        return res
+
+    if action == "remote_cancel":
+        ticket_id = str(payload.get("id") or "").strip()
+        if not ticket_id:
+            return {"ok": False, "error": "缺少工单 id"}
+        res = _post_bot_control("/control/remote", {"action": "cancel", "id": ticket_id})
+        if not res.get("ok"):
+            res = remote_ops_mod.ApprovalBook(
+                os.path.join(sdir, "remote_approvals.json")
+            ).cancel(ticket_id)
+        if res.get("ok"):
+            res.setdefault("message", f"已取消工单 #{ticket_id}")
+        return res
+
+    if action == "send_intel":
+        res = _post_bot_control(
+            "/control/intel",
+            {"action": "send", "target": str(payload.get("target") or "")},
+            timeout=25,
+        )
+        if res.get("ok"):
+            res.setdefault("message", "已推送今日情报海报卡片")
+        return res
+
+    if action == "check_offsets":
+        cfg = read_config()
+        local = offsets_mod.local_configs(ROOT)
+        url = str(payload.get("manifest_url") or cfg.get("offset_manifest_url") or "").strip()
+        remote = offsets_mod.check_manifest(url, repo_root=ROOT) if url else None
+        msg = f"本地共 {len(local)} 份偏移配置（有效 {sum(1 for x in local if x.get('valid'))} 份）"
+        if remote:
+            if remote.get("ok"):
+                msg += f" · 远端检查完成（{len(remote.get('updates') or [])} 个更新）"
+            else:
+                msg += f" · 远端检查失败：{remote.get('error')}"
+        return {"ok": True, "offsets": local, "remote": remote, "message": msg}
+
+    return {"ok": False, "error": f"未知动作：{action}"}
+
+
 def _windows_restart_stack():
     """Windows 链路：wcferry_bridge.py 注入并转发，bot.py 处理消息。
 
@@ -3040,6 +3243,8 @@ class Handler(BaseHTTPRequestHandler):
             # 只读检查：是否干净、是不是 git 仓库、当前分支。
             # 真正的升级是 POST，并且必须带 confirm。
             self._json(updates_mod.upgrade_plan(ROOT))
+        elif path == "/api/lifeos":
+            self._json(read_lifeos())
         elif path == "/api/chats":
             # 带上实际读取的目录：界面直接显示出来，省得"这数据是哪来的"靠猜。
             # 验界面请用 WXBOT_STATE_DIR 指到临时目录，别往正式目录写测试数据。
@@ -3421,6 +3626,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(voice_weekly(payload))
             elif path == "/api/voiceprints":
                 self._json(voiceprint_action(payload))
+            elif path == "/api/lifeos/action":
+                result = lifeos_action(payload)
+                self._json(result, 200 if result.get("ok") else 400)
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
         except ValueError as error:

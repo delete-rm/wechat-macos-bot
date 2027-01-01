@@ -13,6 +13,7 @@ enum Pages {
     static func build(_ id: String, _ context: PageContext) -> NSView {
         switch id {
         case "overview": return overview(context)
+        case "lifeos": return lifeos(context)
         case "ops": return ops(context)
         case "health": return health(context)
         case "chats": return chats(context)
@@ -726,9 +727,320 @@ enum Pages {
 
     /// schema 驱动的配置页 id：这些必须走表单，不能落到通用渲染器。
     static let settingsPages: Set<String> = [
-        "settings", "identity", "trigger", "memorycfg", "visioncfg",
+        "settings", "identity", "trigger", "memorycfg", "lifeoscfg", "visioncfg",
         "searchcfg", "voicecfg", "sendcfg", "advancedcfg",
     ]
+
+    // MARK: - 数字外脑（LifeOS）
+
+    static func lifeos(_ context: PageContext) -> NSView {
+        let column = ScrollColumn()
+        ActionProxy.shared.resetDynamic()
+
+        guard let payload = context.store.page else {
+            let loading = GlassCard(title: "数字外脑", caption: "加载中")
+            let placeholder = NSStackView()
+            placeholder.orientation = .vertical
+            placeholder.alignment = .leading
+            placeholder.spacing = 8
+            for width: CGFloat in [0.56, 0.78, 0.42] {
+                let line = SkeletonBar()
+                line.widthAnchor.constraint(equalToConstant: 320 * width).isActive = true
+                line.heightAnchor.constraint(equalToConstant: 10).isActive = true
+                placeholder.addArrangedSubview(line)
+            }
+            loading.content.addArrangedSubview(placeholder)
+            loading.content.addArrangedSubview(paragraph("正在读取数字外脑状态…", size: 11, color: Theme.color("faint")))
+            column.set([loading])
+            return column
+        }
+
+        if let error = payload["error"] as? String, !error.isEmpty, payload["ok"] as? Bool != true {
+            let errCard = GlassCard(title: "数字外脑", caption: "暂不可用")
+            errCard.content.addArrangedSubview(EmptyView(error))
+            let retry = ActionProxy.shared.bind(ActionButton("重试", kind: .primary)) {
+                context.reload()
+            }
+            retry.setContentHuggingPriority(.required, for: .horizontal)
+            let row = NSStackView(views: [retry, flexSpacer()])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            errCard.content.addArrangedSubview(row)
+            column.set([errCard])
+            return column
+        }
+
+        func postAction(_ body: JSON, fallback: String) {
+            context.store.api.post("/api/lifeos/action", body) { result in
+                switch result {
+                case .success(let res):
+                    let msg = str(res["message"])
+                    context.toast(msg.isEmpty ? fallback : msg, true)
+                    context.reload()
+                case .failure(let error):
+                    context.toast(error.localizedDescription, false)
+                }
+            }
+        }
+
+        func compactPill(_ text: String, tint: NSColor) -> Pill {
+            let pill = Pill(text: text, tint: tint)
+            pill.setContentHuggingPriority(.required, for: .horizontal)
+            return pill
+        }
+
+        // Card 1: 3 步首装体检 & 微信偏移库
+        let onboarding = list(payload["onboarding"])
+        let offsets = list(payload["offsets"])
+        let passedSteps = onboarding.filter { flag($0["ok"]) }.count
+        let validOffsets = offsets.filter { flag($0["valid"]) }.count
+        let onboardingCard = GlassCard(
+            title: "3 步首装体检 & 微信偏移库",
+            caption: "\(passedSteps)/\(onboarding.count) 通过 · \(offsets.count) 个偏移文件"
+        )
+        if onboarding.isEmpty {
+            onboardingCard.content.addArrangedSubview(EmptyView("暂无首装体检记录。"))
+        } else {
+            for item in onboarding {
+                let stepNum = int(item["step"])
+                let title = str(item["title"])
+                let ok = flag(item["ok"])
+                let detail = str(item["detail"])
+                let badge = compactPill(
+                    stepNum > 0 ? "步骤 \(stepNum) · \(ok ? "通过" : "待处理")" : (ok ? "通过" : "待处理"),
+                    tint: ok ? Theme.color("ok") : Theme.color("warn")
+                )
+                let head = NSStackView(views: [badge, heading(title.isEmpty ? "检查项" : title, size: 12, weight: .medium), flexSpacer()])
+                head.orientation = .horizontal
+                head.alignment = .centerY
+                head.spacing = 8
+                onboardingCard.content.addArrangedSubview(head)
+                if !detail.isEmpty {
+                    onboardingCard.content.addArrangedSubview(paragraph(detail, size: 11, color: Theme.color("muted")))
+                }
+            }
+        }
+        onboardingCard.content.addArrangedSubview(KeyValueRow(
+            key: "本地微信偏移库",
+            value: "\(offsets.count) 份（有效 \(validOffsets) 份）",
+            valueColor: validOffsets > 0 ? Theme.color("ok") : Theme.color("warn")
+        ))
+        for off in offsets.prefix(4) {
+            let file = str(off["file"])
+            let ver = str(off["version"])
+            let keys = int(off["keys_count"])
+            let valid = flag(off["valid"])
+            onboardingCard.content.addArrangedSubview(KeyValueRow(
+                key: file.isEmpty ? "偏移配置" : file,
+                value: "v\(ver.isEmpty ? "—" : ver) · \(keys) keys · \(valid ? "有效" : "待更新")",
+                valueColor: valid ? Theme.color("ok") : Theme.color("warn")
+            ))
+        }
+        let refreshOffsetsBtn = ActionProxy.shared.bind(ActionButton("刷新偏移库")) {
+            postAction(["action": "check_offsets"], fallback: "已刷新微信偏移库")
+        }
+        refreshOffsetsBtn.setContentHuggingPriority(.required, for: .horizontal)
+        let openCfgBtn = ActionProxy.shared.bind(ActionButton("个人外脑设置")) {
+            context.navigate("lifeoscfg")
+        }
+        openCfgBtn.setContentHuggingPriority(.required, for: .horizontal)
+        let onboardingActions = NSStackView(views: [refreshOffsetsBtn, openCfgBtn, flexSpacer()])
+        onboardingActions.orientation = .horizontal
+        onboardingActions.alignment = .centerY
+        onboardingActions.spacing = 8
+        onboardingCard.content.addArrangedSubview(onboardingActions)
+
+        // Card 2: 影子副驾 · 待审批草稿箱
+        let copilotMode = str(payload["copilot_mode"])
+        let drafts = list(payload["drafts"])
+        let draftsCard = GlassCard(
+            title: "影子副驾 · 待审批草稿箱",
+            caption: "模式：\(copilotMode.isEmpty ? "off" : copilotMode) · \(drafts.count) 条待审"
+        )
+        if drafts.isEmpty {
+            draftsCard.content.addArrangedSubview(EmptyView("当前没有待审批的副驾草稿。开启影子副驾后，AI 拟好的回复会先出现在这里。"))
+        } else {
+            for (index, draft) in drafts.enumerated() {
+                if index > 0 {
+                    let sep = NSBox()
+                    sep.boxType = .separator
+                    draftsCard.content.addArrangedSubview(sep)
+                }
+                let draftId = str(draft["id"])
+                let chatName = str(draft["chat_name"])
+                let triggerText = str(draft["trigger_text"])
+                let variants = list(draft["variants"])
+                let firstVariant = variants.first ?? [:]
+                let tone = str(firstVariant["tone"])
+                let variantText = str(firstVariant["text"])
+
+                var headViews: [NSView] = [
+                    compactPill("#\(draftId.isEmpty ? "\(index + 1)" : draftId)", tint: Theme.green),
+                    heading(chatName.isEmpty ? "未命名会话" : chatName, size: 12.5, weight: .semibold),
+                ]
+                if !tone.isEmpty {
+                    headViews.append(compactPill(tone, tint: Theme.color("muted")))
+                }
+                headViews.append(flexSpacer())
+                let headRow = NSStackView(views: headViews)
+                headRow.orientation = .horizontal
+                headRow.alignment = .centerY
+                headRow.spacing = 8
+                draftsCard.content.addArrangedSubview(headRow)
+
+                if !triggerText.isEmpty {
+                    draftsCard.content.addArrangedSubview(paragraph("触发消息：\(triggerText)", size: 11, color: Theme.color("faint")))
+                }
+                draftsCard.content.addArrangedSubview(paragraph(
+                    variantText.isEmpty ? "（无候选草稿内容）" : variantText,
+                    size: 12,
+                    color: Theme.color("ink")
+                ))
+
+                let approveBtn = ActionProxy.shared.bind(ActionButton("一键发送", kind: .primary)) {
+                    postAction(["action": "copilot_approve", "id": draftId, "variant_index": 0], fallback: "已发送草稿 #\(draftId)")
+                }
+                approveBtn.controlSize = .small
+                approveBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+                let rejectBtn = ActionProxy.shared.bind(ActionButton("忽略", kind: .danger)) {
+                    postAction(["action": "copilot_reject", "id": draftId], fallback: "已忽略草稿 #\(draftId)")
+                }
+                rejectBtn.controlSize = .small
+                rejectBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+                let btnRow = NSStackView(views: [approveBtn, rejectBtn, flexSpacer()])
+                btnRow.orientation = .horizontal
+                btnRow.alignment = .centerY
+                btnRow.spacing = 8
+                draftsCard.content.addArrangedSubview(btnRow)
+            }
+        }
+
+        // Card 3: 私人记忆图谱 & 今日情报海报
+        let people = list(payload["people"])
+        let memoryCard = GlassCard(
+            title: "私人记忆图谱 & 今日情报海报",
+            caption: "\(people.count) 位联系人"
+        )
+        if people.isEmpty {
+            memoryCard.content.addArrangedSubview(EmptyView("还没有建立私人记忆图谱。持续对话后会自动沉淀人物事实、变化与承诺。"))
+        } else {
+            for person in people.prefix(12) {
+                let name = str(person["person"])
+                let factsCount = int(person["facts_count"])
+                let changesCount = int(person["changes_count"])
+                let commitmentsCount = int(person["commitments_count"])
+                let row = NSStackView(views: [
+                    heading(name.isEmpty ? "未命名" : name, size: 12.5, weight: .medium),
+                    flexSpacer(),
+                    compactPill("事实 \(factsCount)", tint: Theme.green),
+                    compactPill("变化 \(changesCount)", tint: changesCount > 0 ? Theme.color("warn") : Theme.color("muted")),
+                    compactPill("承诺 \(commitmentsCount)", tint: commitmentsCount > 0 ? Theme.color("ok") : Theme.color("faint")),
+                ])
+                row.orientation = .horizontal
+                row.alignment = .centerY
+                row.spacing = 6
+                memoryCard.content.addArrangedSubview(row)
+            }
+        }
+        let sendIntelBtn = ActionProxy.shared.bind(ActionButton("推送今日情报海报卡片", kind: .primary)) {
+            postAction(["action": "send_intel"], fallback: "已推送今日情报海报卡片")
+        }
+        sendIntelBtn.setContentHuggingPriority(.required, for: .horizontal)
+        let intelRow = NSStackView(views: [sendIntelBtn, flexSpacer()])
+        intelRow.orientation = .horizontal
+        intelRow.alignment = .centerY
+        memoryCard.content.addArrangedSubview(intelRow)
+
+        // Card 4: 远程审批工单、五层防线与 MCP / 多通道状态
+        let approvals = list(payload["approvals"])
+        let remoteOpsEnabled = flag(payload["remote_ops_enabled"])
+        let firewall = dict(payload["firewall"])
+        let guardEnabled = flag(firewall["guard_enabled"])
+        let privacyMask = flag(firewall["privacy_mask"])
+        let channels = list(payload["channels"])
+        let mcp = dict(payload["mcp"])
+        let mcpServersCount = (mcp["servers"] as? [Any])?.count ?? 0
+        let mcpToolCount = int(mcp["tool_count"])
+
+        let opsCard = GlassCard(
+            title: "远程审批工单、五层防线与 MCP / 多通道状态",
+            caption: "\(approvals.count) 个待审批"
+        )
+        let statusPills = NSStackView(views: [
+            compactPill(guardEnabled ? "五层防线：开启" : "五层防线：关闭", tint: guardEnabled ? Theme.color("ok") : Theme.color("warn")),
+            compactPill(privacyMask ? "隐私脱敏：开启" : "隐私脱敏：关闭", tint: privacyMask ? Theme.color("ok") : Theme.color("muted")),
+            compactPill(remoteOpsEnabled ? "远程运维：启用" : "远程运维：关闭", tint: remoteOpsEnabled ? Theme.color("ok") : Theme.color("faint")),
+            compactPill("MCP：\(mcpServersCount) 服务 / \(mcpToolCount) 工具", tint: mcpServersCount > 0 ? Theme.green : Theme.color("muted")),
+            flexSpacer(),
+        ])
+        statusPills.orientation = .horizontal
+        statusPills.alignment = .centerY
+        statusPills.spacing = 6
+        opsCard.content.addArrangedSubview(statusPills)
+
+        if !channels.isEmpty {
+            var chViews: [NSView] = []
+            for ch in channels.prefix(6) {
+                let chName = str(ch["channel"])
+                let chKind = str(ch["kind"])
+                let chOk = flag(ch["ok"])
+                let label = chKind.isEmpty ? chName : "\(chName)·\(chKind)"
+                chViews.append(compactPill(
+                    "\(label.isEmpty ? "通道" : label) \(chOk ? "在线" : "离线")",
+                    tint: chOk ? Theme.color("ok") : Theme.color("bad")
+                ))
+            }
+            chViews.append(flexSpacer())
+            let chRow = NSStackView(views: chViews)
+            chRow.orientation = .horizontal
+            chRow.alignment = .centerY
+            chRow.spacing = 6
+            opsCard.content.addArrangedSubview(chRow)
+        }
+
+        if approvals.isEmpty {
+            opsCard.content.addArrangedSubview(EmptyView("当前没有待审批的远程运维工单。"))
+        } else {
+            for (index, item) in approvals.enumerated() {
+                if index > 0 {
+                    let sep = NSBox()
+                    sep.boxType = .separator
+                    opsCard.content.addArrangedSubview(sep)
+                }
+                let appId = str(item["id"])
+                let summary = str(item["summary"])
+
+                let confirmBtn = ActionProxy.shared.bind(ActionButton("确认放行", kind: .primary)) {
+                    postAction(["action": "remote_confirm", "id": appId], fallback: "已放行工单 #\(appId)")
+                }
+                confirmBtn.controlSize = .small
+                confirmBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+                let cancelBtn = ActionProxy.shared.bind(ActionButton("取消", kind: .danger)) {
+                    postAction(["action": "remote_cancel", "id": appId], fallback: "已取消工单 #\(appId)")
+                }
+                cancelBtn.controlSize = .small
+                cancelBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+                let head = NSStackView(views: [
+                    compactPill("#\(appId.isEmpty ? "\(index + 1)" : appId)", tint: Theme.color("warn")),
+                    heading(summary.isEmpty ? "待审批远程操作" : summary, size: 12, weight: .medium),
+                    flexSpacer(),
+                    confirmBtn,
+                    cancelBtn,
+                ])
+                head.orientation = .horizontal
+                head.alignment = .centerY
+                head.spacing = 8
+                opsCard.content.addArrangedSubview(head)
+            }
+        }
+
+        column.set([onboardingCard, draftsCard, memoryCard, opsCard])
+        return column
+    }
 
     // MARK: - 通用面板
 
@@ -958,8 +1270,30 @@ final class ActionProxy: NSObject {
     static let shared = ActionProxy()
     var handler: ((ControlAction) -> Void)?
     var upgradeHandler: (() -> Void)?
+    private var dynamicHandlers: [Int: () -> Void] = [:]
+    private var nextTag = 1
+
     @objc func start() { handler?(.start) }
     @objc func stop() { handler?(.stop) }
     @objc func restart() { handler?(.restart) }
     @objc func upgrade() { upgradeHandler?() }
+
+    func resetDynamic() {
+        dynamicHandlers.removeAll()
+        nextTag = 1
+    }
+
+    func bind(_ button: ActionButton, _ action: @escaping () -> Void) -> ActionButton {
+        let tag = nextTag
+        nextTag += 1
+        dynamicHandlers[tag] = action
+        button.tag = tag
+        button.target = self
+        button.action = #selector(runDynamic(_:))
+        return button
+    }
+
+    @objc private func runDynamic(_ sender: NSButton) {
+        dynamicHandlers[sender.tag]?()
+    }
 }

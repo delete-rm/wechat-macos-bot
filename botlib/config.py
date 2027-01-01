@@ -249,6 +249,12 @@ DEFAULTS = {
     "crm_whisper_enabled": True,
     "remote_ops_enabled": False,
     "remote_ops_roots": "",
+    # v0.13.0 进化与生态：自然对话纠错自我学习、每日情报海报、原生 MCP 客户端与偏移热订阅。
+    "evolve_corrections_enabled": True,
+    "intel_daily_enabled": False,
+    "intel_daily_time": "08:30",
+    "mcp_servers": "",
+    "offset_manifest_url": "",
     # 了解一个人：学他的处境和关注点（不是说话方式），和长期记忆分开注入。
     "profile_learning": True,
     # 少于这个条数不下结论。样本太少时任何"了解"都是编的。

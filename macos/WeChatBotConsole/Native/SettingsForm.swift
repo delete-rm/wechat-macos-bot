@@ -21,6 +21,11 @@ final class SettingsForm: NSObject {
         let column = ScrollColumn()
         var pages: [NSView] = []
         let selected = schema.filter { pageIds.contains(str($0["id"])) }
+        if selected.isEmpty {
+            let empty = GlassCard(title: Navigation.item(pageId)?.label ?? "设置")
+            empty.content.addArrangedSubview(EmptyView("当前服务端尚未提供该分组的配置项。"))
+            pages.append(empty)
+        }
 
         for page in selected {
             let form = GlassCard(title: str(page["title"]))
@@ -57,6 +62,7 @@ final class SettingsForm: NSObject {
         case "identity": return ["identity"]
         case "trigger": return ["trigger", "rate"]
         case "memorycfg": return ["session", "brain", "proactive"]
+        case "lifeoscfg": return ["lifeos"]
         case "visioncfg": return ["vision"]
         case "searchcfg": return ["search"]
         case "voicecfg": return ["voice"]

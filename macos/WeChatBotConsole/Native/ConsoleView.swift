@@ -244,6 +244,7 @@ enum PageCopy {
     static func describe(_ id: String) -> String {
         switch id {
         case "overview": return "链路、用量与最近会话"
+        case "lifeos": return "影子副驾、私人记忆图谱、首装体检与五层防线"
         case "ops": return "微信 / Gadget / OneBot / bot / 模型"
         case "chats": return "私聊与群聊的会话索引"
         case "memory": return "事实、画像与图片语音档案"
@@ -259,6 +260,7 @@ enum PageCopy {
         case "identity": return "机器人账号与模型端点"
         case "trigger": return "什么时候回、回多快"
         case "memorycfg": return "记什么、什么时候主动说话"
+        case "lifeoscfg": return "影子副驾、记忆图谱、远程审批与 MCP 设置"
         case "visioncfg": return "图片、表情与拍一拍"
         case "searchcfg": return "联网搜索与时效"
         case "voicecfg": return "语音条的后端与音色"

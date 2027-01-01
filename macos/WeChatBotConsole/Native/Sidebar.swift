@@ -17,6 +17,7 @@ enum Navigation {
     static let groups: [NavGroup] = [
         NavGroup(title: "控制台", items: [
             NavItem(id: "overview", label: "总览", symbol: "square.grid.2x2"),
+            NavItem(id: "lifeos", label: "数字外脑", symbol: "sparkles.rectangle.stack"),
         ]),
         NavGroup(title: "运行", items: [
             NavItem(id: "ops", label: "运行控制", symbol: "power"),
@@ -58,6 +59,7 @@ enum Navigation {
             NavItem(id: "identity", label: "身份与模型", symbol: "key"),
             NavItem(id: "trigger", label: "触发与限流", symbol: "bolt"),
             NavItem(id: "memorycfg", label: "记忆与主动能力", symbol: "heart.text.square"),
+            NavItem(id: "lifeoscfg", label: "个人外脑设置", symbol: "brain.head.profile"),
             NavItem(id: "visioncfg", label: "图片与表情包", symbol: "photo"),
             NavItem(id: "searchcfg", label: "联网与时效", symbol: "globe"),
             NavItem(id: "voicecfg", label: "语音条", symbol: "mic"),

@@ -89,6 +89,10 @@ from botlib import copilot as copilot_mod
 from botlib import crm as crm_mod
 from botlib import remote_ops as remote_ops_mod
 from botlib import channel as channel_mod
+from botlib import evolve as evolve_mod
+from botlib import intel as intel_mod
+from botlib import mcp_client as mcp_client_mod
+from botlib import offsets as offsets_mod
 from botlib import brain as brain_mod
 from botlib import digest as digest_mod
 from botlib import followup as followup_mod
@@ -552,6 +556,9 @@ USAGE = usage_mod.UsageBook(os.path.join(STATE_DIR, "usage.db"))
 # 个人数字外脑（Life OS）：影子副驾草稿箱与随身 Mac 远程确认簿。
 COPILOT = copilot_mod.CopilotBook(os.path.join(STATE_DIR, "copilot_drafts.json"))
 REMOTE_APPROVALS = remote_ops_mod.ApprovalBook(os.path.join(STATE_DIR, "remote_approvals.json"))
+# v0.13.0 进化与生态：最近表情包追踪（供自然对话纠错自我学习）与原生 MCP 注册表。
+RECENT_STICKERS = evolve_mod.RecentStickerTracker()
+MCP_REGISTRY = mcp_client_mod.MCPRegistry(CFG)
 # 轮次透视：每轮上下文各块多长、模型等了多久。只存长度，不存正文。
 TRACE = trace_mod.Trace(os.path.join(STATE_DIR, "trace.jsonl"))
 # 今日已花：启动时读一次，之后每次调用累加，避免每轮都查库。
@@ -918,6 +925,21 @@ def collect_images(messages):
     )
     if unknown:
         threading.Thread(target=_learn_stickers, args=(unknown,), daemon=True).start()
+    for msg in messages or []:
+        wkey = _chat_key_of(msg)
+        if not wkey:
+            continue
+        for item in msg.get("stickers") or []:
+            skey = str(item.get("key") or "").strip()
+            if not skey:
+                continue
+            known = STICKERS.get(skey)
+            RECENT_STICKERS.record(
+                wkey,
+                skey,
+                description=str((known or {}).get("description") or ""),
+                path=str(item.get("path") or ""),
+            )
     _auto_enroll_voices(messages)
     return parts, notes
 
@@ -1316,6 +1338,13 @@ def reply_for_window(window, messages, first_turn):
                     return "写入提醒失败。"
                 return f"已设好提醒：{parsed['when']}（{remind_mod.human_delta(parsed['due'])}）提醒「{parsed['task']}」。"
 
+            admin_uid = str(CFG.get("admin_target") or "").strip()
+            is_admin_turn = bool(
+                admin_uid
+                and last_msg.get("chat_type") == "private"
+                and str(last_msg.get("user_id") or "") == admin_uid
+            )
+            mcp_tools = MCP_REGISTRY.list_tools() if CFG.get("mcp_servers") else []
             runner = agent_tools_mod.ToolRunner(
                 cfg=call_cfg,
                 chat_key=w_key,
@@ -1330,6 +1359,8 @@ def reply_for_window(window, messages, first_turn):
                     if hasattr(websearch_mod, "search_text") else None
                 ),
                 remind_fn=_tool_remind if CFG.get("chat_remind_enabled", True) else None,
+                mcp_registry=MCP_REGISTRY if mcp_tools else None,
+                is_admin=is_admin_turn,
             )
             schemas = agent_tools_mod.tool_schemas(
                 allow_web=bool(CFG.get("web_search_enabled", True)),
@@ -1337,6 +1368,7 @@ def reply_for_window(window, messages, first_turn):
                 allow_remind=bool(CFG.get("chat_remind_enabled", True)),
                 allow_card=bool(CFG.get("card_reply_enabled", True)),
                 allow_multimodal=True,
+                extra_tools=mcp_tools,
             )
             raw = llm.complete_with_tools(
                 cfg=call_cfg,
@@ -2212,6 +2244,33 @@ def _maybe_admin_command(window_key, head, messages):
         if rem_cmd["action"] == "cancel":
             res = REMOTE_APPROVALS.cancel(rem_cmd["id"])
             return f"已取消确认单 {rem_cmd['id']}。" if res.get("ok") else str(res.get("error"))
+
+    # 4) 每日个人情报海报（管理员私聊「今日情报」/「情报海报」一键生成深色 PNG 海报）
+    if text.strip() in ("今日情报", "每日情报", "情报海报", "每日情报海报"):
+        link_rows = (
+            links_mod.collect(BRAIN, days=7, limit=10)
+            if CFG.get("brain_enabled", True) else []
+        )
+        data = intel_mod.build_daily_intel(
+            brain=BRAIN if CFG.get("brain_enabled", True) else None,
+            followups=FOLLOWUPS,
+            facts=FACTS if CFG.get("facts_enabled", True) else None,
+            radar=RADAR,
+            links=link_rows,
+            copilot=COPILOT,
+        )
+        png = (
+            intel_mod.render_intel_card(data, theme="dark")
+            if CFG.get("card_reply_enabled", True) else None
+        )
+        if png:
+            try:
+                TRANSPORT.send_media(
+                    admin, image_base64=base64.b64encode(png).decode("ascii")
+                )
+            except Exception:
+                log("[intel] 发送今日情报海报图失败:", traceback.format_exc(limit=2))
+        return data.get("summary_text") or data.get("title") or "今日情报已生成。"
 
     command = commands_mod.parse(text)
     if not command:
@@ -3100,6 +3159,44 @@ def handle_turn(window_key, messages, source):
         )
         log(f"[guard] 高危请求 -> [{outcome.state}] {guard_reply[:40]}")
         return
+
+    # 对话纠错自我进化：用户在 3 分钟内纠正刚发过的表情包或更新个人事实，
+    # 自动覆盖并加 verified=True 锁，下一次不再认错。
+    if CFG.get("evolve_corrections_enabled", True):
+        joined_text = " ".join(
+            str(m.get("text") or "").strip() for m in messages if m.get("text")
+        ).strip()
+        if joined_text:
+            evolved_sticker = evolve_mod.apply_sticker_correction(
+                RECENT_STICKERS, STICKERS, window_key, joined_text
+            )
+            if evolved_sticker and evolved_sticker.get("ok"):
+                log(
+                    f"[evolve] 表情包纠错锁定 {evolved_sticker['key']} -> {evolved_sticker['new']}"
+                )
+                if chat_type == "private" or is_at:
+                    target = head["group_id"] if chat_type == "group" else head["user_id"]
+                    ack = f"记住了！已把这个表情包的说明更新并锁定为「{evolved_sticker['new']}」，下次不会再认错了。"
+                    outcome = TRANSPORT.send(
+                        target, ack, confirm_seconds=CFG["echo_confirm_seconds"]
+                    )
+                    log(f"[evolve] 纠错确认 -> [{outcome.state}] {ack[:40]}")
+                    return
+            if CFG.get("facts_enabled", True):
+                fact_corr = evolve_mod.extract_fact_correction(joined_text)
+                if fact_corr:
+                    who = str(head.get("sender_name") or head.get("user_id") or "").strip()
+                    if who:
+                        FACTS.learn(
+                            who,
+                            window_key,
+                            fact_corr,
+                            source=joined_text,
+                            when=head.get("time"),
+                        )
+                        log(
+                            f"[evolve] 事实纠错已写入：{who} · {fact_corr['predicate']} -> {fact_corr['object']}"
+                        )
 
     # 全局静音是「这个群先别说话」：只有被 @ 能破例，拍一拍也照静音执行。
     if chat_type == "group" and not is_at:
@@ -4401,6 +4498,45 @@ class Handler(BaseHTTPRequestHandler):
                     headers,
                     raw,
                     hub=CHANNEL_HUB,
+                )
+            )
+            return
+        if path == "/control/intel":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.intel(
+                    cfg,
+                    headers,
+                    raw,
+                    brain=BRAIN if CFG.get("brain_enabled", True) else None,
+                    followups=FOLLOWUPS,
+                    facts=FACTS if CFG.get("facts_enabled", True) else None,
+                    radar=RADAR,
+                    links=(
+                        links_mod.collect(BRAIN, days=7, limit=10)
+                        if CFG.get("brain_enabled", True) else []
+                    ),
+                    copilot=COPILOT,
+                    transport=TRANSPORT,
+                )
+            )
+            return
+        if path == "/control/mcp":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.mcp(
+                    cfg,
+                    headers,
+                    raw,
+                    registry=MCP_REGISTRY,
+                )
+            )
+            return
+        if path == "/control/offsets":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.offsets(
+                    cfg,
+                    headers,
+                    raw,
+                    repo_root=ROOT,
                 )
             )
             return

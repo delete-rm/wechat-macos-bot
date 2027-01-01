@@ -16,7 +16,15 @@ from . import cardrender, outguard as outguard_mod, semantic as sem_mod, urlread
 _WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 
 
-def tool_schemas(*, allow_web=True, allow_url=True, allow_remind=True, allow_card=True, allow_multimodal=True):
+def tool_schemas(
+    *,
+    allow_web=True,
+    allow_url=True,
+    allow_remind=True,
+    allow_card=True,
+    allow_multimodal=True,
+    extra_tools=None,
+):
     """返回传给 OpenAI /chat/completions 的 tools JSON Schema 列表。"""
     tools = [
         {
@@ -147,6 +155,23 @@ def tool_schemas(*, allow_web=True, allow_url=True, allow_remind=True, allow_car
                 },
             },
         })
+    if extra_tools:
+        seen = {
+            t.get("function", {}).get("name")
+            for t in tools
+            if isinstance(t, dict) and isinstance(t.get("function"), dict)
+        }
+        for item in extra_tools:
+            if not isinstance(item, dict):
+                continue
+            fn = item.get("function")
+            if item.get("type") != "function" or not isinstance(fn, dict):
+                continue
+            fname = str(fn.get("name") or "").strip()
+            if not fname or fname in seen:
+                continue
+            seen.add(fname)
+            tools.append({"type": "function", "function": dict(fn)})
     return tools
 
 
@@ -179,6 +204,8 @@ class ToolRunner:
         remind_fn=None,
         url_fetcher=None,
         clock=None,
+        mcp_registry=None,
+        is_admin=False,
     ):
         self.cfg = cfg or {}
         self.chat_key = str(chat_key or "")
@@ -192,11 +219,15 @@ class ToolRunner:
         self.remind_fn = remind_fn
         self.url_fetcher = url_fetcher or urlread.fetch_and_extract
         self.clock = clock or time.time
+        self.mcp_registry = mcp_registry
+        self.is_admin = bool(is_admin)
         self.effects = TurnSideEffects()
 
     def execute(self, name, args):
         args = args if isinstance(args, dict) else {}
         self.effects.tool_trace.append(name)
+        if isinstance(name, str) and name.startswith("mcp__") and self.mcp_registry is not None:
+            return self.mcp_registry.call_tool(name, args, is_admin=self.is_admin)
         handler = getattr(self, f"_tool_{name}", None)
         if not callable(handler):
             return f"未知工具：{name}"

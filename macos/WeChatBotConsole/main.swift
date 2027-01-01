@@ -459,23 +459,138 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate {
         store?.reloadPage()
     }
 
-    func windowWillClose(_ notification: Notification) {
-        server.shutdown()
-        NSApp.terminate(nil)
+    func bringToFront() {
+        showWindow(nil)
+        window?.deminiaturize(nil)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
+
+    func navigate(to id: String) {
+        bringToFront()
+        console.show(id)
+    }
+
+    func sendDailyIntel() {
+        let client = store?.api ?? APIClient(base: server.baseURL)
+        client.post("/api/lifeos/action", ["action": "send_intel"]) { [weak self] result in
+            switch result {
+            case .success(let res):
+                let msg = str(res["message"])
+                self?.console.toast(msg.isEmpty ? "已推送今日情报海报卡片" : msg, true)
+                self?.reload()
+            case .failure(let error):
+                self?.console.toast(error.localizedDescription, false)
+            }
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // 菜单栏常驻模式：点红叉仅隐藏主窗口，可随时从菜单栏或 Dock 唤回。
+        sender.orderOut(nil)
+        return false
+    }
+}
+
+// MARK: - 菜单栏常驻副驾
+
+final class MenuBarCopilot: NSObject {
+    private let statusItem: NSStatusItem
+    var onOpenConsole: (() -> Void)?
+    var onOpenLifeOS: (() -> Void)?
+    var onSendIntel: (() -> Void)?
+    var onReload: (() -> Void)?
+    var onQuit: (() -> Void)?
+
+    override init() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        super.init()
+        if let button = statusItem.button {
+            if let image = NSImage(
+                systemSymbolName: "bubble.left.and.text.bubble.right.fill",
+                accessibilityDescription: "微信机器人"
+            ) {
+                image.isTemplate = true
+                button.image = image
+            } else {
+                button.title = "微"
+            }
+            button.toolTip = "微信机器人 · 数字外脑"
+        }
+
+        let menu = NSMenu()
+        let openItem = NSMenuItem(title: "打开微信机器人控制台", action: #selector(openConsoleTapped), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let lifeosItem = NSMenuItem(title: "进入「数字外脑」面板", action: #selector(openLifeOSTapped), keyEquivalent: "")
+        lifeosItem.target = self
+        menu.addItem(lifeosItem)
+
+        menu.addItem(.separator())
+
+        let intelItem = NSMenuItem(title: "推送今日情报海报卡片", action: #selector(sendIntelTapped), keyEquivalent: "")
+        intelItem.target = self
+        menu.addItem(intelItem)
+
+        let reloadItem = NSMenuItem(title: "刷新控制台", action: #selector(reloadTapped), keyEquivalent: "")
+        reloadItem.target = self
+        menu.addItem(reloadItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "退出微信机器人控制台", action: #selector(quitTapped), keyEquivalent: "")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+    }
+
+    @objc private func openConsoleTapped() { onOpenConsole?() }
+    @objc private func openLifeOSTapped() { onOpenLifeOS?() }
+    @objc private func sendIntelTapped() { onSendIntel?() }
+    @objc private func reloadTapped() { onReload?() }
+    @objc private func quitTapped() { onQuit?() }
 }
 
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: ConsoleWindowController?
+    private var menuBar: MenuBarCopilot?
     private let server = ConsoleServer()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         buildMenu()
+        setupMenuBar()
         start()
+    }
+
+    private func setupMenuBar() {
+        let copilot = MenuBarCopilot()
+        copilot.onOpenConsole = { [weak self] in
+            self?.controller?.bringToFront()
+        }
+        copilot.onOpenLifeOS = { [weak self] in
+            self?.controller?.navigate(to: "lifeos")
+        }
+        copilot.onSendIntel = { [weak self] in
+            guard let self else { return }
+            if let controller = self.controller {
+                controller.sendDailyIntel()
+            } else if self.server.port > 0 {
+                APIClient(base: self.server.baseURL).post("/api/lifeos/action", ["action": "send_intel"]) { _ in }
+            }
+        }
+        copilot.onReload = { [weak self] in
+            self?.controller?.reload()
+        }
+        copilot.onQuit = {
+            NSApp.terminate(nil)
+        }
+        menuBar = copilot
     }
 
     private func start() {
@@ -519,7 +634,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            controller?.bringToFront()
+        }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        server.shutdown()
     }
 
     private func buildMenu() {

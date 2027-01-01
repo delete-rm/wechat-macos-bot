@@ -108,6 +108,7 @@ final class Store {
     static func paths(for id: String) -> [String] {
         switch id {
         case "overview": return ["/api/usage", "/api/chats"]
+        case "lifeos": return ["/api/lifeos"]
         case "ops": return ["/api/health", "/api/send-status"]
         case "chats": return ["/api/chats"]
         case "memory": return ["/api/brain", "/api/health"]

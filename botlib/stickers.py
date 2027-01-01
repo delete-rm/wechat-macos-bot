@@ -151,7 +151,7 @@ def key_for(info, path=""):
 class StickerBook:
     def __init__(self, path):
         self.path = path
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._items = self._load()
 
     def _load(self):
@@ -179,24 +179,54 @@ class StickerBook:
         with self._lock:
             return self._items.get(key)
 
-    def put(self, key, *, description, name="", path=""):
+    def put(self, key, *, description, name="", path="", verified=False):
         description = str(description or "").strip()
         if not key or not description:
             return None
+        is_verified = bool(verified)
         with self._lock:
+            existing = self._items.get(key)
+            if existing and existing.get("verified") and not is_verified:
+                return existing
             self._items[key] = {
                 "description": description[:120],
                 "name": str(name or "")[:40],
                 "path": str(path or ""),
+                "verified": is_verified,
             }
             if len(self._items) > MAX_ENTRIES:
-                for stale in list(self._items)[: len(self._items) - MAX_ENTRIES]:
+                overflow = len(self._items) - MAX_ENTRIES
+                # 优先淘汰未人工确认的旧条目，保护用户纠错后的权威描述。
+                unverified = [
+                    k for k, v in self._items.items()
+                    if k != key and not v.get("verified")
+                ]
+                for stale in unverified[:overflow]:
                     self._items.pop(stale, None)
+                if len(self._items) > MAX_ENTRIES:
+                    remaining = [k for k in self._items if k != key]
+                    for stale in remaining[: len(self._items) - MAX_ENTRIES]:
+                        self._items.pop(stale, None)
             try:
                 self._save()
             except OSError:
                 pass
             return self._items[key]
+
+    def correct(self, key, description):
+        """人工纠错写入：保留原有 name/path 并标记 verified=True。"""
+        description = str(description or "").strip()
+        if not key or not description:
+            return None
+        with self._lock:
+            existing = self._items.get(key) or {}
+            return self.put(
+                key,
+                description=description,
+                name=existing.get("name", ""),
+                path=existing.get("path", ""),
+                verified=True,
+            )
 
     def entries(self, limit=200):
         with self._lock:

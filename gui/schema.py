@@ -1466,6 +1466,36 @@ GROUPS = [
                 "type": "text",
                 "help": "逗号分隔的允许搜索目录；留空默认 ~/Desktop,~/Documents,~/Downloads，永久封禁 .ssh / .env / 密钥类文件。",
             },
+            {
+                "key": "evolve_corrections_enabled",
+                "label": "对话纠错自动进化学习",
+                "type": "boolean",
+                "help": "开启后，你在聊天里直接纠正表情包或个人事实（如「这是笔不是烟」「我搬到深圳了」），机器人会自动覆盖并锁定记忆。",
+            },
+            {
+                "key": "intel_daily_enabled",
+                "label": "每日情报海报卡片推送",
+                "type": "boolean",
+                "help": "默认关闭。开启后可按设定时间或在控制台/微信私聊「今日情报」一键生成深色 PNG 情报海报。",
+            },
+            {
+                "key": "intel_daily_time",
+                "label": "每日情报推送时间",
+                "type": "text",
+                "help": "24 小时制，例如 08:30。",
+            },
+            {
+                "key": "mcp_servers",
+                "label": "外部 MCP 工具服务配置（JSON）",
+                "type": "textarea",
+                "help": "JSON 数组，支持 stdio（command）与 http（url）两类 MCP 服务；写操作默认仅管理员私聊可用，输出自动脱敏。",
+            },
+            {
+                "key": "offset_manifest_url",
+                "label": "微信偏移配置订阅源（可选 HTTPS）",
+                "type": "text",
+                "help": "留空仅使用本地 wechat_version/*.json；填写 HTTPS manifest 地址后可在「数字外脑」页一键校验 SHA-256 更新。",
+            },
         ],
     },
     {
