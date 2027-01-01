@@ -73,6 +73,10 @@ notice.json
 # 持久化提醒与控制端上传
 schedules.json
 schedules.json.tmp
+copilot_drafts.json
+copilot_drafts.json.tmp
+remote_approvals.json
+remote_approvals.json.tmp
 schedules.json.lock
 schedules.json.*.tmp
 

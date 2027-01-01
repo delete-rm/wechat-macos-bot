@@ -242,6 +242,13 @@ DEFAULTS = {
     # 群聊情商守卫与卡片图直发：避开冲突/敏感话题主动插嘴，并支持按需生成高清摘要卡片图。
     "social_eq_enabled": True,
     "card_reply_enabled": True,
+    # 个人数字外脑（Life OS）：影子副驾草稿审批、人物记忆小纸条与随身 Mac 远程指挥台。
+    "copilot_mode": "off",
+    "copilot_chats": "",
+    "copilot_notify_admin": True,
+    "crm_whisper_enabled": True,
+    "remote_ops_enabled": False,
+    "remote_ops_roots": "",
     # 了解一个人：学他的处境和关注点（不是说话方式），和长期记忆分开注入。
     "profile_learning": True,
     # 少于这个条数不下结论。样本太少时任何"了解"都是编的。
@@ -566,6 +573,19 @@ def normalize(raw, base_dir="."):
     cfg["agent_tools_max_steps"] = _clamp(_as_int(cfg.get("agent_tools_max_steps"), 3), 1, 5)
     cfg["social_eq_enabled"] = bool(cfg.get("social_eq_enabled", True))
     cfg["card_reply_enabled"] = bool(cfg.get("card_reply_enabled", True))
+    cmode = str(cfg.get("copilot_mode") or "off").strip().lower()
+    if cmode not in ("off", "all", "groups", "private", "list"):
+        cmode = "off"
+    cfg["copilot_mode"] = cmode
+    if isinstance(cfg.get("copilot_chats"), (list, tuple)):
+        cfg["copilot_chats"] = ",".join(str(x) for x in cfg["copilot_chats"] if str(x).strip())
+    cfg["copilot_chats"] = str(cfg.get("copilot_chats") or "").strip()
+    cfg["copilot_notify_admin"] = bool(cfg.get("copilot_notify_admin", True))
+    cfg["crm_whisper_enabled"] = bool(cfg.get("crm_whisper_enabled", True))
+    cfg["remote_ops_enabled"] = bool(cfg.get("remote_ops_enabled", False))
+    if isinstance(cfg.get("remote_ops_roots"), (list, tuple)):
+        cfg["remote_ops_roots"] = ",".join(str(x) for x in cfg["remote_ops_roots"] if str(x).strip())
+    cfg["remote_ops_roots"] = str(cfg.get("remote_ops_roots") or "").strip()
     cfg["profile_min_samples"] = _clamp(_as_int(cfg.get("profile_min_samples"), 15), 5, 200)
     cfg["profile_prompt_lines"] = _clamp(_as_int(cfg.get("profile_prompt_lines"), 4), 0, 12)
     # 晚安：只做形式校验，具体时间解析在 botlib/night.py（写错退回 23:30）。

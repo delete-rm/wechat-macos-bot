@@ -100,6 +100,8 @@ RUNTIME_DATA_FILES = (
     "kb_glance.json",
     "kb_bulletin.json",
     "notice.json",
+    "copilot_drafts.json",
+    "remote_approvals.json",
 )
 
 MARKET_INDEX_URL = (

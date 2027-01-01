@@ -824,3 +824,163 @@ def send_card(cfg, headers, raw, transport):
         "state": outcome.state,
         "bytes": len(png),
     }
+
+
+def copilot(cfg, headers, raw, book, send_fn=None):
+    """影子副驾草稿箱接口（POST /control/copilot）：list / approve / reject。"""
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "list").strip().lower()
+    if action == "list":
+        status = str(payload.get("status") or "pending").strip().lower()
+        limit = int(payload.get("limit") or 30)
+        return {"ok": True, "items": book.list(status=status, limit=limit)}
+    draft_id = str(payload.get("id") or "").strip()
+    if not draft_id:
+        raise ControlError("id 不能为空")
+    if action == "reject":
+        res = book.reject(draft_id)
+        if not res.get("ok"):
+            raise ControlError(res.get("error") or "驳回失败", 404)
+        return res
+    if action == "approve":
+        res = book.approve(
+            draft_id,
+            variant_index=int(payload.get("variant_index") or 0),
+            custom_text=str(payload.get("text") or ""),
+            send_fn=send_fn,
+        )
+        if not res.get("ok"):
+            raise ControlError(res.get("error") or "审批发送失败", 400)
+        return res
+    raise ControlError("action 只能是 list、approve 或 reject")
+
+
+def crm(cfg, headers, raw, *, facts=None, followups=None, brain=None, semantic=None, profiles=None):
+    """以人为中心的私人记忆图谱接口（POST /control/crm）：list / card / whisper。"""
+    from . import crm as crm_mod
+
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "list").strip().lower()
+    if action == "list":
+        limit = int(payload.get("limit") or 30)
+        return {"ok": True, "people": crm_mod.list_people(facts=facts, followups=followups, limit=limit)}
+    person = str(payload.get("person") or "").strip()
+    if not person:
+        raise ControlError("person 不能为空")
+    card = crm_mod.build_person_card(
+        person,
+        facts=facts,
+        followups=followups,
+        brain=brain,
+        semantic=semantic,
+        profiles=profiles,
+        chat_key=str(payload.get("chat_key") or ""),
+    )
+    if action == "whisper":
+        return {"ok": True, "person": person, "whisper": card.get("whisper") or ""}
+    if action == "card":
+        return {"ok": True, "card": card, "text": crm_mod.render_person_text(card)}
+    raise ControlError("action 只能是 list、card 或 whisper")
+
+
+def remote(cfg, headers, raw, *, approvals=None, transport=None):
+    """随身 Mac 远程指挥台接口（POST /control/remote）：只读查状态/搜文件 + 二次确认审批流。"""
+    from . import remote_ops as remote_mod
+
+    _authorize(cfg, headers)
+    if not cfg.get("remote_ops_enabled", False):
+        raise ControlError("remote_ops_enabled 未开启", 403)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "status").strip().lower()
+    if action == "status":
+        return remote_mod.system_status(cfg)
+    if action == "tail_log":
+        return {"ok": True, "log": remote_mod.tail_bot_log(cfg, lines=int(payload.get("lines") or 20))}
+    if action == "find_files":
+        keyword = str(payload.get("keyword") or "").strip()
+        if not keyword:
+            raise ControlError("keyword 不能为空")
+        return {"ok": True, "files": remote_mod.find_files(cfg, keyword, limit=int(payload.get("limit") or 10))}
+    if approvals is None:
+        raise ControlError("审批簿未初始化", 500)
+    if action == "list":
+        return {"ok": True, "items": approvals.list(status=str(payload.get("status") or "pending"))}
+    if action == "request_send_file":
+        query = str(payload.get("path") or payload.get("query") or "").strip()
+        roots = remote_mod.allowed_roots(cfg)
+        ok, real_or_err = remote_mod.is_safe_path(query, roots)
+        if not ok:
+            hits = remote_mod.find_files(cfg, query, limit=1)
+            if not hits:
+                raise ControlError(f"未找到可安全访问的文件：{real_or_err}", 403)
+            real_or_err = hits[0]["path"]
+        if not os.path.isfile(real_or_err):
+            raise ControlError("目标不是普通文件", 400)
+        size = os.path.getsize(real_or_err)
+        if size > remote_mod.MAX_FILE_BYTES:
+            raise ControlError("文件超过 20MB 上限", 400)
+        target = str(payload.get("target") or cfg.get("admin_target") or "").strip()
+        if target.startswith(("user:", "group:")):
+            target = target.split(":", 1)[1].strip()
+        if not target:
+            raise ControlError("未指定接收目标（target 或 admin_target）", 400)
+        ticket = approvals.request(
+            action="send_local_file",
+            summary=f"发送本机文件 {os.path.basename(real_or_err)} ({size}B) -> {target}",
+            params={"path": real_or_err, "target": target, "name": os.path.basename(real_or_err)},
+            requester=str(payload.get("actor") or "control"),
+        )
+        return {"ok": True, "ticket": ticket, "prompt": remote_mod.format_confirm_prompt(ticket)}
+    if action == "confirm":
+        ticket_id = str(payload.get("id") or "").strip()
+        if not ticket_id:
+            raise ControlError("id 不能为空")
+
+        def _exec(ticket):
+            if ticket.get("action") == "send_local_file":
+                p = ticket.get("params") or {}
+                ok, real = remote_mod.is_safe_path(p.get("path") or "", remote_mod.allowed_roots(cfg))
+                if not ok:
+                    return {"ok": False, "error": real}
+                with open(real, "rb") as fh:
+                    b64 = base64.b64encode(fh.read()).decode("ascii")
+                if transport is None:
+                    return {"ok": False, "error": "transport 未就绪"}
+                out = transport.send_media(
+                    p.get("target"),
+                    file_base64=b64,
+                    file_name=p.get("name") or os.path.basename(real),
+                )
+                return {"ok": bool(out.ok), "detail": out.state, "error": "" if out.ok else out.detail}
+            return {"ok": False, "error": f"不支持的远程动作：{ticket.get('action')}"}
+
+        res = approvals.confirm(ticket_id, actor=str(payload.get("actor") or "control"), executor=_exec)
+        if not res.get("ok"):
+            raise ControlError(res.get("error") or "确认执行失败", 400)
+        return res
+    if action == "cancel":
+        ticket_id = str(payload.get("id") or "").strip()
+        res = approvals.cancel(ticket_id)
+        if not res.get("ok"):
+            raise ControlError(res.get("error") or "取消失败", 404)
+        return res
+    raise ControlError("不支持的 remote action")
+
+
+def channels(cfg, headers, raw, *, hub):
+    """可插拔多通道适配层接口（POST /control/channels）：status / ingest。"""
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "status").strip().lower()
+    if action == "status":
+        return hub.status()
+    if action == "ingest":
+        channel_name = str(payload.get("channel") or "external").strip()
+        event = payload.get("event") if isinstance(payload.get("event"), dict) else payload
+        res = hub.ingest(channel_name, event)
+        if not res.get("ok"):
+            raise ControlError(res.get("error") or "事件入脑失败", 400)
+        return res
+    raise ControlError("action 只能是 status 或 ingest")

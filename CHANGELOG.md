@@ -1,5 +1,28 @@
 # 更新日志
 
+## 0.12.0 · 个人数字外脑与影子副驾（Local-First Personal Life OS）
+
+从「被动聊天机器人」正式升维为 **100% 本地优先的个人数字外脑**：引入影子副驾草稿审批、以人为中心的私人记忆图谱（Personal CRM）、随身 Mac 远程指挥台（两级安全审批）与可插拔多通道适配层。
+
+### 新增能力
+
+- **影子副驾 · 草稿审批模式（`botlib/copilot.py` + `POST /control/copilot`）**：
+  - 支持按 `off / groups / private / list / all` 策略拦截即将发出的回复（始终放行管理员私聊控制会话，避免审批死锁）；
+  - 零额外延迟生成「标准 / 简短 / 礼貌」多语气草稿落盘到 `copilot_drafts.json`，可选悄悄话通知管理员；
+  - 管理员可在微信私聊直接说「草稿」「发送 D1」「发送 D1 2」「发送 D1 改成 …」「忽略 D1」，或通过 `/control/copilot` 在控制台审批发送。
+- **以人为中心的私人记忆图谱（`botlib/crm.py` + `POST /control/crm`）**：
+  - 聚合 `FactBook`（结构化事实与旧值变更历史）、`FollowUpBook`（我答应的 / TA 答应的承诺账本）、`SemanticIndex` / `Brain`（语义上下文）与 `ProfileBook`，一键生成人物记忆卡片与 1–2 句「聊前小纸条」；
+  - 管理员私聊支持「人物列表」「关系图谱」「查人 名字」「人物卡片 名字」（可直发高清深色 PNG 卡片图）。
+- **随身 Mac 远程指挥台（`botlib/remote_ops.py` + `POST /control/remote`）**：
+  - 默认关闭（`remote_ops_enabled=False`），严格限管理员显式启用，绝不支持任意 shell eval；
+  - 只读动作（`mac状态` / `看日志` 脱敏 / `找文件` 白名单目录）立即可查；外发本机文件等敏感动作强制走 5 分钟 TTL 编号二次确认（`#R1` → 同管理员回复「确认 R1」才放行），永久封禁 `.ssh` / `.gnupg` / `.aws` / `.env` / `bot_config.json` / 密钥文件。
+- **可插拔多通道适配层（`botlib/channel.py` + `POST /control/channels`）**：
+  - 抽象统一 `UnifiedEvent`、`ChannelAdapter`、`OneBotChannelAdapter`、`WebhookChannelAdapter` 与 `ChannelHub`；
+  - 外部通道（如 iMessage / Telegram / 飞书 / Obsidian 本地桥）可通过 `/control/channels` (`action=ingest`) 将标准化事件汇入同一套本地 `Brain + SemanticIndex + FactBook`，实现跨通道记忆共享。
+- **设置表单与隐私门禁（`gui/schema.py` + `.gitignore` + `tools/check_release.py`）**：
+  - Web 与 macOS 原生 App 设置新增「个人数字外脑（Life OS）」分组（6 项可视化配置）；
+  - 将 `copilot_drafts.json`、`remote_approvals.json` 纳入 `.gitignore` 与 `RUNTIME_DATA_FILES` 发布隐私门禁。
+
 ## 0.11.1 · 修复 macOS 卡片图倒置与图片索引回填导入错误
 
 ### 修复

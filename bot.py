@@ -84,6 +84,10 @@ from botlib import forward as forward_mod
 from botlib import semantic as semantic_mod
 from botlib import social as social_mod
 from botlib import urlread as urlread_mod
+from botlib import copilot as copilot_mod
+from botlib import crm as crm_mod
+from botlib import remote_ops as remote_ops_mod
+from botlib import channel as channel_mod
 from botlib import brain as brain_mod
 from botlib import digest as digest_mod
 from botlib import followup as followup_mod
@@ -544,6 +548,9 @@ WEEKLY_PUSH = weeklypush_mod.WeeklyState(os.path.join(STATE_DIR, "weekly_push.js
 OCR_CACHE = ocrcache_mod.OcrCache(os.path.join(STATE_DIR, "ocr_cache"))
 # 用量账本：每次模型调用的 token 与花费。只存数字，不存 prompt。
 USAGE = usage_mod.UsageBook(os.path.join(STATE_DIR, "usage.db"))
+# 个人数字外脑（Life OS）：影子副驾草稿箱与随身 Mac 远程确认簿。
+COPILOT = copilot_mod.CopilotBook(os.path.join(STATE_DIR, "copilot_drafts.json"))
+REMOTE_APPROVALS = remote_ops_mod.ApprovalBook(os.path.join(STATE_DIR, "remote_approvals.json"))
 # 轮次透视：每轮上下文各块多长、模型等了多久。只存长度，不存正文。
 TRACE = trace_mod.Trace(os.path.join(STATE_DIR, "trace.jsonl"))
 # 今日已花：启动时读一次，之后每次调用累加，避免每轮都查库。
@@ -592,6 +599,13 @@ TRANSPORT = OneBotTransport(
     timeout_seconds=CFG["send_timeout_seconds"],
     ledger=LEDGER,
 )
+CHANNEL_HUB = channel_mod.ChannelHub(
+    brain=BRAIN,
+    semantic=SEMANTIC,
+    facts=FACTS,
+    followups=FOLLOWUPS,
+)
+CHANNEL_HUB.register(channel_mod.OneBotChannelAdapter(TRANSPORT))
 
 LOCK = threading.Lock()
 LAST_REPLY = {}
@@ -2064,6 +2078,135 @@ def _maybe_admin_command(window_key, head, messages):
     if not admin or str(head.get("user_id") or "") != admin:
         return ""
     text = _archive_query(messages)
+    # 1) 影子副驾审批指令（发送 D1 / 忽略 D1 / 草稿）
+    cop_cmd = copilot_mod.parse_admin_command(text)
+    if cop_cmd:
+        if cop_cmd["action"] == "list":
+            pending = COPILOT.list(status="pending", limit=8)
+            if not pending:
+                return "当前没有待审批的影子副驾草稿。"
+            lines = [f"待审批草稿（共 {len(pending)} 条）："]
+            for d in pending:
+                v0 = (d.get("variants") or [{}])[0].get("text") or ""
+                lines.append(f"- #{d['id']} [{d.get('chat_name')}] {v0[:48]}")
+            lines.append("回复「发送 D1」/「发送 D1 2」/「忽略 D1」处理。")
+            return "\n".join(lines)
+        if cop_cmd["action"] == "reject":
+            res = COPILOT.reject(cop_cmd["id"])
+            return f"已忽略草稿 {cop_cmd['id']}。" if res.get("ok") else str(res.get("error"))
+        if cop_cmd["action"] == "approve":
+            res = COPILOT.approve(
+                cop_cmd["id"],
+                variant_index=cop_cmd.get("variant_index", 0),
+                custom_text=cop_cmd.get("custom_text", ""),
+                send_fn=lambda tgt, body, at_list=None, chat_type="private": TRANSPORT.send(
+                    tgt, body, at_list=at_list or [], confirm_seconds=CFG["echo_confirm_seconds"]
+                ),
+            )
+            if res.get("ok"):
+                d = res["draft"]
+                return f"已发出草稿 {d['id']} 到 {d.get('chat_name') or d.get('target')}。"
+            return str(res.get("error") or "审批发送失败")
+
+    # 2) 私人记忆图谱（查人 小明 / 人物卡片 小明 / 人物列表）
+    crm_cmd = crm_mod.parse_admin_command(text)
+    if crm_cmd:
+        if crm_cmd["action"] == "list":
+            people = crm_mod.list_people(facts=FACTS, followups=FOLLOWUPS, limit=12)
+            if not people:
+                return "本地记忆图谱里还没有记录到联系人事实或承诺。"
+            lines = ["📒 本地人物记忆图谱："]
+            for p in people:
+                lines.append(
+                    f"- {p['person']}（事实 {p['facts_count']} · 变更 {p['changes_count']} · 待办承诺 {p['commitments_count']}）"
+                )
+            lines.append("说「查人 名字」看详情，「人物卡片 名字」直发深色高清卡片图。")
+            return "\n".join(lines)
+        if crm_cmd["action"] == "card":
+            card = crm_mod.build_person_card(
+                crm_cmd["person"],
+                facts=FACTS,
+                followups=FOLLOWUPS,
+                brain=BRAIN,
+                semantic=SEMANTIC,
+                profiles=PROFILE,
+            )
+            if crm_cmd.get("as_image") and CFG.get("card_reply_enabled", True):
+                png = cardrender_mod.render_digest_card(
+                    title=f"人物记忆卡片 · {card['person']}",
+                    subtitle=card.get("whisper") or "本地个人记忆图谱",
+                    sections=crm_mod.render_person_digest_sections(card),
+                    footer="wechat-macos-bot · Personal CRM",
+                )
+                if png:
+                    try:
+                        TRANSPORT.send_media(
+                            admin, image_base64=base64.b64encode(png).decode("ascii")
+                        )
+                    except Exception:
+                        log("[crm] 发送人物卡片图失败:", traceback.format_exc(limit=2))
+            return crm_mod.render_person_text(card)
+
+    # 3) 随身 Mac 远程指挥台（需显式开启 remote_ops_enabled）
+    rem_cmd = remote_ops_mod.parse_admin_command(text)
+    if rem_cmd:
+        if not CFG.get("remote_ops_enabled", False):
+            return "随身 Mac 远程指挥台默认关闭；如需开启，请在设置「个人数字外脑」中打开 remote_ops_enabled。"
+        if rem_cmd["action"] == "sys_status":
+            st = remote_ops_mod.system_status(CFG)
+            load = ", ".join(str(x) for x in (st.get("loadavg") or [])) or "未知"
+            return (
+                f"🖥 本机状态：负载 [{load}] · 可用磁盘 {st['disk_free_gb']}GB / {st['disk_total_gb']}GB\n"
+                f"白名单目录数：{st['roots_count']} · 待确认远程工单：{len(REMOTE_APPROVALS.list())}"
+            )
+        if rem_cmd["action"] == "tail_log":
+            snippet = remote_ops_mod.tail_bot_log(CFG, lines=rem_cmd.get("lines", 15))
+            return "📄 脱敏日志：\n" + snippet[-1200:]
+        if rem_cmd["action"] == "find_files":
+            hits = remote_ops_mod.find_files(CFG, rem_cmd["keyword"], limit=8)
+            if not hits:
+                return f"白名单目录内未找到包含「{rem_cmd['keyword']}」的安全文件。"
+            lines = [f"🔍 找到 {len(hits)} 个文件："]
+            for h in hits:
+                lines.append(f"- {h['name']} ({round(h['size']/1024, 1)}KB)")
+            lines.append("如需传回微信，请回复「发文件给我 文件名」（会走二次确认）。")
+            return "\n".join(lines)
+        if rem_cmd["action"] == "request_send_file":
+            hits = remote_ops_mod.find_files(CFG, rem_cmd["query"], limit=1)
+            if not hits:
+                return f"未在白名单目录找到可安全外发的文件：{rem_cmd['query']}"
+            hit = hits[0]
+            if hit["size"] > remote_ops_mod.MAX_FILE_BYTES:
+                return f"文件 {hit['name']} 超过 20MB 安全上限，已拒绝。"
+            ticket = REMOTE_APPROVALS.request(
+                action="send_local_file",
+                summary=f"发送本机文件 {hit['name']} ({round(hit['size']/1024, 1)}KB) 到当前会话",
+                params={"path": hit["path"], "target": admin, "name": hit["name"]},
+                requester=admin,
+            )
+            return remote_ops_mod.format_confirm_prompt(ticket)
+        if rem_cmd["action"] == "confirm":
+            def _exec_remote(ticket):
+                if ticket.get("action") == "send_local_file":
+                    p = ticket.get("params") or {}
+                    ok, real = remote_ops_mod.is_safe_path(p.get("path") or "", remote_ops_mod.allowed_roots(CFG))
+                    if not ok:
+                        return {"ok": False, "error": real}
+                    with open(real, "rb") as fh:
+                        b64 = base64.b64encode(fh.read()).decode("ascii")
+                    out = TRANSPORT.send_media(
+                        p.get("target"),
+                        file_base64=b64,
+                        file_name=p.get("name") or os.path.basename(real),
+                    )
+                    return {"ok": bool(out.ok), "detail": out.state, "error": "" if out.ok else out.detail}
+                return {"ok": False, "error": "未知远程动作"}
+            res = REMOTE_APPROVALS.confirm(rem_cmd["id"], actor=admin, executor=_exec_remote)
+            return f"已执行确认单 {rem_cmd['id']}。" if res.get("ok") else str(res.get("error"))
+        if rem_cmd["action"] == "cancel":
+            res = REMOTE_APPROVALS.cancel(rem_cmd["id"])
+            return f"已取消确认单 {rem_cmd['id']}。" if res.get("ok") else str(res.get("error"))
+
     command = commands_mod.parse(text)
     if not command:
         return ""
@@ -3343,6 +3486,30 @@ def handle_turn(window_key, messages, source):
         log("[recall] 本轮所有触发消息都已撤回，放弃发送")
         return
 
+    # 影子副驾（Shadow Copilot）：命中的会话不直接发出，先存多语气草稿等待管理员审批。
+    if copilot_mod.should_intercept(CFG, window_key=window_key, target=target, chat_type=chat_type):
+        with TURN_EFFECTS_LOCK:
+            TURN_EFFECTS.pop(window_key, None)
+        draft = COPILOT.create(
+            window_key=window_key,
+            target=target,
+            chat_type=chat_type,
+            chat_name=_chat_name(head) or target,
+            reply_text=reply,
+            trigger_text=_archive_query(messages),
+            at_list=list(at_list or []),
+        )
+        log(f"[copilot] 已拦截为草稿 #{draft['id']} -> {draft['chat_name']} ({len(draft['variants'])} 备选)")
+        admin_tgt = str(CFG.get("admin_target") or "").strip()
+        if admin_tgt.startswith(("user:", "group:")):
+            admin_tgt = admin_tgt.split(":", 1)[1].strip()
+        if CFG.get("copilot_notify_admin", True) and admin_tgt and admin_tgt != target:
+            try:
+                TRANSPORT.send(admin_tgt, copilot_mod.format_admin_preview(draft), confirm_seconds=0)
+            except Exception:
+                log("[copilot] 通知管理员草稿失败:", traceback.format_exc(limit=2))
+        return
+
     # 换成语音条：只在配置允许时尝试，而且失败必须退回文字——
     # 宁可对方看到一句文字，也不能因为 TTS 挂了让这条回复彻底消失。
     voice_note = None
@@ -4162,6 +4329,54 @@ class Handler(BaseHTTPRequestHandler):
             self._control_call(
                 lambda cfg, headers, raw: control_mod.send_card(
                     cfg, headers, raw, TRANSPORT
+                )
+            )
+            return
+        if path == "/control/copilot":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.copilot(
+                    cfg,
+                    headers,
+                    raw,
+                    COPILOT,
+                    send_fn=lambda tgt, body, at_list=None, chat_type="private": TRANSPORT.send(
+                        tgt, body, at_list=at_list or [], confirm_seconds=CFG["echo_confirm_seconds"]
+                    ),
+                )
+            )
+            return
+        if path == "/control/crm":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.crm(
+                    cfg,
+                    headers,
+                    raw,
+                    facts=FACTS,
+                    followups=FOLLOWUPS,
+                    brain=BRAIN,
+                    semantic=SEMANTIC,
+                    profiles=PROFILE,
+                )
+            )
+            return
+        if path == "/control/remote":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.remote(
+                    cfg,
+                    headers,
+                    raw,
+                    approvals=REMOTE_APPROVALS,
+                    transport=TRANSPORT,
+                )
+            )
+            return
+        if path == "/control/channels":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.channels(
+                    cfg,
+                    headers,
+                    raw,
+                    hub=CHANNEL_HUB,
                 )
             )
             return

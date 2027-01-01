@@ -1420,6 +1420,55 @@ GROUPS = [
         ],
     },
     {
+        "id": "lifeos",
+        "title": "个人数字外脑（Life OS）",
+        "fields": [
+            {
+                "key": "copilot_mode",
+                "label": "影子副驾草稿模式",
+                "type": "select",
+                "options": [
+                    {"value": "off", "label": "关闭（直接自动回复）"},
+                    {"value": "groups", "label": "仅群聊走草稿审批"},
+                    {"value": "private", "label": "仅私聊走草稿审批"},
+                    {"value": "list", "label": "仅指定会话走草稿审批"},
+                    {"value": "all", "label": "全部会话走草稿审批"},
+                ],
+                "help": "开启后 AI 先起草多语气回复并存进草稿箱，由管理员在微信回复「发送 D1」或控制台确认后再发出，彻底避免社死。",
+            },
+            {
+                "key": "copilot_chats",
+                "label": "影子副驾指定会话",
+                "type": "text",
+                "help": "当上方选择「仅指定会话」时生效，逗号分隔的群 ID 或 wxid。",
+            },
+            {
+                "key": "copilot_notify_admin",
+                "label": "新草稿悄悄话通知管理员",
+                "type": "boolean",
+                "help": "影子副驾生成新草稿时，私聊通知 admin_target 预览备选语气并快捷审批。",
+            },
+            {
+                "key": "crm_whisper_enabled",
+                "label": "人物记忆卡片与聊前小纸条",
+                "type": "boolean",
+                "help": "聚合 FactBook、承诺账本与语义记忆，支持管理员私聊「查人 名字」「人物卡片 名字」及 /control/crm 查询。",
+            },
+            {
+                "key": "remote_ops_enabled",
+                "label": "随身 Mac 远程指挥台",
+                "type": "boolean",
+                "help": "默认关闭。开启后允许管理员私聊查本机状态/脱敏日志/白名单搜文件；发送本机文件强制走 5 分钟编号二次确认。",
+            },
+            {
+                "key": "remote_ops_roots",
+                "label": "远程文件搜索白名单目录",
+                "type": "text",
+                "help": "逗号分隔的允许搜索目录；留空默认 ~/Desktop,~/Documents,~/Downloads，永久封禁 .ssh / .env / 密钥类文件。",
+            },
+        ],
+    },
+    {
         "id": "advanced",
         "title": "高级",
         "fields": [
