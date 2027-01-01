@@ -47,6 +47,7 @@ from botlib import outguard as outguard_mod
 from botlib import pacing as pacing_mod
 from botlib import imgcache as imgcache_mod
 from botlib import imageindex as imageindex_mod
+from botlib import media as media_mod
 from botlib.outbox import Outbox
 from botlib import websearch as websearch_mod
 from botlib import messages as messages_mod
@@ -2777,6 +2778,14 @@ def _maybe_notice(window_key, messages):
     return notice_mod.render_latest(NOTICES, window_key)
 
 
+# 「定了的事后来有没有下文」
+_ONTRACK_QUERY = re.compile(
+    r"(?:定了|定下来|说好|约定|答应).{0,6}(?:做了|兑现|下文|完成|怎么样|进展)|"
+    r"(?:有没有|哪些).{0,4}(?:没兑现|没下文|落了|断了)|"
+    r"(?:兑现|跟进).{0,4}(?:情况|核查|清单)"
+)
+
+
 def _maybe_ontrack(window_key, messages):
     """「定了的事后来做了吗 / 有没有没下文的事」：本地核查。"""
     if not CFG.get("ontrack_enabled", True):
@@ -3895,7 +3904,10 @@ def flush_turn(window_key):
         messages = PENDING.pop(window_key, [])
         COALESCE_TIMERS.pop(window_key, None)
     if messages:
-        handle_turn(window_key, messages, "event")
+        try:
+            handle_turn(window_key, messages, "event")
+        except Exception:
+            log("[turn] 处理异常:", traceback.format_exc(limit=6))
 
 
 # ---------------------------------------------------------------- 归档巡检
@@ -5813,10 +5825,3 @@ if __name__ == "__main__":
         print(json.dumps(status(), ensure_ascii=False, indent=2))
         sys.exit(0)
     main()
-
-# 「定了的事后来有没有下文」
-_ONTRACK_QUERY = re.compile(
-    r"(?:定了|定下来|说好|约定|答应).{0,6}(?:做了|兑现|下文|完成|怎么样|进展)|"
-    r"(?:有没有|哪些).{0,4}(?:没兑现|没下文|落了|断了)|"
-    r"(?:兑现|跟进).{0,4}(?:情况|核查|清单)"
-)

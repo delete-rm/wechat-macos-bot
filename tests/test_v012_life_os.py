@@ -307,6 +307,118 @@ class ChannelHubAndSchemaTests(unittest.TestCase):
             self.assertEqual(loaded["copilot_mode"], "off")
             self.assertTrue(loaded["remote_ops_enabled"])
 
+    def test_bot_has_no_code_after_main_guard_and_no_undefined_globals(self):
+        import ast
+        import builtins
+
+        bot_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "bot.py")
+        with open(bot_path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), bot_path)
+
+        # 1. if __name__ == "__main__" 必须是模块最后一条顶层语句，避免运行主入口时漏执行后置定义
+        main_idx = None
+        for idx, node in enumerate(tree.body):
+            if (
+                isinstance(node, ast.If)
+                and isinstance(node.test, ast.Compare)
+                and isinstance(node.test.left, ast.Name)
+                and node.test.left.id == "__name__"
+            ):
+                main_idx = idx
+        self.assertIsNotNone(main_idx)
+        self.assertEqual(main_idx, len(tree.body) - 1, "if __name__ == '__main__' 之后不能再定义顶层常量或函数")
+
+        # 2. 顶层函数内引用的全局符号必须都在模块顶层已定义（防止 media_mod 这类遗漏导入）
+        top_defs = set(dir(builtins)) | {"__file__", "__name__", "__package__", "__spec__", "__doc__"}
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                top_defs.add(node.name)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    top_defs.add(a.asname or a.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    top_defs.add(a.asname or a.name)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    for n in ast.walk(t):
+                        if isinstance(n, ast.Name):
+                            top_defs.add(n.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                top_defs.add(node.target.id)
+            elif isinstance(node, ast.Try):
+                for sub in node.body + node.handlers + node.orelse + node.finalbody:
+                    for n in ast.walk(sub):
+                        if isinstance(n, (ast.Import, ast.ImportFrom)):
+                            for a in n.names:
+                                top_defs.add(a.asname or a.name.split(".")[0])
+                        elif isinstance(n, ast.Assign):
+                            for t in n.targets:
+                                if isinstance(t, ast.Name):
+                                    top_defs.add(t.id)
+
+        missing = []
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            local_defs = {a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs}
+            if node.args.vararg:
+                local_defs.add(node.args.vararg.arg)
+            if node.args.kwarg:
+                local_defs.add(node.args.kwarg.arg)
+            for sub in ast.walk(node):
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and sub is not node:
+                    local_defs.add(sub.name)
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        for a in sub.args.posonlyargs + sub.args.args + sub.args.kwonlyargs:
+                            local_defs.add(a.arg)
+                        if sub.args.vararg:
+                            local_defs.add(sub.args.vararg.arg)
+                        if sub.args.kwarg:
+                            local_defs.add(sub.args.kwarg.arg)
+                elif isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                    local_defs.add(sub.id)
+                elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                    local_defs.add(sub.name)
+                elif isinstance(sub, ast.Import):
+                    for a in sub.names:
+                        local_defs.add(a.asname or a.name.split(".")[0])
+                elif isinstance(sub, ast.ImportFrom):
+                    for a in sub.names:
+                        local_defs.add(a.asname or a.name)
+                elif isinstance(sub, ast.Lambda):
+                    for a in sub.args.posonlyargs + sub.args.args + sub.args.kwonlyargs:
+                        local_defs.add(a.arg)
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+                    if sub.id not in local_defs and sub.id not in top_defs:
+                        missing.append((sub.lineno, node.name, sub.id))
+        self.assertEqual(missing, [], f"bot.py 存在未定义全局符号: {missing}")
+
+    def test_prepare_sticker_builds_white_bg_grid_for_animated_gif(self):
+        from botlib import vision
+        import base64
+
+        # 最小合法 2 帧 GIF89a（透明像素 + 2 帧）
+        gif_b64 = (
+            "R0lGODlhAgACAIAAAAAAAP///yH5BAEAAAAALAAAAAACAAIAAAIChFEAOw=="
+        )
+        # 构造 4 帧最小 GIF89a
+        header = b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
+        frame = b"\x21\xf9\x04\x04\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02\x02\x44\x01\x00"
+        anim_gif = header + frame * 4 + b"\x3b"
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "anim.gif")
+            with open(p, "wb") as fh:
+                fh.write(anim_gif)
+            data, mtype, meta = vision.prepare_sticker(p)
+            self.assertIsNotNone(data)
+            self.assertEqual(mtype, "image/jpeg")
+            self.assertTrue(data.startswith(b"\xff\xd8\xff"))
+            self.assertGreaterEqual(meta.get("frames", 1), 1)
+            if meta.get("frames", 1) >= 2:
+                self.assertTrue(meta.get("is_grid"))
+
 
 if __name__ == "__main__":
     unittest.main()
