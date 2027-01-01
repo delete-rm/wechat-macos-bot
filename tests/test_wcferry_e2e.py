@@ -240,6 +240,7 @@ class BridgeToBotTests(unittest.TestCase):
 
     def test_image_then_text_reaches_model_and_reply_returns(self):
         bridge = self.bridge
+        before_speech = self.bot.LAST_SPEECH_AT
         # 1) 先发图（extra 指向真图，模拟已落盘）
         bridge.handle(E2EMsg(kind=3, msg_id="101", extra=self.image_path))
         # 2) 紧跟一句文字：桥必须保持到达顺序
@@ -273,6 +274,10 @@ class BridgeToBotTests(unittest.TestCase):
         self.assertEqual(kind, "text")
         self.assertEqual(receiver, "wxid_a")
         self.assertIn("收到", body)
+        # 等发送线程跑完收尾（更新 LAST_SPEECH_AT），避免后一条用例刚清零就被覆盖
+        settle = time.time() + 3.0
+        while time.time() < settle and self.bot.LAST_SPEECH_AT <= before_speech:
+            time.sleep(0.02)
 
     def test_unsigned_event_is_rejected(self):
         """桥的签名一旦算错，bot 必须 401，而不是静默收下。"""
