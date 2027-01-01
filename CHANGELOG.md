@@ -1,5 +1,43 @@
 # 更新日志
 
+## 0.10.0 · 从命令式机器人进化为智能体助手
+
+补齐聊天机器人最核心的 5 块智能与交互拼图：合并转发解析、按需网页/公众号总结、
+语义混合记忆检索与事实冲突归并、受控 OpenAI Tool Calling 工具循环，以及群聊情商避让与
+高清摘要卡片图直发。全部纯标准库 + Pillow（macOS 缺 Pillow 时原生 AppKit 兜底），零新增第三方依赖。
+
+### 新增能力
+
+- **微信合并转发解析（`botlib/forward.py` + `botlib/messages.py`）**：解析 `appmsg type=19` 里的
+  `<recorditem>`（兼容 HTML 多重转义与嵌套转发），还原说话人、时间与正文并注入上下文，
+  把一串聊天记录合并转给机器人即可直接出纪要、提待办、找结论（开关 `forward_parse_enabled`，默认开）。
+- **按需网页/公众号正文提取（`botlib/urlread.py`）**：仅在用户明确要求“总结/看看/读一下”或模型调用
+  `read_url` 工具时抓取，支持公众号 `#js_content` 与普通文章正文提取；内置严格 SSRF 防护（拦截本机、
+  RFC1918 内网、链路本地与重定向内网 IP）和 30 分钟内存缓存（开关 `url_read_enabled`，默认开）。
+- **语义混合记忆检索与事实冲突标注（`botlib/semantic.py` + `botlib/facts.py`）**：
+  - 本地 SQLite 向量索引（`<state_dir>/brain/semantic.sqlite`），内置零依赖 256 维离线概念簇 + n-gram 语义向量，
+    也支持配置 `embedding_model` 走云端 OpenAI 兼容 `/embeddings` 接口，与 `Brain` 做 RRF 混合重排；
+    零字面重合的问句（如“最近身体怎么样” → “腰间盘突出卧床”）也可稳定召回；
+  - `FactBook` 新增跨人语义搜索 `search()` 与旧值历史附注（`居住地：杭州（曾：上海）`）。
+- **受控 Tool Calling 工具循环（`botlib/llm.py` + `botlib/agent_tools.py`）**：
+  - 新增 `llm.complete_with_tools()`：支持限步（默认最多 3 步）、全链路 `privacy_mask` 脱敏，
+    遇到不支持 `tools` 的网关（HTTP 400/422/501）自动无感降级回普通对话；
+  - `agent_tools` 封装 8 个审计过的内置工具：`current_time`、`search_memory`、`search_kb`、`web_search`、
+    `read_url`、`add_reminder`、`render_card`、`react_multimodal`（开关 `agent_tools_enabled`）。
+- **群聊情商守卫、多模态表达与卡片图直发（`botlib/social.py` + `botlib/cardrender.py`）**：
+  - 群里非被 @ 的主动插话遇到吵架/敏感倾诉语境时自动回避，避免不合时宜插嘴；
+  - 到期生活事件（面试/看病/答辩/出差等）跟进补充温和不机械的话术提示；
+  - `cardrender.render_card_png()` 支持深/浅双色圆角摘要卡片图渲染（优先 Pillow，macOS 缺 Pillow 时自动走原生 AppKit 苹方字体），
+    配合 4.2.1 `uploadmsgimg` 直发手机端高清易读卡片图。
+
+### 实测
+
+| 项 | 结果 |
+| --- | --- |
+| 0.10.0 专项单测 | `tests/test_v010_agent_capabilities.py` + `test_win_imports.py` + `test_facts.py` **29/29 全绿、零告警** |
+| 4.2.1 摘要卡片图真机直发 | 渲染 89,986 B 深色卡片 PNG → 4.2.1 `uploadmsgimg` HTTP 200（2.40s），腾讯服务端 `[R3-RESP] img len=548 BaseResponse.Ret=0` |
+| 全量回归与 CI | Python **1282 项 0 failures / 0 errors**；Node **21/21 pass**；`tools/check_release.py` **7/7 通过**；原生 App 重编至 `0.10.0` |
+
 ## 0.9.11 · 4.2.1 视频与多片文件、零空转优化与 CI
 
 补齐微信 4.2.1（build `270627`）视频发送（`uploadvideo`）与多片文件实机验收，

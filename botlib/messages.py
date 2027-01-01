@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-from . import gate, pat as pat_mod, recall, stickers
+from . import forward as forward_mod, gate, pat as pat_mod, recall, stickers
 from . import uri as uri_mod
 from . import names as names_mod
 from .timeutil import to_seconds
@@ -456,10 +456,14 @@ def event_to_message(event, sticker_cache=""):
             label = f"[表情包:{'/'.join(names)}]" if names else "[表情包]"
             message["text"] = (message["text"] + " " + label).strip()
 
-    # 引用回复：onebot 把所有 appmsg 压成「[链接/文件]」，但引用既不是链接也不是文件。
-    # 不还原的话模型会真的以为有人发了个链接（实测它回了"这啥链接啊，我没点开"）。
-    quoted = quote_from_raw(raw)
-    if quoted:
+    # 合并转发聊天记录（appmsg type=19）：还原成可读条数并保留结构化记录，
+    # 供上层直接把记录喂给模型做总结/提待办，而不是压成「[链接/文件]」。
+    fwd = forward_mod.parse(raw)
+    quoted = "" if fwd else quote_from_raw(raw)
+    if fwd:
+        message["forward"] = fwd
+        message["text"] = forward_mod.short_label(fwd)
+    elif quoted:
         message["text"] = quoted
         message["quoted"] = True
     elif "[链接" in message["text"]:

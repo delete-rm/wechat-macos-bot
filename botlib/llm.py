@@ -523,20 +523,22 @@ class ModelUnavailable(RuntimeError):
     """主模型不可用，且没有可用备用模型时抛出，附带最后一次错误。"""
 
 
-def _post(cfg, messages, timeout):
+def _post(cfg, messages, timeout, tools=None):
     started = time.monotonic()
 
     def elapsed_ms():
         return (time.monotonic() - started) * 1000.0
 
-    body = json.dumps(
-        {
-            "model": cfg["model"],
-            "messages": messages,
-            "temperature": cfg.get("temperature", 0.8),
-            "max_tokens": cfg.get("max_tokens", 400),
-        }
-    ).encode("utf-8")
+    req_payload = {
+        "model": cfg["model"],
+        "messages": messages,
+        "temperature": cfg.get("temperature", 0.8),
+        "max_tokens": cfg.get("max_tokens", 400),
+    }
+    if tools:
+        req_payload["tools"] = tools
+        req_payload["tool_choice"] = "auto"
+    body = json.dumps(req_payload).encode("utf-8")
     url = str(cfg["api_base"]).rstrip("/") + "/chat/completions"
     request = urllib.request.Request(
         url,
@@ -568,7 +570,7 @@ def _post(cfg, messages, timeout):
         raise RuntimeError(f"模型接口超时或断开：{error}") from error
     try:
         choice = payload["choices"][0]
-        content = choice["message"]["content"]
+        content = choice["message"].get("content")
     except (KeyError, IndexError, TypeError) as error:
         _record_usage(None, cfg, elapsed_ms(), ok=False)
         raise RuntimeError(f"模型返回格式异常：{str(payload)[:200]}") from error
@@ -703,3 +705,144 @@ def complete_private(*, cfg, messages, timeout=120, chat_key=""):
         return privacy.restore(text, mapping)
     except Exception:
         return text
+
+
+def _post_with_fallback(cfg, messages, timeout, tools=None):
+    """复用主/备/本地模型熔断链发一次请求，返回 (payload, choice, content, used_cfg)。"""
+    chain = _fallback_chain(cfg) if cfg.get("llm_fallback_enabled", True) else []
+    last = None
+    local = local_cfg(cfg) if cfg.get("local_fallback_enabled", True) else None
+    candidates = [cfg] + chain + ([local] if local else [])
+    for candidate in candidates:
+        if _breaker_open(candidate):
+            _log(f"[llm] {candidate.get('model')} 正在冷却，跳过")
+            continue
+        try:
+            payload, choice, content = _post(candidate, messages, timeout, tools=tools)
+            _breaker_ok(candidate)
+            return payload, choice, content, candidate
+        except RuntimeError as error:
+            last = error
+            # 网关返回 400/422/501 不支持 tools 时，不要把模型记进熔断器。
+            if tools and any(code in str(error) for code in ("400", "422", "501")):
+                raise
+            _breaker_fail(candidate, error)
+    if last is None:
+        raise RuntimeError("所有模型都在熔断冷却中，暂时没有可用的模型")
+    if chain or local:
+        raise ModelUnavailable(
+            f"主模型和 {len(chain) + (1 if local else 0)} 个备用模型都失败，最后一次：{last}"
+        ) from last
+    raise last
+
+
+def complete_with_tools(
+    *,
+    cfg,
+    messages,
+    tools,
+    tool_executor,
+    max_steps=3,
+    timeout=120,
+    chat_key="",
+    max_tool_chars=1500,
+):
+    """受控 OpenAI-compatible Tool Calling 循环。
+
+    - 最多执行 max_steps 轮工具调用，防止死循环与失控烧 token；
+    - 网关不支持 tools（HTTP 400/422/501）时自动降级回普通 complete_private；
+    - 继承 privacy_mask 本地脱敏，工具结果同样脱敏后再交给云端模型。
+    """
+    if not tools or not callable(tool_executor):
+        return complete_private(cfg=cfg, messages=messages, timeout=timeout, chat_key=chat_key)
+
+    use_mask = bool(cfg.get("privacy_mask", True))
+    mapping = {}
+    if use_mask:
+        try:
+            convo, mapping = _mask_messages(messages)
+        except Exception:
+            convo = list(messages or [])
+            use_mask = False
+    else:
+        convo = list(messages or [])
+
+    steps = max(1, min(5, int(max_steps or 3)))
+    for _step in range(steps):
+        try:
+            payload, choice, content, used_cfg = _post_with_fallback(
+                cfg, convo, timeout, tools=tools
+            )
+        except RuntimeError as error:
+            if any(code in str(error) for code in ("400", "422", "501")):
+                _log(f"[tools] 模型或网关不支持 tool_calls，降级普通对话：{str(error)[:100]}")
+                return complete_private(cfg=cfg, messages=messages, timeout=timeout, chat_key=chat_key)
+            raise
+
+        msg = choice.get("message") or {}
+        tool_calls = msg.get("tool_calls") or []
+        if not tool_calls:
+            text = str(content or "").strip()
+            if not text:
+                raise EmptyReply(f"空回复（finish={choice.get('finish_reason')}, max_tokens={used_cfg.get('max_tokens', 400)}）")
+            if mapping:
+                try:
+                    from . import privacy
+                    text = privacy.restore(text, mapping)
+                except Exception:
+                    pass
+            return text
+
+        convo.append({
+            "role": "assistant",
+            "content": msg.get("content") or "",
+            "tool_calls": tool_calls,
+        })
+        for call in tool_calls[:4]:
+            call_id = str(call.get("id") or f"call_{_step}")
+            fn = call.get("function") or {}
+            name = str(fn.get("name") or "").strip()
+            raw_args = fn.get("arguments")
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) and raw_args.strip() else (raw_args or {})
+                if not isinstance(args, dict):
+                    args = {}
+            except ValueError:
+                args = {}
+            if mapping:
+                try:
+                    from . import privacy
+                    args = {
+                        k: (privacy.restore(v, mapping) if isinstance(v, str) else v)
+                        for k, v in args.items()
+                    }
+                except Exception:
+                    pass
+            try:
+                out = str(tool_executor(name, args) or "")
+            except Exception as error:
+                out = f"工具 {name} 执行失败：{error}"
+            out = out.strip()[:max_tool_chars] or "（无结果）"
+            if use_mask:
+                try:
+                    from . import privacy
+                    out, found = privacy.mask(out)
+                    mapping.update(found)
+                except Exception:
+                    pass
+            convo.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": name,
+                "content": out,
+            })
+
+    # 达到工具步数上限后做最后一次纯文本总结，避免无限调工具。
+    text = complete(cfg=cfg, messages=convo, timeout=timeout)
+    if mapping:
+        try:
+            from . import privacy
+            text = privacy.restore(text, mapping)
+        except Exception:
+            pass
+    return text

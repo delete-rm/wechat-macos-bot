@@ -182,6 +182,19 @@
           "engines": {
             "dsh": ">=0.1.7-alpha.1 <0.4.0-0"
           }
+        },
+        {
+          "version": "0.10.0",
+          "publishTimestamp": 1798796738,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/delete-rm/wechat-macos-bot",
+            "commit": "79f8a13ea63e6e17650cedf72dd52db8baf818c4",
+            "path": "dsh-onebot-control"
+          },
+          "engines": {
+            "dsh": ">=0.1.7-alpha.1 <0.4.0-0"
+          }
         }
       ]
     }

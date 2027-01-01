@@ -212,13 +212,49 @@ class FactBook:
         people = {item.get("subject") for item in items if item.get("subject")}
         return {"total": len(items), "people": len(people)}
 
-    def render(self, subject, limit=3):
-        """给模型注入用：一个人的几条确定事实，一行说完。"""
+    def render(self, subject, limit=3, include_history=True):
+        """给模型注入用：一个人的几条确定事实，一行说完；更新过的事实附注旧值防冲突。"""
         rows = self.list(subject, limit=limit)
         if not rows:
             return ""
-        parts = [f"{row.get('predicate')}：{row.get('object')}" for row in rows]
+        parts = []
+        for row in rows:
+            item = f"{row.get('predicate')}：{row.get('object')}"
+            hist = row.get("history") or []
+            if include_history and hist:
+                prev = str(hist[-1].get("object") or "").strip()
+                if prev and prev != row.get("object"):
+                    item += f"（曾：{prev}）"
+            parts.append(item)
         return f"{subject}（" + "；".join(parts) + "）"
+
+    def search(self, query, *, chat_key="", limit=5):
+        """按词面 + 语义向量联合检索事实（用于回答“谁住杭州/谁不吃香菜”等跨人提问）。"""
+        from . import semantic as sem_mod
+
+        q = str(query or "").strip()
+        if not q:
+            return []
+        q_vec = sem_mod.embed_offline(q)
+        with self._lock:
+            items = list(self._load().get("items") or [])
+        if chat_key:
+            items = [row for row in items if row.get("chat_key") in ("", str(chat_key))]
+        scored = []
+        for row in items:
+            text = f"{row.get('subject', '')} {row.get('predicate', '')} {row.get('object', '')} {row.get('source', '')}"
+            lex = 0.0
+            for field in (row.get("subject", ""), row.get("predicate", ""), row.get("object", "")):
+                if field and str(field) in q:
+                    lex += 0.6
+            sim = sem_mod.cosine(q_vec, sem_mod.embed_offline(text))
+            score = lex + sim
+            if score >= 0.25:
+                out = dict(row)
+                out["score"] = round(score, 4)
+                scored.append(out)
+        scored.sort(key=lambda r: (r["score"], r.get("updated_at") or 0), reverse=True)
+        return scored[: max(1, int(limit or 5))]
 
     def render_many(self, subjects, limit_each=3):
         """多个人各一行。空输入返回空串，调用方不用判断。"""

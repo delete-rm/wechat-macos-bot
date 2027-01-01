@@ -227,6 +227,21 @@ DEFAULTS = {
     "ontrack_days": 60,
     # 高危请求拦截：群里让 bot 发文件/转账/给密码时，明确拒绝而不是照做。
     "guard_enabled": True,
+    # 微信合并转发聊天记录解析（appmsg type=19）：还原记录给模型总结/提待办。
+    "forward_parse_enabled": True,
+    # 按需网页/公众号正文抓取：只在用户明确要求看/总结链接时抓取（带 SSRF 防护）。
+    "url_read_enabled": True,
+    # 语义混合记忆检索：零依赖离线概念向量 + 可选 /embeddings，与 Brain 做 RRF 融合。
+    "semantic_memory_enabled": True,
+    "embedding_model": "",
+    "embedding_api_base": "",
+    "embedding_api_key": "",
+    # 受控 Tool Calling 智能体工具循环（默认关；开启后允许模型自主查记忆/联网/读网页/设提醒/画卡片）。
+    "agent_tools_enabled": False,
+    "agent_tools_max_steps": 3,
+    # 群聊情商守卫与卡片图直发：避开冲突/敏感话题主动插嘴，并支持按需生成高清摘要卡片图。
+    "social_eq_enabled": True,
+    "card_reply_enabled": True,
     # 了解一个人：学他的处境和关注点（不是说话方式），和长期记忆分开注入。
     "profile_learning": True,
     # 少于这个条数不下结论。样本太少时任何"了解"都是编的。
@@ -541,6 +556,16 @@ def normalize(raw, base_dir="."):
     cfg["ontrack_enabled"] = bool(cfg.get("ontrack_enabled", True))
     cfg["ontrack_days"] = _clamp(_as_int(cfg.get("ontrack_days"), 60), 7, 365)
     cfg["guard_enabled"] = bool(cfg.get("guard_enabled", True))
+    cfg["forward_parse_enabled"] = bool(cfg.get("forward_parse_enabled", True))
+    cfg["url_read_enabled"] = bool(cfg.get("url_read_enabled", True))
+    cfg["semantic_memory_enabled"] = bool(cfg.get("semantic_memory_enabled", True))
+    cfg["embedding_model"] = str(cfg.get("embedding_model") or "").strip()
+    cfg["embedding_api_base"] = str(cfg.get("embedding_api_base") or "").strip()
+    cfg["embedding_api_key"] = str(cfg.get("embedding_api_key") or "").strip()
+    cfg["agent_tools_enabled"] = bool(cfg.get("agent_tools_enabled", False))
+    cfg["agent_tools_max_steps"] = _clamp(_as_int(cfg.get("agent_tools_max_steps"), 3), 1, 5)
+    cfg["social_eq_enabled"] = bool(cfg.get("social_eq_enabled", True))
+    cfg["card_reply_enabled"] = bool(cfg.get("card_reply_enabled", True))
     cfg["profile_min_samples"] = _clamp(_as_int(cfg.get("profile_min_samples"), 15), 5, 200)
     cfg["profile_prompt_lines"] = _clamp(_as_int(cfg.get("profile_prompt_lines"), 4), 0, 12)
     # 晚安：只做形式校验，具体时间解析在 botlib/night.py（写错退回 23:30）。

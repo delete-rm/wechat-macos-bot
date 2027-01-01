@@ -78,6 +78,12 @@ from botlib import assign as assign_mod
 from botlib import decisions as decisions_mod
 from botlib import commands as commands_mod
 from botlib import doctor as doctor_mod
+from botlib import agent_tools as agent_tools_mod
+from botlib import cardrender as cardrender_mod
+from botlib import forward as forward_mod
+from botlib import semantic as semantic_mod
+from botlib import social as social_mod
+from botlib import urlread as urlread_mod
 from botlib import brain as brain_mod
 from botlib import digest as digest_mod
 from botlib import followup as followup_mod
@@ -174,6 +180,16 @@ def _tlog(chat_key, record, raw_message=""):
             if raw_message:
                 entry["meta"] = str(raw_message)[:6000]
             BRAIN.index(chat_key, entry)
+            if CFG.get("semantic_memory_enabled", True) and str(entry.get("text") or "").strip():
+                doc_id = str(entry.get("message_id") or f"{chat_key}:{entry.get('ts')}")
+                SEMANTIC.upsert(
+                    doc_id,
+                    str(entry.get("text") or ""),
+                    chat_key=chat_key,
+                    ts=float(entry.get("ts") or time.time()),
+                    meta={"sender_name": str(entry.get("sender") or "")},
+                    cfg=CFG,
+                )
     except Exception:
         pass
 
@@ -500,6 +516,10 @@ OUTBOX = Outbox(ttl_seconds=600, max_items=20)
 RECENT = RecentLog(limit=500, ttl_seconds=900)
 # 本地第二大脑：跨会话可检索的档案。撤回原话/原图也留在这里。
 BRAIN = brain_mod.Brain(STATE_DIR)
+# 语义混合检索索引：离线概念向量 + 可选 /embeddings，与 Brain 倒排互补。
+SEMANTIC = semantic_mod.SemanticIndex(os.path.join(STATE_DIR, "brain", "semantic.sqlite"))
+TURN_EFFECTS = {}
+TURN_EFFECTS_LOCK = threading.Lock()
 # 未完成话题：从原话里抽承诺，到点主动问一次。
 FOLLOWUPS = followup_mod.FollowUpBook(os.path.join(STATE_DIR, "followups.json"))
 WATCHES = insight_mod.WatchBook(os.path.join(STATE_DIR, "watches.json"))
@@ -1161,6 +1181,36 @@ def reply_for_window(window, messages, first_turn):
     if images and CFG.get("image_ip_hint", True):
         block = vision_mod.IMAGE_IP_HINT.strip() + "\n\n" + block
 
+    # 合并转发聊天记录（appmsg type=19）：展开结构化对话喂给模型做总结/提待办。
+    if CFG.get("forward_parse_enabled", True):
+        fwd_blocks = []
+        for msg in messages or []:
+            if msg.get("forward"):
+                rendered = forward_mod.render_for_prompt(msg["forward"])
+                if rendered:
+                    fwd_blocks.append(rendered)
+        if fwd_blocks:
+            block += "\n\n" + "\n\n".join(fwd_blocks)
+
+    # 按需网页/公众号正文提取：只在用户明确要求看/总结链接时抓取（带 SSRF 防护）。
+    if CFG.get("url_read_enabled", True):
+        url_notes = []
+        for msg in messages or []:
+            m_text = str(msg.get("text") or "")
+            if urlread_mod.wants_read(m_text):
+                urls = urlread_mod.extract_urls(m_text)
+                if urls:
+                    try:
+                        fetched = urlread_mod.fetch_and_extract(urls[0])
+                        excerpt = urlread_mod.render_for_prompt(fetched, max_chars=1600)
+                        if excerpt:
+                            url_notes.append(excerpt)
+                            break
+                    except Exception:
+                        log("[urlread] 抓取失败:", traceback.format_exc(limit=2))
+        if url_notes:
+            block += "\n\n# 链接网页正文摘录（仅供参考）\n\n" + "\n---\n".join(url_notes)
+
     # 黑话/热梗/刚发生的事：模型的知识有截止时间，先查一次再答。
     # 判定在 websearch 里做得很窄（只在问"什么意思"时才搜），不会每条都联网。
     background = _background_search(messages)
@@ -1226,10 +1276,45 @@ def reply_for_window(window, messages, first_turn):
         trace_record = None
     # 预算接近上限时自动换便宜模型；到 100% 才硬停（在函数开头判断）。
     call_cfg = chat_cfg(getattr(window, "key", ""))
+    turn_effects = None
     try:
-        raw = llm.complete_private(
-            cfg=call_cfg, messages=prompt, chat_key=getattr(window, "key", "")
-        )
+        if CFG.get("agent_tools_enabled", False):
+            w_key = getattr(window, "key", "")
+            last_msg = (messages or [{}])[-1]
+            runner = agent_tools_mod.ToolRunner(
+                cfg=call_cfg,
+                chat_key=w_key,
+                target=w_key,
+                sender_name=str(last_msg.get("sender_name") or ""),
+                brain=BRAIN if CFG.get("brain_enabled", True) else None,
+                semantic_index=SEMANTIC if CFG.get("semantic_memory_enabled", True) else None,
+                facts=FACTS if CFG.get("facts_enabled", True) else None,
+                kb=KB if CFG.get("kb_enabled", True) else None,
+                websearch_fn=(
+                    (lambda q: websearch_mod.search_text(q, cfg=CFG))
+                    if hasattr(websearch_mod, "search_text") else None
+                ),
+            )
+            schemas = agent_tools_mod.tool_schemas(
+                allow_web=bool(CFG.get("web_search_enabled", True)),
+                allow_url=bool(CFG.get("url_read_enabled", True)),
+                allow_remind=False,
+                allow_card=bool(CFG.get("card_reply_enabled", True)),
+                allow_multimodal=True,
+            )
+            raw = llm.complete_with_tools(
+                cfg=call_cfg,
+                messages=prompt,
+                tools=schemas,
+                tool_executor=runner.execute,
+                max_steps=int(CFG.get("agent_tools_max_steps") or 3),
+                chat_key=w_key,
+            )
+            turn_effects = runner.effects
+        else:
+            raw = llm.complete_private(
+                cfg=call_cfg, messages=prompt, chat_key=getattr(window, "key", "")
+            )
     except llm.EmptyReply as error:
         # 推理模型会把 max_tokens 先花在 thinking 上。遇到这种情况把预算抬上去
         # 重试一次，而不是静默丢掉这条回复——用户看到的应该是"机器人在想"，
@@ -1241,6 +1326,9 @@ def reply_for_window(window, messages, first_turn):
             messages=prompt,
             chat_key=getattr(window, "key", ""),
         )
+    if turn_effects is not None and getattr(window, "key", ""):
+        with TURN_EFFECTS_LOCK:
+            TURN_EFFECTS[window.key] = turn_effects
     model_ms = round((time.time() - composed_at) * 1000)
 
     # 把这一轮出现过的名字交给清洗：模型偶尔会把「小王：」当成回复开头。
@@ -1311,12 +1399,35 @@ def _archive_context(messages, chat_key):
     if not query or not brain_mod.wants_archive(query):
         return ""
     try:
-        return BRAIN.context_for(
+        base_ctx = BRAIN.context_for(
             query,
             chat_key=chat_key,
             limit=int(CFG.get("brain_prompt_entries") or 4),
             max_chars=int(CFG.get("brain_prompt_chars") or 900),
         )
+        if not CFG.get("semantic_memory_enabled", True):
+            return base_ctx
+        extra_lines = []
+        sem_hits = SEMANTIC.search(
+            query,
+            chat_key=chat_key,
+            limit=int(CFG.get("brain_prompt_entries") or 4),
+            cfg=CFG,
+        )
+        for row in sem_hits:
+            txt = str(row.get("text") or "").strip()[:140]
+            if txt and txt not in (base_ctx or ""):
+                who = (row.get("meta") or {}).get("sender_name") or ""
+                extra_lines.append(f"- {who + '：' if who else ''}{txt}")
+        if CFG.get("facts_enabled", True):
+            for fact in FACTS.search(query, chat_key=chat_key, limit=3):
+                fline = f"- [事实] {fact.get('subject')} {fact.get('predicate')}：{fact.get('object')}"
+                if fline not in (base_ctx or ""):
+                    extra_lines.append(fline)
+        if not extra_lines:
+            return base_ctx
+        sem_block = "# 语义关联记忆（仅供参考）\n" + "\n".join(extra_lines[:4])
+        return (base_ctx + "\n\n" + sem_block).strip() if base_ctx else sem_block
     except Exception:
         log("[brain] 检索失败:", traceback.format_exc(limit=2))
         return ""
@@ -3162,6 +3273,13 @@ def handle_turn(window_key, messages, source):
         log(f"[guide] 新人指南 -> [{outcome.state}] {guide_text[:40]}")
         return
 
+    # 群聊情商守卫：非被 @ 的主动插话遇到冲突/吵架/敏感倾诉时，礼貌保持安静。
+    if chat_type == "group" and not is_at and CFG.get("social_eq_enabled", True):
+        quiet, why_quiet = social_mod.should_stay_quiet(messages, explicitly_addressed=False)
+        if quiet:
+            log(f"[social] {why_quiet}，跳过主动插话")
+            return
+
     token = object()
     with INFLIGHT_LOCK:
         INFLIGHT[window_key] = {"token": token, "messages": messages}
@@ -3223,6 +3341,40 @@ def handle_turn(window_key, messages, source):
     bubbles = 1
     if outcome is None:
         outcome, bubbles = _send_text_bubbles(target, reply, at_list, quote=head)
+
+    # 附带多模态输出（Tool Calling 生成的卡片图/表情包，或用户显式要求卡片图）。
+    with TURN_EFFECTS_LOCK:
+        effects = TURN_EFFECTS.pop(window_key, None)
+    if outcome and outcome.ok:
+        card_png = getattr(effects, "card_png", None) if effects else None
+        if not card_png and CFG.get("card_reply_enabled", True):
+            mod = social_mod.decide_modality(
+                messages, reply_text=reply, explicitly_addressed=is_at
+            )
+            if mod.get("action") == "card" and len(reply) >= 24:
+                bullets = [s.strip() for s in re.split(r"[；;\n。]+", reply) if s.strip()][:8]
+                if bullets:
+                    card_png = cardrender_mod.render_card_png(
+                        title=f"{_chat_name(head) or '摘要'} · 要点卡片",
+                        items=bullets,
+                    )
+        if card_png:
+            try:
+                c_out = TRANSPORT.send_media(
+                    target, image_base64=base64.b64encode(card_png).decode("ascii")
+                )
+                log(f"[card] 附发摘要卡片图 -> [{c_out.state}] ({len(card_png)}B)")
+            except Exception:
+                log("[card] 发送卡片图失败:", traceback.format_exc(limit=2))
+        sticker_hint = getattr(effects, "sticker_hint", "") if effects else ""
+        if sticker_hint:
+            try:
+                md5 = social_mod.pick_sticker_md5(STICKERS, sticker_hint)
+                if md5:
+                    s_out = TRANSPORT.send_face(target, md5, confirm_seconds=0)
+                    log(f"[social] 附发原生表情 -> [{s_out.state}] {md5[:8]}")
+            except Exception:
+                log("[social] 附发表情失败:", traceback.format_exc(limit=2))
     # 回复已经交给发送层（含 not-ready 进补发队列），接手的提问算处理过。
     release_handoff(window_key, sent=True)
 
@@ -4520,7 +4672,12 @@ def _followup_prompt(key):
             FOLLOWUPS.mark(item["id"], "prompted")
         except Exception:
             log("[followup] 标记失败:", traceback.format_exc(limit=2))
-        return followup_mod.build_prompt(item)
+        base_prompt = followup_mod.build_prompt(item)
+        if CFG.get("social_eq_enabled", True):
+            warm = social_mod.warm_followup_hint(item.get("topic"), item.get("sender") or "")
+            if warm:
+                return base_prompt + "\n" + warm
+        return base_prompt
     return ""
 
 
