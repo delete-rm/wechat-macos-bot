@@ -517,8 +517,11 @@ def prepare_sticker(path, max_width=800):
     data, mtype, meta = _pillow_sticker_sheet(path, cell_size=cell)
     if data:
         return data, mtype, meta
-    data, mtype = prepare(path, max_width=max_width)
-    return data, mtype, {"frames": 1, "is_grid": False}
+    # 严禁回调用 prepare() 导致 GIF 坏文件无限互递归，直接走单帧转换兜底
+    converted = _convert(path, "jpeg", max_width)
+    if converted:
+        return converted, "image/jpeg", {"frames": 1, "is_grid": False}
+    return None, "无法转换表情格式", {"frames": 0, "is_grid": False}
 
 
 STICKER_PROMPT = (

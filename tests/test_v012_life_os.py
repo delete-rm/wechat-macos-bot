@@ -397,20 +397,18 @@ class ChannelHubAndSchemaTests(unittest.TestCase):
 
     def test_prepare_sticker_builds_white_bg_grid_for_animated_gif(self):
         from botlib import vision
-        import base64
 
-        # 最小合法 2 帧 GIF89a（透明像素 + 2 帧）
-        gif_b64 = (
-            "R0lGODlhAgACAIAAAAAAAP///yH5BAEAAAAALAAAAAACAAIAAAIChFEAOw=="
-        )
-        # 构造 4 帧最小 GIF89a
-        header = b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
-        frame = b"\x21\xf9\x04\x04\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02\x02\x44\x01\x00"
-        anim_gif = header + frame * 4 + b"\x3b"
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, "anim.gif")
-            with open(p, "wb") as fh:
-                fh.write(anim_gif)
+            try:
+                from PIL import Image
+                frames = [Image.new("RGBA", (32, 32), (i * 60, 120, 200, 255)) for i in range(4)]
+                frames[0].save(p, save_all=True, append_images=frames[1:], duration=100, loop=0)
+            except ImportError:
+                header = b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
+                frame = b"\x21\xf9\x04\x04\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02\x02\x44\x01\x00"
+                with open(p, "wb") as fh:
+                    fh.write(header + frame * 4 + b"\x3b")
             data, mtype, meta = vision.prepare_sticker(p)
             self.assertIsNotNone(data)
             self.assertEqual(mtype, "image/jpeg")
@@ -418,6 +416,13 @@ class ChannelHubAndSchemaTests(unittest.TestCase):
             self.assertGreaterEqual(meta.get("frames", 1), 1)
             if meta.get("frames", 1) >= 2:
                 self.assertTrue(meta.get("is_grid"))
+
+            # 坏 GIF 文件不得触发 prepare <-> prepare_sticker 无限递归
+            bad = os.path.join(tmp, "corrupt.gif")
+            with open(bad, "wb") as fh:
+                fh.write(b"GIF89aCORRUPT_NOT_AN_IMAGE")
+            bdata, _btype = vision.prepare(bad)
+            self.assertIsNone(bdata)
 
 
 if __name__ == "__main__":
