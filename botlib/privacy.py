@@ -32,6 +32,10 @@ _BANK = re.compile(r"(?<!\d)(\d{16,19})(?!\d)")
 # 手机号：中国大陆 1[3-9] 开头 11 位；允许中间有空格或短横线。
 _PHONE = re.compile(r"(?<!\d)(1[3-9]\d)[\s-]?(\d{4})[\s-]?(\d{4})(?!\d)")
 _EMAIL = re.compile(r"(?<![\w.+-])([\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{2,24}){1,3})(?![\w.-])")
+_SECRET = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{0,4000}?-----END [A-Z ]*PRIVATE KEY-----)"
+)
 
 _BANK_HINT = re.compile(r"(银行卡|卡号|账号|储蓄卡|信用卡|收款|打款|转账)")
 
@@ -58,7 +62,7 @@ def mask(text, *, chat_key=""):
     if not body:
         return "", {}
     mapping = {}
-    counters = {"phone": 0, "id": 0, "bank": 0, "email": 0}
+    counters = {"phone": 0, "id": 0, "bank": 0, "email": 0, "secret": 0}
 
     def token(kind, label):
         counters[kind] += 1
@@ -76,6 +80,7 @@ def mask(text, *, chat_key=""):
 
     # 顺序很重要：先在原文上找出证件，换成占位符；否则身份证的 18 位会被
     # 银行卡规则当成 16–19 位数字先吞掉，导致剩下的两位留在正文里。
+    body = _SECRET.sub(lambda m: replace(m, "secret", "密钥"), body)
     body = _ID_CARD.sub(lambda m: replace(m, "id", "证件"), body)
 
     def bank_repl(match):
@@ -101,12 +106,14 @@ def mask(text, *, chat_key=""):
 
 
 def restore(text, mapping):
-    """把模型回复里的占位符换回真实值。映射为空时原样返回。"""
+    """把模型回复里的占位符换回真实值。密钥占位符永不还原，防止外泄。"""
     if not text or not mapping:
         return text
     out = str(text)
     # 长的先替换，避免「【手机1】」被「【手机10】」的前缀误伤。
     for placeholder in sorted(mapping, key=len, reverse=True):
+        if placeholder.startswith("【密钥"):
+            continue
         out = out.replace(placeholder, mapping[placeholder])
     return out
 

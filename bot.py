@@ -1258,6 +1258,7 @@ def reply_for_window(window, messages, first_turn):
         images=images,
         persona=persona,
         extra_persona=extra_persona,
+        security_boundary=bool(CFG.get("guard_enabled", True)),
     )
     composed_at = time.time()
     try:
@@ -1379,9 +1380,13 @@ def reply_for_window(window, messages, first_turn):
         log(f"[ai] 清洗后为空，跳过发送。原始回复：{raw[:80]}")
         _trace_turn(trace_record, model_ms=model_ms, reply="", dropped="清洗为空")
         return reply
-    # 出站质检：拦掉复述系统提示、残留占位符和模型特殊 token。
-    # 这是最后一道闸，宁可这一轮不回，也不能在群里自曝设定。
-    reply, dropped, why = outguard_mod.check(reply)
+    # 出站质检：拦掉真实密钥/私钥泄露、复述系统提示、本机路径、原生 wxid 与残留占位符。
+    # 这是最后一道硬闸，宁可这一轮不回，也不能被套话外泄隐私。
+    runtime_secrets = [
+        CFG.get(k)
+        for k in ("api_key", "token", "event_token", "control_token", "embedding_api_key")
+    ]
+    reply, dropped, why = outguard_mod.check(reply, secrets=runtime_secrets)
     if dropped:
         log(f"[guard] 出站拦截：{why}；原始回复：{str(raw)[:80]}")
         _trace_turn(trace_record, model_ms=model_ms, reply="", dropped=why)
@@ -2305,16 +2310,21 @@ def _maybe_admin_command(window_key, head, messages):
 
 
 def _maybe_guard(window_key, head, messages):
-    """群里出现高危执行请求时，明确拒绝并给出正确路径。
+    """群聊与非管理员私聊出现提示词注入、隐私套话或高危执行请求时直接拦截。
 
-    管理员私聊放行：本人有权要求发文件/查配置，群里其他人没有。
+    仅管理员本人的私聊放行；群里其他人以及陌生/好友私聊均受防套话闸门保护。
     """
     if not CFG.get("guard_enabled", True):
         return ""
-    if head.get("chat_type") != "group":
-        return ""
     admin = str(CFG.get("admin_target") or "").strip()
-    if admin and str(head.get("user_id") or "") == admin:
+    if admin.startswith(("user:", "group:")):
+        admin = admin.split(":", 1)[1].strip()
+    is_admin_private = (
+        head.get("chat_type") == "private"
+        and bool(admin)
+        and str(head.get("user_id") or "") == admin
+    )
+    if is_admin_private:
         return ""
     level, category, _why = guard_mod.risk(_archive_query(messages))
     if level < 2:
@@ -3765,6 +3775,7 @@ def _send_care(window_key, target, chat_type, head, hits):
         images=None,
         persona=persona,
         extra_persona=extra_persona,
+        security_boundary=bool(CFG.get("guard_enabled", True)),
     )
     try:
         raw = llm.complete(cfg=CFG, messages=messages)
@@ -3995,6 +4006,7 @@ def send_night(key, target, chat_type, window=None):
         images=None,
         persona=persona,
         extra_persona=extra_persona,
+        security_boundary=bool(CFG.get("guard_enabled", True)),
     )
     try:
         raw = llm.complete(cfg=CFG, messages=messages)

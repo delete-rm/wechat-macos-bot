@@ -1,5 +1,17 @@
 # 更新日志
 
+## 0.12.1 · 五层防套话与防提示词注入隐私门禁
+
+针对群聊与非管理员私聊里的直接/间接提示词注入（Prompt Injection）与跨会话隐私套话，建立五层纵深防御：
+
+### 安全强化
+
+- **入站防套话与防注入硬闸（`botlib/guard.py` + `bot.py`）**：新增 `injection`（忽略设定/开发者模式/套取 system prompt/Base64 导出）与 `privacy_probe`（套取其他群/主人私聊/通讯录/本地数据文件）拦截规则；取消 200 字长度绕过缺陷（扩大至 4000 字扫描），并将拦截范围扩展到**所有非管理员私聊与群聊**（仅放行管理员本人私聊）。
+- **出站防泄露硬闸（`botlib/outguard.py` + `bot.py`）**：对每条发出消息执行真实配置密钥逐字比对（`api_key / token / event_token / control_token / embedding_api_key`）与私钥/Bearer 正则拦截（命中即整条丢弃）；自动脱敏本机绝对路径（`/Users/...`）、内部文件名（`bot_config.json / semantic.sqlite / usage.db` 等）和原生 `wxid`。
+- **工具调用隔离与防偷渡（`botlib/agent_tools.py`）**：`search_kb` 强制按 `chat_key` 隔离防止跨群套取知识库；`read_url` / `web_search` 外部返回套上不可信数据隔离框抵御间接注入；`render_card` 渲染 PNG 卡片前强制过 `outguard.check()` 防止通过图片偷渡密钥。
+- **发往模型前密钥永不还原（`botlib/privacy.py`）**：新增密钥/私钥自动脱敏为 `【密钥N】`，且 `restore()` 永不把密钥还原回聊天正文。
+- **系统提示安全红线（`botlib/llm.py`）**：开启 `guard_enabled` 时在系统人设末尾自动注入隐私与不可信输入边界声明，并配套新增 11 项红队攻防测试（`tests/test_privacy_firewall.py`）。
+
 ## 0.12.0 · 个人数字外脑与影子副驾（Local-First Personal Life OS）
 
 从「被动聊天机器人」正式升维为 **100% 本地优先的个人数字外脑**：引入影子副驾草稿审批、以人为中心的私人记忆图谱（Personal CRM）、随身 Mac 远程指挥台（两级安全审批）与可插拔多通道适配层。
