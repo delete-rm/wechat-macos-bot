@@ -224,11 +224,11 @@
         },
         {
           "version": "0.12.0",
-          "publishTimestamp": 1798807800,
+          "publishTimestamp": 1798807840,
           "source": {
             "type": "git",
             "url": "https://github.com/delete-rm/wechat-macos-bot",
-            "commit": "331a311ed7362722a5cc25751def2fc557f07e01",
+            "commit": "4beced3cb5ed3dbd60e65c220ea7a52445626b38",
             "path": "dsh-onebot-control"
           },
           "engines": {
