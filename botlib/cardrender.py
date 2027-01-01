@@ -363,3 +363,41 @@ def render_card_png(
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
+
+
+def render_digest_card(
+    *,
+    title,
+    sections,
+    subtitle="",
+    footer="WeChat Bot · 摘要卡片",
+    theme="dark",
+    width=780,
+):
+    """把多分组日报/周报渲染为一张高清卡片 PNG。
+
+    sections: [{"heading": "今日要点", "items": ["...", "..."]}, ...]
+    """
+    flat = []
+    for sec in sections or []:
+        if not isinstance(sec, dict):
+            continue
+        heading = str(sec.get("heading") or "").strip()
+        rows = [str(x).strip() for x in (sec.get("items") or []) if str(x).strip()]
+        if not rows:
+            continue
+        if heading:
+            flat.append(f"【{heading}】{rows[0]}")
+            flat.extend(rows[1:])
+        else:
+            flat.extend(rows)
+    if not flat:
+        return None
+    return render_card_png(
+        title=title,
+        subtitle=subtitle,
+        items=flat[:12],
+        footer=footer,
+        theme=theme,
+        width=width,
+    )

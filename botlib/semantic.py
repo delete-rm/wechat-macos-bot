@@ -330,3 +330,52 @@ class SemanticIndex:
             })
         scored.sort(key=lambda r: (r["score"], r["ts"]), reverse=True)
         return scored[:limit]
+
+    def backfill_from_brain(self, brain, *, limit=1500, cfg=None):
+        """从现有 Brain SQLite 增量回填历史聊天记录到语义向量库（跳过已索引条目）。"""
+        if brain is None:
+            return 0
+        brain_db = getattr(brain, "db_path", "") or ""
+        if not brain_db or not os.path.isfile(brain_db):
+            return 0
+        rows = []
+        try:
+            with contextlib.closing(sqlite3.connect(brain_db, timeout=5.0)) as bconn:
+                rows = bconn.execute(
+                    """
+                    SELECT id, chat_key, sender, text, ts, message_id
+                    FROM events
+                    WHERE TRIM(COALESCE(text, '')) != ''
+                    ORDER BY ts DESC
+                    LIMIT ?
+                    """,
+                    (max(1, int(limit or 1500)),),
+                ).fetchall()
+        except sqlite3.Error:
+            return 0
+        if not rows:
+            return 0
+
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            existing = {
+                r[0] for r in conn.execute("SELECT doc_id FROM vectors").fetchall()
+            }
+        added = 0
+        for row_id, chat_key, sender, text, ts, msg_id in rows:
+            doc_id = str(msg_id or f"brain:{row_id}")
+            if doc_id in existing:
+                continue
+            body = str(text or "").strip()
+            if len(body) < 3:
+                continue
+            if self.upsert(
+                doc_id,
+                body,
+                chat_key=chat_key or "",
+                ts=float(ts or 0),
+                meta={"sender_name": str(sender or "")},
+                cfg=cfg,
+            ):
+                existing.add(doc_id)
+                added += 1
+        return added

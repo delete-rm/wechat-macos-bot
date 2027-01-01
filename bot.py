@@ -1281,6 +1281,25 @@ def reply_for_window(window, messages, first_turn):
         if CFG.get("agent_tools_enabled", False):
             w_key = getattr(window, "key", "")
             last_msg = (messages or [{}])[-1]
+            def _tool_remind(*, when_text, text, target, sender=""):
+                parsed = remind_mod.parse(f"提醒我{when_text}{text}")
+                if not parsed:
+                    return f"没解析出有效时间「{when_text}」，请给具体一点的时间（如“10分钟后”或“明天9:30”）。"
+                send_target = str(target or "")
+                if send_target.startswith(("group:", "user:")):
+                    send_target = send_target.split(":", 1)[1]
+                if not send_target:
+                    return "缺少当前会话目标，无法写入定时提醒。"
+                item = SCHEDULES.add(
+                    [send_target],
+                    parsed["task"],
+                    time.strftime("%Y-%m-%d %H:%M", time.localtime(parsed["due"])),
+                    source="agent-tool",
+                )
+                if not item:
+                    return "写入提醒失败。"
+                return f"已设好提醒：{parsed['when']}（{remind_mod.human_delta(parsed['due'])}）提醒「{parsed['task']}」。"
+
             runner = agent_tools_mod.ToolRunner(
                 cfg=call_cfg,
                 chat_key=w_key,
@@ -1294,11 +1313,12 @@ def reply_for_window(window, messages, first_turn):
                     (lambda q: websearch_mod.search_text(q, cfg=CFG))
                     if hasattr(websearch_mod, "search_text") else None
                 ),
+                remind_fn=_tool_remind if CFG.get("chat_remind_enabled", True) else None,
             )
             schemas = agent_tools_mod.tool_schemas(
                 allow_web=bool(CFG.get("web_search_enabled", True)),
                 allow_url=bool(CFG.get("url_read_enabled", True)),
-                allow_remind=False,
+                allow_remind=bool(CFG.get("chat_remind_enabled", True)),
                 allow_card=bool(CFG.get("card_reply_enabled", True)),
                 allow_multimodal=True,
             )
@@ -1329,6 +1349,8 @@ def reply_for_window(window, messages, first_turn):
     if turn_effects is not None and getattr(window, "key", ""):
         with TURN_EFFECTS_LOCK:
             TURN_EFFECTS[window.key] = turn_effects
+        if trace_record is not None and turn_effects.tool_trace:
+            trace_record["tools"] = list(turn_effects.tool_trace)
     model_ms = round((time.time() - composed_at) * 1000)
 
     # 把这一轮出现过的名字交给清洗：模型偶尔会把「小王：」当成回复开头。
@@ -3375,6 +3397,16 @@ def handle_turn(window_key, messages, source):
                     log(f"[social] 附发原生表情 -> [{s_out.state}] {md5[:8]}")
             except Exception:
                 log("[social] 附发表情失败:", traceback.format_exc(limit=2))
+        voice_hint = getattr(effects, "voice_text", "") if effects else ""
+        if voice_hint and CFG.get("voice_reply", False):
+            try:
+                v_out, v_note, v_reason = _send_voice_reply(target, voice_hint, window_key, messages)
+                if v_out and v_out.ok:
+                    log(f"[social] 附发短语音 -> [{v_out.state}] ({(v_note or {}).get('seconds', 0)}s)")
+                elif v_reason:
+                    log(f"[social] 附发短语音跳过：{v_reason}")
+            except Exception:
+                log("[social] 附发语音失败:", traceback.format_exc(limit=2))
     # 回复已经交给发送层（含 not-ready 进补发队列），接手的提问算处理过。
     release_handoff(window_key, sent=True)
 
@@ -4122,6 +4154,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/control/notify":
             self._control_call(
                 lambda cfg, headers, raw: control_mod.notify_admin(
+                    cfg, headers, raw, TRANSPORT
+                )
+            )
+            return
+        if path == "/control/card":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.send_card(
                     cfg, headers, raw, TRANSPORT
                 )
             )
@@ -5485,6 +5524,15 @@ def main():
     threading.Thread(target=morning_loop, daemon=True).start()
     threading.Thread(target=radar_loop, daemon=True).start()
     threading.Thread(target=_backfill_image_index, daemon=True).start()
+    if CFG.get("semantic_memory_enabled", True) and CFG.get("brain_enabled", True):
+        def _backfill_semantic():
+            try:
+                added = SEMANTIC.backfill_from_brain(BRAIN, limit=1500, cfg=CFG)
+                if added:
+                    log(f"[semantic] 后台回填历史记忆 {added} 条")
+            except Exception:
+                log("[semantic] 后台回填失败:", traceback.format_exc(limit=2))
+        threading.Thread(target=_backfill_semantic, daemon=True).start()
     threading.Thread(target=outbox_loop, daemon=True).start()
     threading.Thread(target=_config_watch_loop, daemon=True).start()
     threading.Thread(target=_names_sync_loop, daemon=True).start()

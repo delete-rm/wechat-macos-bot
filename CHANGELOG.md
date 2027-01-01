@@ -1,5 +1,36 @@
 # 更新日志
 
+## 0.11.0 · 智能体全闭环、历史语义回填与可视化配置
+
+在 `0.10.0` 基础上打通工具调用的真实定时提醒与语音副作用、历史记录自动语义化、
+知识库同义语义检索、`POST /control/card` 日报卡片直发接口，并将全部智能体与语义记忆开关接入
+Web 与 macOS 原生 App 设置表单。
+
+### 变更
+
+- **历史记忆自动语义回填（`botlib/semantic.py` + `bot.py`）**：新增 `SemanticIndex.backfill_from_brain()`，
+  启动时后台增量把 `Brain` 中已有的历史聊天记录回填进语义向量库（跳过已索引条目，不阻塞主线程）。
+- **知识库语义混合检索（`botlib/kb.py`）**：新增 `KnowledgeBase.search()`（词面重叠 + 离线 256 维语义向量），
+  并给 `KnowledgeBase.find()` 增加语义兜底（如问“差旅费用怎么退款”可直接命中“报销标准”），同时让
+  `agent_tools` 的 `search_kb` 工具完整可用。
+- **Tool Calling 闭环补齐（`bot.py`）**：
+  - 接通 `add_reminder` 工具到真实 `remind.parse()` + `SCHEDULES.add()`（支持模型自主设定时提醒）；
+  - 接通 `react_multimodal(mode="voice")` 的短语音附发副作用（受 `voice_reply` 开关保护）；
+  - 在 `_trace_turn` 中记录每轮工具调用轨迹 `tools`，便于在控制台排障透视。
+- **多分组日报卡片与控制接口（`botlib/cardrender.py` + `botlib/control.py` + `bot.py`）**：
+  新增 `render_digest_card()` 支持多分组摘要卡片渲染，并新增受 `control_token` 鉴权保护的
+  `POST /control/card` 端点，自动化/DSH 可一键渲染并直发高清卡片图到指定微信会话。
+- **Web & macOS 原生 App 一键配置（`gui/schema.py`）**：新增「智能体与语义增强」设置分组
+  （10 个开关/参数），同时将 `embedding_api_key` 加入 `SECRET_KEYS` 脱敏保护，界面即可一键开启
+  Tool Calling 与云端 Embedding。
+
+### 实测
+
+| 项 | 结果 |
+| --- | --- |
+| 0.11.0 专项单测 | `test_v010_agent_capabilities.py` 新增回填、KB 语义、日报卡片、`/control/card`、Schema 脱敏等用例，全绿 |
+| 全量回归 | Python **1286 项 0 failures / 0 errors**；Node **21/21 pass**；`tools/check_release.py` **7/7 通过**；原生 App 重编至 `0.11.0` |
+
 ## 0.10.0 · 从命令式机器人进化为智能体助手
 
 补齐聊天机器人最核心的 5 块智能与交互拼图：合并转发解析、按需网页/公众号总结、

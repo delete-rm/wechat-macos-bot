@@ -251,5 +251,105 @@ class SocialAndCardTests(unittest.TestCase):
             self.assertGreater(len(png), 1500)
 
 
+class V011UpgradesTests(unittest.TestCase):
+    def test_semantic_backfill_from_brain_is_incremental(self):
+        from botlib import brain as brain_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            b = brain_mod.Brain(tmp)
+            b.index("g1", {"sender": "老周", "text": "老周腰间盘突出要卧床休息", "ts": 1000.0, "message_id": "m100"})
+            b.index("g1", {"sender": "财务", "text": "打车发票贴好后周五前交给财务", "ts": 1001.0, "message_id": "m101"})
+
+            idx = semantic.SemanticIndex(os.path.join(tmp, "brain", "semantic.sqlite"))
+            added1 = idx.backfill_from_brain(b, limit=100)
+            self.assertEqual(added1, 2)
+            # 二次运行跳过已回填记录，不重复写
+            added2 = idx.backfill_from_brain(b, limit=100)
+            self.assertEqual(added2, 0)
+
+            hits = idx.search("老周身体怎么样", chat_key="g1", limit=3)
+            self.assertTrue(hits)
+            self.assertEqual(hits[0]["id"], "m100")
+
+    def test_kb_semantic_search_and_find_fallback(self):
+        from botlib import kb as kb_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            book = kb_mod.KnowledgeBase(os.path.join(tmp, "kb.json"))
+            book.learn("报销标准", "打车发票贴好后每周五前交财务统一报销", chat_key="g1")
+            book.learn("发版节奏", "每周五下午四点准时上线发布", chat_key="g1")
+
+            hits = book.search("差旅费用怎么退款", chat_key="g1", limit=2)
+            self.assertTrue(hits)
+            self.assertEqual(hits[0]["title"], "报销标准")
+
+            found = book.find("差旅费用怎么退款", chat_key="g1")
+            self.assertIsNotNone(found)
+            self.assertEqual(found["title"], "报销标准")
+
+    def test_render_digest_card_and_control_send_card(self):
+        from botlib import control as control_mod
+
+        png = cardrender.render_digest_card(
+            title="今日群日报",
+            subtitle="2027-01-01",
+            sections=[
+                {"heading": "决策", "items": ["确定 0.11.0 今天发版"]},
+                {"heading": "待办", "items": ["确认 CI 全绿", "重编原生 App"]},
+            ],
+        )
+        self.assertIsNotNone(png)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        class _FakeOutcome:
+            ok = True
+            state = "accepted"
+            detail = ""
+
+        class _FakeTransport:
+            def __init__(self):
+                self.calls = []
+
+            def send_media(self, target, **kwargs):
+                self.calls.append((target, kwargs))
+                return _FakeOutcome()
+
+        token = "x" * 28
+        cfg = config.normalize({"control_token": token})
+        transport = _FakeTransport()
+        raw = json.dumps({
+            "target": "filehelper",
+            "title": "控制接口卡片",
+            "items": ["第一条要点", "第二条要点"],
+        }, ensure_ascii=False).encode("utf-8")
+        res = control_mod.send_card(cfg, {"Authorization": f"Bearer {token}"}, raw, transport)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["target"], "filehelper")
+        self.assertGreater(res["bytes"], 1000)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertIn("image_base64", transport.calls[0][1])
+
+    def test_gui_schema_exposes_agent_section_and_masks_embedding_key(self):
+        from gui import schema as gui_schema
+
+        group_ids = [g["id"] for g in gui_schema.GROUPS]
+        self.assertIn("agent", group_ids)
+        all_keys = gui_schema.keys()
+        for k in (
+            "agent_tools_enabled",
+            "agent_tools_max_steps",
+            "forward_parse_enabled",
+            "url_read_enabled",
+            "semantic_memory_enabled",
+            "embedding_model",
+            "embedding_api_base",
+            "embedding_api_key",
+            "social_eq_enabled",
+            "card_reply_enabled",
+        ):
+            self.assertIn(k, all_keys)
+        self.assertIn("embedding_api_key", gui_schema.SECRET_KEYS)
+
+
 if __name__ == "__main__":
     unittest.main()

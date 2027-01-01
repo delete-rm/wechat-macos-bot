@@ -773,3 +773,54 @@ def notify_admin(cfg, headers, raw, transport):
     payload = {"target": target, "text": text}
     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     return send(cfg, headers, raw, transport)
+
+
+def send_card(cfg, headers, raw, transport):
+    """渲染一张高清摘要卡片 PNG 并直发到指定微信目标（POST /control/card）。"""
+    import base64
+    from . import cardrender
+
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    target = str(payload.get("target") or "").strip()
+    if target.startswith(("group:", "user:")):
+        target = target.split(":", 1)[1].strip()
+    if not target:
+        raise ControlError("target 不能为空")
+    title = str(payload.get("title") or "").strip()
+    subtitle = str(payload.get("subtitle") or "").strip()
+    theme = str(payload.get("theme") or "dark").strip().lower()
+    if theme not in ("dark", "light"):
+        theme = "dark"
+    sections = payload.get("sections")
+    items = payload.get("items")
+    if isinstance(sections, list) and sections:
+        png = cardrender.render_digest_card(
+            title=title or "摘要卡片",
+            subtitle=subtitle,
+            sections=sections,
+            theme=theme,
+        )
+    else:
+        clean_items = [str(x).strip() for x in (items or []) if str(x).strip()]
+        if not title or not clean_items:
+            raise ControlError("需要提供 title 与 items（或 sections）")
+        png = cardrender.render_card_png(
+            title=title,
+            subtitle=subtitle,
+            items=clean_items,
+            theme=theme,
+        )
+    if not png:
+        raise ControlError("卡片图渲染不可用（缺少 Pillow 或 macOS swift）", 500)
+    outcome = transport.send_media(
+        target, image_base64=base64.b64encode(png).decode("ascii")
+    )
+    if not outcome.ok:
+        raise ControlError(f"发送卡片图失败：{outcome.detail}", 502)
+    return {
+        "ok": True,
+        "target": target,
+        "state": outcome.state,
+        "bytes": len(png),
+    }

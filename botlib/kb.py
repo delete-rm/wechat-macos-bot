@@ -213,18 +213,45 @@ class KnowledgeBase:
                 if not item["chat_key"] or item["chat_key"] == chat_key
             ]
 
+    def search(self, query, chat_key="", limit=4):
+        """词面重叠 + 离线语义向量混合检索知识库条目。"""
+        from . import semantic as sem_mod
+
+        body = _clean(query)
+        if not body:
+            return []
+        tokens = set(insight._tokens(body))
+        q_vec = sem_mod.embed_offline(body)
+        scored = []
+        for item in self.list(chat_key):
+            full = f"{item['title']} {item['body']}"
+            words = set(insight._tokens(full))
+            lex = 0.0
+            if tokens and words:
+                overlap = len(tokens & words)
+                if overlap:
+                    lex = overlap / max(4, len(tokens))
+            if item["title"] and item["title"] in body:
+                lex += 0.5
+            sim = sem_mod.cosine(q_vec, sem_mod.embed_offline(full))
+            score = lex + (sim * 0.65)
+            if lex >= 0.25 or sim >= 0.42:
+                out = dict(item)
+                out["score"] = round(score, 4)
+                scored.append(out)
+        scored.sort(key=lambda row: (row["score"], row.get("updated_at") or 0), reverse=True)
+        return scored[: max(1, int(limit or 4))]
+
     def find(self, question, chat_key=""):
-        """按词重叠找最匹配的一条；分数太低返回 None。"""
+        """按词重叠找最匹配的一条；无字面重合时用离线语义兜底，分数太低返回 None。"""
         body = _clean(question)
         if not body:
             return None
         tokens = set(insight._tokens(body))
-        if not tokens:
-            return None
         best, best_score = None, 0.0
         for item in self.list(chat_key):
             words = set(insight._tokens(item["title"] + " " + item["body"]))
-            if not words:
+            if not tokens or not words:
                 continue
             overlap = len(tokens & words)
             if not overlap:
@@ -234,4 +261,10 @@ class KnowledgeBase:
                 score += 0.5
             if score > best_score:
                 best, best_score = item, score
-        return best if best and best_score >= 0.3 else None
+        if best and best_score >= 0.3:
+            return best
+        # 词面零命中时走语义概念向量兜底（例：「打车费怎么退」→「报销标准」）。
+        sem_hits = self.search(body, chat_key=chat_key, limit=1)
+        if sem_hits and sem_hits[0].get("score", 0) >= 0.30:
+            return sem_hits[0]
+        return None

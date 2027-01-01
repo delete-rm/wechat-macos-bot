@@ -1352,6 +1352,74 @@ GROUPS = [
         ],
     },
     {
+        "id": "agent",
+        "title": "智能体与语义增强",
+        "fields": [
+            {
+                "key": "agent_tools_enabled",
+                "label": "启用 Tool Calling 工具循环",
+                "type": "boolean",
+                "help": "开启后模型可按需自主调用查记忆、查知识库、联网搜索、读链接、设提醒、画卡片图与表情/语音工具；不支持的网关会自动降级回普通对话。",
+            },
+            {
+                "key": "agent_tools_max_steps",
+                "label": "单轮工具最大步数",
+                "type": "number",
+                "min": 1,
+                "max": 5,
+                "help": "防止死循环或过度消耗 token，建议 2–3 步。",
+            },
+            {
+                "key": "forward_parse_enabled",
+                "label": "解析合并转发聊天记录",
+                "type": "boolean",
+                "help": "还原微信合并转发（type=19）里的说话人与对话，直接让模型出纪要、提待办或找重点。",
+            },
+            {
+                "key": "url_read_enabled",
+                "label": "按需总结网页/公众号链接",
+                "type": "boolean",
+                "help": "只在用户明确要求「总结/看看链接」时抓取正文，内置 SSRF 防护与 30 分钟缓存。",
+            },
+            {
+                "key": "semantic_memory_enabled",
+                "label": "语义混合记忆检索",
+                "type": "boolean",
+                "help": "用 256 维离线概念向量（或云端 Embedding）与 Brain 倒排做 RRF 混合重排，零重叠词也能召回旧事与知识库。",
+            },
+            {
+                "key": "embedding_model",
+                "label": "云端 Embedding 模型（可选）",
+                "type": "text",
+                "help": "留空即使用零依赖离线语义向量；填写后调用 OpenAI 兼容 /embeddings 接口提升召回精度。",
+            },
+            {
+                "key": "embedding_api_base",
+                "label": "Embedding 接口地址（可选）",
+                "type": "text",
+                "help": "留空沿用主接口地址。",
+            },
+            {
+                "key": "embedding_api_key",
+                "label": "Embedding API Key（可选）",
+                "type": "password",
+                "help": "留空沿用主 API Key。",
+            },
+            {
+                "key": "social_eq_enabled",
+                "label": "群聊情商守卫",
+                "type": "boolean",
+                "help": "非被 @ 主动插话遇到吵架或敏感倾诉时礼貌回避；生活事件跟进采用更温和自然的话术。",
+            },
+            {
+                "key": "card_reply_enabled",
+                "label": "摘要卡片图直发",
+                "type": "boolean",
+                "help": "用户要求做成卡片图或工具触发 render_card 时，渲染高清 PNG 卡片直接发到微信。",
+            },
+        ],
+    },
+    {
         "id": "advanced",
         "title": "高级",
         "fields": [
@@ -1371,7 +1439,7 @@ GROUPS = [
     },
 ]
 
-SECRET_KEYS = {"api_key", "token", "event_token", "control_token"}
+SECRET_KEYS = {"api_key", "token", "event_token", "control_token", "embedding_api_key"}
 
 
 def all_fields():
