@@ -542,6 +542,104 @@ export function registerAdminRoutes(ctx, deps) {
       return send(res, 400, { ok: false, message: String(error?.message || error).slice(0, 300) })
     }
   })
+
+  /** Shadow Copilot draft inbox: read pending drafts, or approve/reject from the card. */
+  register('/plugins/onebot/copilot', async (req, res) => {
+    const method = req.method || 'GET'
+    if (method === 'GET') {
+      try {
+        const result = await deps.controlRequest('/control/copilot', { action: 'list', status: 'pending', limit: 20 })
+        send(res, 200, { ok: true, items: Array.isArray(result.data.items) ? result.data.items : [] })
+      } catch (error) {
+        sendControlFailure(res, error, '待审草稿读取失败')
+      }
+      return
+    }
+    if (method !== 'POST') return send(res, 405, { ok: false, message: 'use GET or POST' })
+    if (!cardRequest(req)) return send(res, 403, { ok: false, message: '只接受设置卡片发来的请求' })
+    const body = await readJsonBody(req, MAX_SCHEDULE_BODY_BYTES)
+    const action = String(body.action || '').trim().toLowerCase()
+    if (action !== 'approve' && action !== 'reject') {
+      return send(res, 400, { ok: false, message: 'action 只能是 approve 或 reject' })
+    }
+    const id = String(body.id || '').trim()
+    if (!id || id.length > 40) return send(res, 400, { ok: false, message: '草稿 id 无效' })
+    const payload = { action, id }
+    if (action === 'approve' && typeof body.text === 'string' && body.text.trim()) {
+      payload.text = body.text.trim().slice(0, 500)
+    }
+    try {
+      const result = await deps.controlRequest('/control/copilot', payload)
+      send(res, 200, result.data)
+    } catch (error) {
+      sendControlFailure(res, error, action === 'approve' ? '草稿发送失败' : '草稿忽略失败')
+    }
+  })
+
+  /** Human takeover status & release controls on the card. */
+  register('/plugins/onebot/takeover', async (req, res) => {
+    const method = req.method || 'GET'
+    if (method === 'GET') {
+      try {
+        const result = await deps.controlRequest('/control/takeover', { action: 'list' })
+        send(res, 200, {
+          ok: true,
+          active: Array.isArray(result.data.active) ? result.data.active : [],
+          count: Number(result.data.count) || 0,
+        })
+      } catch (error) {
+        sendControlFailure(res, error, '人工接管状态读取失败')
+      }
+      return
+    }
+    if (method !== 'POST') return send(res, 405, { ok: false, message: 'use GET or POST' })
+    if (!cardRequest(req)) return send(res, 403, { ok: false, message: '只接受设置卡片发来的请求' })
+    const body = await readJsonBody(req)
+    const action = String(body.action || '').trim().toLowerCase()
+    if (!['take', 'release', 'release_all'].includes(action)) {
+      return send(res, 400, { ok: false, message: 'action 只能是 take、release 或 release_all' })
+    }
+    const payload = { action }
+    if (action === 'take' || action === 'release') {
+      const chat = String(body.chat || '').trim()
+      if (!chat || chat.length > 128) return send(res, 400, { ok: false, message: 'chat 参数无效' })
+      payload.chat = chat
+      if (action === 'take') {
+        const mins = Number.parseInt(body.minutes, 10)
+        payload.minutes = Number.isFinite(mins) ? Math.max(1, Math.min(1440, mins)) : 30
+      }
+    }
+    try {
+      const result = await deps.controlRequest('/control/takeover', payload)
+      send(res, 200, result.data)
+    } catch (error) {
+      sendControlFailure(res, error, '人工接管操作失败')
+    }
+  })
+
+  /** One-click Daily Personal Intel Poster push from the card. */
+  register('/plugins/onebot/intel', async (req, res) => {
+    if ((req.method || 'GET') !== 'POST') return send(res, 405, { ok: false, message: 'use POST' })
+    if (!cardRequest(req)) return send(res, 403, { ok: false, message: '只接受设置卡片发来的请求' })
+    try {
+      const result = await deps.controlRequest('/control/intel', { action: 'send', theme: 'dark' })
+      send(res, 200, result.data)
+    } catch (error) {
+      sendControlFailure(res, error, '今日情报推送失败')
+    }
+  })
+
+  /** One-click Outbox flush from the card. */
+  register('/plugins/onebot/outbox-flush', async (req, res) => {
+    if ((req.method || 'GET') !== 'POST') return send(res, 405, { ok: false, message: 'use POST' })
+    if (!cardRequest(req)) return send(res, 403, { ok: false, message: '只接受设置卡片发来的请求' })
+    try {
+      const result = await deps.controlRequest('/control/outbox/flush', {})
+      send(res, 200, result.data)
+    } catch (error) {
+      sendControlFailure(res, error, '补发队列刷新失败')
+    }
+  })
 }
 
 function sendControlFailure(res, error, fallback) {

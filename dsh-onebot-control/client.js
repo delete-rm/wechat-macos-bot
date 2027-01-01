@@ -33,6 +33,10 @@ window.__ModuleLoader__.load({
     const SCHEDULES_URL = '/plugins/onebot/schedules'
     const MEDIA_URL = '/plugins/onebot/media'
     const TASKS_URL = '/plugins/onebot/tasks'
+    const COPILOT_URL = '/plugins/onebot/copilot'
+    const TAKEOVER_URL = '/plugins/onebot/takeover'
+    const INTEL_URL = '/plugins/onebot/intel'
+    const OUTBOX_FLUSH_URL = '/plugins/onebot/outbox-flush'
 
     const pageStyle = `
 .onebot-card { border: 1px solid var(--dsw-alias-border-l2);
@@ -100,6 +104,15 @@ window.__ModuleLoader__.load({
   line-height: 1.6; margin-top: 6px; }
 .onebot-error { color: var(--dsw-alias-state-error-primary); font-size: 12px;
   line-height: 1.6; margin-top: 6px; }
+.onebot-pills { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 8px; }
+.onebot-pill { display: inline-flex; align-items: center; gap: 5px;
+  border-radius: 999px; padding: 2px 10px; font-size: 11px; line-height: 18px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform); }
+.onebot-pill.good { color: var(--dsw-alias-state-success-primary, #1a7f45);
+  border-color: rgba(26, 127, 69, 0.35); }
+.onebot-pill.warn { color: var(--dsw-alias-state-warning-primary, #b26a00); }
 `
 
     let styleInjected = false
@@ -151,12 +164,18 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function BotSection({ status, busy, onStart, onStop, error }) {
+    function BotSection({ status, busy, onStart, onStop, onPushIntel, onFlushOutbox, notice, error }) {
       const health = status && status.health
       const alive = Boolean(status && status.ok && health)
       const inbound = health && health.inbound
       const outbox = health && health.outbox
+      const caps = (health && health.capabilities) || {}
+      const auth = (status && status.auth) || {}
       const windows = health && Array.isArray(health.windows) ? health.windows.length : 0
+      const authLabel = auth.source === 'auto'
+        ? '令牌自动免配'
+        : (auth.source === 'config' ? '令牌已配置' : '未配控制令牌')
+      const voiceOk = Boolean(caps.voice_pilk && caps.voice_ffmpeg)
       return h(
         'div',
         null,
@@ -174,6 +193,22 @@ window.__ModuleLoader__.load({
               ].filter(Boolean).join(' · ')
             : (status && status.error) || '还没有读到 bot 状态',
         }),
+        alive
+          ? h('div', { className: 'onebot-pills' },
+              h('span', { className: `onebot-pill ${caps.native_send ? 'good' : ''}` },
+                caps.native_send ? '✓ 4.2.1 原生写库' : 'R3 通道'),
+              h('span', { className: `onebot-pill ${voiceOk ? 'good' : 'warn'}` },
+                voiceOk ? '✓ 语音 pilk+ffmpeg' : '⚠ 语音缺 pilk/ffmpeg'),
+              h('span', { className: `onebot-pill ${caps.persona_trained ? 'good' : ''}` },
+                caps.persona_trained ? '✓ 专属语感已就绪' : '语感库未训练'),
+              h('span', { className: `onebot-pill ${auth.configured ? 'good' : 'warn'}` },
+                auth.configured ? `✓ ${authLabel}` : `⚠ ${authLabel}`),
+              caps.dsh_trigger_enabled
+                ? h('span', { className: 'onebot-pill good' }, '✓ 事件自动唤醒开')
+                : null,
+            )
+          : null,
+        notice ? h('div', { className: 'onebot-note' }, notice) : null,
         error ? h('div', { className: 'onebot-error' }, error) : null,
         h('div', { className: 'onebot-actions' },
           h('button', {
@@ -184,6 +219,148 @@ window.__ModuleLoader__.load({
             type: 'button', className: 'onebot-button',
             disabled: busy || !alive, onClick: onStop,
           }, '停止'),
+          h('button', {
+            type: 'button', className: 'onebot-button',
+            disabled: busy || !alive || !auth.configured, onClick: onPushIntel,
+          }, '推今日情报'),
+          h('button', {
+            type: 'button', className: 'onebot-button',
+            disabled: busy || !alive || !auth.configured, onClick: onFlushOutbox,
+          }, '刷新补发队列'),
+        ),
+      )
+    }
+
+    function CopilotSection({ alive, configured, busy, run }) {
+      const [items, setItems] = useState([])
+      const [loaded, setLoaded] = useState(false)
+
+      const fetchDrafts = () => getJson(COPILOT_URL)
+        .then((data) => {
+          setItems(Array.isArray(data.items) ? data.items : [])
+          setLoaded(true)
+        })
+        .catch(() => { setLoaded(true) })
+
+      useEffect(() => {
+        if (!alive || !configured) {
+          setItems([])
+          return undefined
+        }
+        let stopped = false
+        let timer = null
+        const tick = () => {
+          getJson(COPILOT_URL)
+            .then((data) => {
+              if (stopped) return
+              setItems(Array.isArray(data.items) ? data.items : [])
+              setLoaded(true)
+            })
+            .catch(() => { if (!stopped) setLoaded(true) })
+            .finally(() => { if (!stopped) timer = setTimeout(tick, 10000) })
+        }
+        tick()
+        return () => { stopped = true; if (timer !== null) clearTimeout(timer) }
+      }, [alive, configured])
+
+      if (!alive || !configured || (loaded && items.length === 0)) return null
+
+      return h(
+        'div',
+        null,
+        h(Row, {
+          title: '影子副驾待审草稿',
+          badge: `${items.length} 条待审`,
+          tone: 'good',
+          subtitle: 'bot 拟好的待发草稿，可直接在这里一键发出或忽略，也可以在微信 ClawBot 里审批',
+        }),
+        h('div', { className: 'onebot-list' },
+          items.slice(0, 6).map((item) => h('div', { className: 'onebot-reminder', key: item.id },
+            h('div', { className: 'onebot-reminder-main' },
+              h('div', { className: 'onebot-reminder-text' },
+                `${item.id || ''} · ${item.chat_name || item.target || '会话'}：${item.draft || item.text || ''}`),
+              item.incoming
+                ? h('div', { className: 'onebot-reminder-meta' }, `对方：${String(item.incoming).slice(0, 80)}`)
+                : null,
+            ),
+            h('div', { className: 'onebot-actions', style: { paddingTop: 0 } },
+              h('button', {
+                type: 'button', className: 'onebot-button primary', disabled: busy,
+                onClick: () => void run(async () => {
+                  await postJson(COPILOT_URL, { action: 'approve', id: item.id })
+                  await fetchDrafts()
+                }),
+              }, '发送'),
+              h('button', {
+                type: 'button', className: 'onebot-button', disabled: busy,
+                onClick: () => void run(async () => {
+                  await postJson(COPILOT_URL, { action: 'reject', id: item.id })
+                  await fetchDrafts()
+                }),
+              }, '忽略'),
+            ),
+          )),
+        ),
+      )
+    }
+
+    function TakeoverSection({ alive, configured, busy, run }) {
+      const [active, setActive] = useState([])
+
+      const fetchTakeover = () => getJson(TAKEOVER_URL)
+        .then((data) => setActive(Array.isArray(data.active) ? data.active : []))
+        .catch(() => {})
+
+      useEffect(() => {
+        if (!alive || !configured) {
+          setActive([])
+          return undefined
+        }
+        let stopped = false
+        let timer = null
+        const tick = () => {
+          getJson(TAKEOVER_URL)
+            .then((data) => {
+              if (!stopped) setActive(Array.isArray(data.active) ? data.active : [])
+            })
+            .catch(() => {})
+            .finally(() => { if (!stopped) timer = setTimeout(tick, 10000) })
+        }
+        tick()
+        return () => { stopped = true; if (timer !== null) clearTimeout(timer) }
+      }, [alive, configured])
+
+      if (!alive || !configured || active.length === 0) return null
+
+      return h(
+        'div',
+        null,
+        h(Row, {
+          title: '人工接管中的会话',
+          badge: `${active.length} 个`,
+          tone: 'good',
+          subtitle: '接管期间机器人不自动插话；随时可交还给机器人',
+        },
+        h('button', {
+          type: 'button', className: 'onebot-button', disabled: busy,
+          onClick: () => void run(async () => {
+            await postJson(TAKEOVER_URL, { action: 'release_all' })
+            await fetchTakeover()
+          }),
+        }, '全部交还')),
+        h('div', { className: 'onebot-pills' },
+          active.map((row) => h('span', { className: 'onebot-pill', key: row.chat },
+            `${row.chat}（剩 ${Math.max(1, Math.ceil((row.remaining_seconds || 0) / 60))} 分钟）`,
+            h('button', {
+              type: 'button',
+              style: { border: 0, background: 'none', color: 'inherit', cursor: 'pointer', padding: '0 2px' },
+              disabled: busy,
+              onClick: () => void run(async () => {
+                await postJson(TAKEOVER_URL, { action: 'release', chat: row.chat })
+                await fetchTakeover()
+              }),
+            }, '×'),
+          )),
         ),
       )
     }
@@ -742,8 +919,24 @@ window.__ModuleLoader__.load({
         const fresh = await getJson(STATUS_URL).catch(() => null)
         if (fresh) setStatus(fresh)
       })
+      const [notice, setNotice] = useState('')
+      const onPushIntel = () => run(async () => {
+        setNotice('')
+        const data = await postJson(INTEL_URL, {})
+        setNotice(data.message || '已推送今日个人情报海报')
+      })
+      const onFlushOutbox = () => run(async () => {
+        setNotice('')
+        const data = await postJson(OUTBOX_FLUSH_URL, {})
+        setNotice(`补发队列已刷新（成功 ${data.sent || 0}，剩余 ${data.remaining || 0}）`)
+        const fresh = await getJson(STATUS_URL).catch(() => null)
+        if (fresh) setStatus(fresh)
+      })
 
       ensureStyle()
+
+      const botAlive = Boolean(status && status.ok && status.health)
+      const tokenReady = Boolean(status && status.auth && status.auth.configured)
 
       return h(
         'div',
@@ -754,7 +947,11 @@ window.__ModuleLoader__.load({
             login, busy, error,
             onLogin, onCancel, onVerify,
           }),
-          h(BotSection, { status, busy, onStart, onStop, error: '' }),
+          h(BotSection, {
+            status, busy, onStart, onStop, onPushIntel, onFlushOutbox, notice, error: '',
+          }),
+          h(CopilotSection, { alive: botAlive, configured: tokenReady, busy, run }),
+          h(TakeoverSection, { alive: botAlive, configured: tokenReady, busy, run }),
           h(TaskSection, { busy, run }),
           h(ReminderSection, { busy, run }),
           h(MediaSection),
@@ -884,7 +1081,9 @@ window.__ModuleLoader__.load({
         ),
         input('bot 项目目录', 'projectRoot', '包含 wxbot.sh 和 bot.py 的绝对路径'),
         input('健康检查地址', 'healthUrl', 'http://127.0.0.1:36060/health'),
-        input('控制令牌', 'controlToken', '与 bot_config.json 的 control_token 相同', 'password'),
+        input('控制令牌', 'controlToken', '留空且连接本机时默认自动从 bot_config.json 读取', 'password'),
+        toggle('自动发现本机控制令牌', 'autoDiscoverToken', '仅本机 127.0.0.1 生效，绝不把令牌暴露给前端或模型'),
+        toggle('注入 ClawBot 指挥官手册', 'commanderGuidance', '让微信里的「微信ClawBot」原生理解如何指挥本机 onebot'),
         h('div', { className: 'onebot-row' },
           h('div', { className: 'onebot-row-main' },
             h('div', { className: 'onebot-title' }, '控制接口超时'),

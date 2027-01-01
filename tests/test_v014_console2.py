@@ -300,7 +300,8 @@ class TestV014Console2APIs(unittest.TestCase):
                 {"id": "t1", "context": "[21:00] 好友A：我项目打包报错修不好了", "response": "清一下缓存重装依赖试试", "n_response": 1},
                 {"id": "t2", "context": "[21:05] 好友B：今晚去不去吃火锅", "response": "太晚了 明天吧", "n_response": 1},
                 {"id": "t3", "context": "[21:10] 好友C：这操作也太离谱了", "response": "太强了 稳的", "n_response": 1},
-                {"id": "t4", "context": "[21:15] 好友D：[表情包]", "response": "？", "n_response": 1},
+                {"id": "t4", "context": "[21:12] 好友E：你手机号多少", "response": "记一下 13812345678 验证码 889900", "n_response": 1},
+                {"id": "t5", "context": "[21:15] 好友D：[表情包]", "response": "？", "n_response": 1},
             ]
             with open(distill_path, "w", encoding="utf-8") as f:
                 for r in rows:
@@ -314,12 +315,18 @@ class TestV014Console2APIs(unittest.TestCase):
                 llm_complete=lambda **kw: "短句为主，少打句号，口语化直接答",
             )
             self.assertTrue(train_res["ok"])
-            self.assertEqual(train_res["indexed_pairs"], 3)
+            self.assertEqual(train_res["indexed_pairs"], 4)
             self.assertTrue(train_res["has_blueprint"])
 
             hits = persona_mod.retrieve_similar_turns(st_dir, "项目打包报错了修不好怎么办", limit=3)
             self.assertGreaterEqual(len(hits), 1)
             self.assertIn("清一下缓存重装依赖试试", hits[0]["response"])
+
+            # 含手机号/验证码的敏感历史回合绝不能被召回
+            sens_hits = persona_mod.retrieve_similar_turns(st_dir, "你手机号多少 验证码", limit=5)
+            for h in sens_hits:
+                self.assertNotIn("13812345678", h["response"])
+                self.assertNotIn("889900", h["response"])
 
             seen_sys = []
 
@@ -340,7 +347,7 @@ class TestV014Console2APIs(unittest.TestCase):
             self.assertIn("本人专属语感蒸馏手册", seen_sys[0])
             self.assertIn("清一下缓存重装依赖试试", seen_sys[0])
 
-            # 验证 bot.py 实时自动回复注入助手也能热加载并召回相似回合
+            # 隐私防线：bot.py 对外自动回复只注入抽象风格规则，绝不注入历史原话
             import bot as bot_mod
             old_sd = bot_mod.CFG.get("state_dir")
             old_en = bot_mod.CFG.get("owner_persona_enabled", True)
@@ -350,7 +357,7 @@ class TestV014Console2APIs(unittest.TestCase):
                 injected = bot_mod._append_owner_persona("基础群人设", "我项目打包报错修不好了", limit=4)
                 self.assertIn("基础群人设", injected)
                 self.assertIn("本人专属语感操作手册", injected)
-                self.assertIn("清一下缓存重装依赖试试", injected)
+                self.assertNotIn("清一下缓存重装依赖试试", injected)
 
                 bot_mod.CFG["owner_persona_enabled"] = False
                 self.assertEqual(bot_mod._append_owner_persona("基础群人设", "项目打包报错"), "基础群人设")

@@ -94,6 +94,7 @@ from botlib import evolve as evolve_mod
 from botlib import intel as intel_mod
 from botlib import mcp_client as mcp_client_mod
 from botlib import offsets as offsets_mod
+from botlib import dsh_bridge as dsh_bridge_mod
 from botlib import brain as brain_mod
 from botlib import digest as digest_mod
 from botlib import followup as followup_mod
@@ -1242,10 +1243,10 @@ def _background_search(messages):
 
 
 def _append_owner_persona(extra_persona, query_text="", *, limit=6):
-    """把本地蒸馏训练出的本人语感库 + 相似语境 Few-Shot 拼进 extra_persona。
+    """把本地蒸馏训练出的抽象本人语感风格规则拼进 extra_persona。
 
-    只在 state/draft_persona.json 存在且 owner_persona_enabled 未显式关闭时生效，
-    文件热更新后按 mtime 自动刷新；任何异常均静默降级不影响主回复链路。
+    隐私铁律：对外自动回复固定 `include_examples=False`，只注入抽象句长/标点/语气规则，
+    绝不注入主人过往私聊/其他群的原始历史原话，防止跨会话串话或被群友套话。
     """
     if not CFG.get("owner_persona_enabled", True):
         return extra_persona
@@ -1254,6 +1255,7 @@ def _append_owner_persona(extra_persona, query_text="", *, limit=6):
             CFG.get("state_dir") or ROOT,
             query_text,
             limit=limit,
+            include_examples=False,
         )
     except Exception:
         return extra_persona
@@ -4691,6 +4693,22 @@ class Handler(BaseHTTPRequestHandler):
                 )
             )
             return
+        if path == "/control/draft":
+            self._control_call(control_mod.draft)
+            return
+        if path == "/control/takeover":
+            self._control_call(
+                lambda cfg, headers, raw: control_mod.takeover(
+                    cfg,
+                    headers,
+                    raw,
+                    mute_book=MUTES,
+                )
+            )
+            return
+        if path == "/control/triggers":
+            self._control_call(control_mod.triggers)
+            return
         try:
             raw = self._body(self.MAX_EVENT_BYTES)
         except ValueError as error:
@@ -5838,6 +5856,13 @@ def dispatch(event):
         # 和这条消息是否触发回复无关。群里没 @ bot 的承诺同样值得跟。
         _remember_followup(key, message)
         _check_watches(key, message, _chat_name(message))
+        if CFG.get("dsh_trigger_enabled", False):
+            try:
+                trig = dsh_bridge_mod.evaluate_and_enqueue(CFG, STATE_DIR, message)
+                if trig:
+                    log(f"[dsh-trigger] 入队唤醒 DSH：#{trig['id']} {trig['title']}")
+            except Exception:
+                log("[dsh-trigger] 唤醒入队失败:", traceback.format_exc(limit=2))
         _learn_facts(key, message)
         # 群内黑话是被动学习的：哪怕没人 @ bot，只要有人说「X 就是 Y」，
         # 就悄悄记下来。失败静默，不能影响收发。
@@ -5984,6 +6009,50 @@ def status():
             "silent_seconds": int(silent),
             "silent": silent > INBOUND_SILENT_SECONDS,
         },
+        "capabilities": _capabilities_status(),
+    }
+
+
+def _capabilities_status():
+    """本机运行能力绿灯摘要（供 DSH 单卡与控制台体检展示，不含任何密钥或真实 wxid）。"""
+    import importlib.util
+
+    native_send = False
+    try:
+        conf_path = os.path.join(ROOT, "onebot_release", "wechat_version", "4_2_1_mac.json")
+        if os.path.isfile(conf_path):
+            with open(conf_path, encoding="utf-8") as fh:
+                native_send = bool(json.load(fh).get("nativeSendEnabled"))
+    except Exception:
+        native_send = False
+
+    persona_trained = False
+    try:
+        from botlib import draft_persona as persona_mod
+
+        psummary = persona_mod.persona_summary(STATE_DIR)
+        persona_trained = bool(psummary.get("trained"))
+    except Exception:
+        pass
+
+    try:
+        copilot_pending = len(COPILOT.list(status="pending", limit=50))
+    except Exception:
+        copilot_pending = 0
+
+    try:
+        takeover_active = len(MUTES.active_takeovers())
+    except Exception:
+        takeover_active = 0
+
+    return {
+        "native_send": native_send,
+        "voice_pilk": importlib.util.find_spec("pilk") is not None,
+        "voice_ffmpeg": bool(voiceout_mod.ffmpeg_binary()),
+        "persona_trained": persona_trained,
+        "copilot_pending": copilot_pending,
+        "takeover_active": takeover_active,
+        "dsh_trigger_enabled": bool(CFG.get("dsh_trigger_enabled", False)),
     }
 
 
@@ -6133,10 +6202,7 @@ def main():
         try:
             ps = draft_persona_mod.persona_summary(CFG.get("state_dir") or ROOT)
             if ps.get("trained") and CFG.get("owner_persona_enabled", True):
-                log(
-                    "[persona] 已加载本人专属语感库：%s（%s 轮语境索引，均长 %s 字）"
-                    % (ps.get("source_name") or "local", ps.get("indexed_pairs"), ps.get("avg_len"))
-                )
+                log("[persona] 已加载本地专属语感库（仅启用风格规则，对外自动回复不注入历史原话）")
         except Exception:
             pass
         try:

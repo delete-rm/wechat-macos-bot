@@ -1102,3 +1102,150 @@ def offsets(cfg, headers, raw, *, repo_root=""):
             "message": f"本地已加载 {len(local)} 份微信偏移配置",
         }
     raise ControlError("action 只能是 list、onboarding 或 check")
+
+
+def _normalize_chat_key(value):
+    raw = str(value or "").strip()
+    if not raw or len(raw) > 128 or any(ch.isspace() for ch in raw):
+        raise ControlError("chat 格式无效（需为 group:<id>@chatroom 或 user:<wxid>）")
+    if not raw.startswith(("group:", "user:")):
+        raw = f"group:{raw}" if raw.endswith("@chatroom") else f"user:{raw}"
+    return raw
+
+
+def draft(cfg, headers, raw, *, llm_complete=None):
+    """真人级 AI 帮拟回复接口（POST /control/draft）：结合个人语料蒸馏库生成 3 条候选。"""
+    from . import draft as draft_mod
+
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    chat = str(payload.get("chat") or "").strip()
+    if not chat:
+        raise ControlError("chat 不能为空（需为 group:<id>@chatroom 或 user:<wxid>）")
+    key = _normalize_chat_key(chat)
+    tone = str(payload.get("tone") or "self").strip().lower()
+    if tone not in ("self", "brief", "eq", "casual", "work"):
+        tone = "self"
+    hint = str(payload.get("hint") or "").strip()[:300]
+    avoid_raw = payload.get("avoid")
+    avoid = [str(x).strip()[:200] for x in avoid_raw[:12]] if isinstance(avoid_raw, list) else []
+    try:
+        limit = int(payload.get("limit") or 24)
+    except (TypeError, ValueError):
+        limit = 24
+    limit = max(4, min(60, limit))
+    state = _state_dir(cfg)
+    rows = transcript_mod.read(state, key, limit)
+    if not rows:
+        raise ControlError("该会话还没有本地聊天记录，无法帮拟回复", 404)
+    chat_name = ""
+    for row in reversed(rows):
+        name = str(row.get("chat_name") or "").strip()
+        if name:
+            chat_name = name
+            break
+    kwargs = {
+        "cfg": cfg,
+        "state_dir": state,
+        "chat_key": key,
+        "chat_name": chat_name,
+        "recent_rows": rows,
+        "tone": tone,
+        "hint": hint,
+        "avoid": avoid,
+    }
+    if llm_complete is not None:
+        kwargs["llm_complete"] = llm_complete
+    result = draft_mod.generate_drafts(**kwargs)
+    if not result.get("ok"):
+        raise ControlError(result.get("error") or "帮拟回复失败", 502)
+    return {
+        "ok": True,
+        "chat": key,
+        "chat_name": chat_name,
+        "tone": tone,
+        "drafts": result.get("drafts") or [],
+        "style": result.get("style") or {},
+    }
+
+
+def takeover(cfg, headers, raw, *, mute_book=None):
+    """人工接管控制接口（POST /control/takeover）：list / take / release / release_all。"""
+    from . import commands as commands_mod
+
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "list").strip().lower()
+    book = mute_book if mute_book is not None else commands_mod.MuteBook(
+        os.path.join(_state_dir(cfg), "mute.json")
+    )
+
+    def _snapshot():
+        active_map = book.active_takeovers()
+        items = [
+            {"chat": k, "remaining_seconds": int(rem)}
+            for k, rem in sorted(active_map.items())
+        ]
+        return {"ok": True, "active": items, "count": len(items)}
+
+    if action == "list":
+        return _snapshot()
+    if action == "release_all":
+        for active_key in list(book.active_takeovers().keys()):
+            book.unmute(chat_key=active_key)
+        out = _snapshot()
+        out["message"] = "已交还全部人工接管会话"
+        return out
+    chat = str(payload.get("chat") or payload.get("target") or "").strip()
+    if not chat:
+        raise ControlError("chat 不能为空")
+    key = _normalize_chat_key(chat)
+    if action == "take":
+        try:
+            minutes = int(payload.get("minutes") or 30)
+        except (TypeError, ValueError):
+            minutes = 30
+        minutes = max(1, min(1440, minutes))
+        book.mute(minutes * 60, chat_key=key)
+        out = _snapshot()
+        out["chat"] = key
+        out["minutes"] = minutes
+        out["message"] = f"已人工接管 {key}（{minutes} 分钟内机器人不自动插话）"
+        return out
+    if action == "release":
+        book.unmute(chat_key=key)
+        out = _snapshot()
+        out["chat"] = key
+        out["message"] = f"已交还 {key} 给机器人"
+        return out
+    raise ControlError("action 只能是 list、take、release 或 release_all")
+
+
+def triggers(cfg, headers, raw):
+    """微信 → DSH 事件触发器控制接口（POST /control/triggers）：status / test。"""
+    from . import dsh_bridge as bridge_mod
+
+    _authorize(cfg, headers)
+    payload = _json_body(raw)
+    action = str(payload.get("action") or "status").strip().lower()
+    state = _state_dir(cfg)
+    if action == "status":
+        return {"ok": True, **bridge_mod.trigger_status(cfg, state)}
+    if action == "test":
+        title = str(payload.get("title") or "微信触发测试任务").strip()[:80]
+        instructions = str(
+            payload.get("instructions")
+            or "这是一条来自控制接口的触发器自检任务。请调用 onebot_status 确认状态并用一句话回复。"
+        ).strip()[:4000]
+        chat_key = str(payload.get("chat") or "").strip()
+        row = bridge_mod.enqueue_trigger_task(
+            state,
+            title=title,
+            instructions=instructions,
+            chat_key=chat_key,
+            sender="control",
+            reason="手动自检",
+            notify_admin=bool(payload.get("notify_admin", False)),
+        )
+        return {"ok": True, "task": {"id": row["id"], "title": row["title"], "state": row["state"]}}
+    raise ControlError("action 只能是 status 或 test")

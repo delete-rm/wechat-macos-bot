@@ -334,8 +334,11 @@ def _build_messages(
     if trained_persona:
         tstats = trained_persona.get("stats") or {}
         if tstats.get("summary"):
-            sys_parts.extend(["", f"【全量历史训练出的本人语感 DNA（基于 {tstats.get('total_utterances', 0)} 条真实发言）】{tstats['summary']}"])
-        blueprint = str(trained_persona.get("distilled_blueprint") or "").strip()
+            clean_summary = persona_mod._scrub_sensitive_text(str(tstats["summary"]))
+            sys_parts.extend(["", f"【全量历史训练出的本人语感 DNA】{clean_summary}"])
+        blueprint = persona_mod._scrub_sensitive_text(
+            str(trained_persona.get("distilled_blueprint") or "").strip()
+        )
         if blueprint:
             sys_parts.extend(["", "【本人专属语感蒸馏手册（必须严格遵循，但切忌生硬堆砌口癖）】", blueprint])
     else:

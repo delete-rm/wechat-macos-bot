@@ -12,14 +12,18 @@
 ## 它是怎么接起来的
 
 ```text
-微信「微信ClawBot」
-  → wechat-clawbot（作为本包依赖，进程内挂载）
+微信「微信ClawBot」（总控指挥入口）
+  → wechat-clawbot（作为本包依赖，进程内挂载 + 注入 OneBot 指挥官手册）
   → DSH Agent 会话
-  → onebot_status / onebot_start / onebot_stop
-  → wechat_read / wechat_send / wechat_send_image / wechat_send_file /
-    wechat_send_sticker / wechat_send_native_sticker / wechat_memory /
-    wechat_schedule / wechat_notify_admin / wechat_task
-  → 本机补丁版微信 / onebot
+  → 28 个受控工具（启停 / 读聊天 / 发文本多气泡 / 语音 / 视频 / 高清卡片 / 组合消息 /
+    图片文件表情 / 本人语感帮拟 / 影子副驾审批 / 人物记忆图谱 / 今日情报海报 /
+    人工接管 / 跨通道记忆入脑 / 守卫远程运维 / 事件触发器 / 后台队列）
+  → 本机补丁版微信 4.2.1（Route A 原生写库 + 可播 pilk SILK 语音）/ onebot
+
+反向事件唤醒（可选）：
+本机微信 VIP / 关键词 / 文件消息 → botlib/dsh_bridge.py
+  → 原子写入 <state_dir>/.wechatbot-tasks/tasks.json
+  → dsh-onebot-control TaskService 自动拉起独立 DSH 会话研判 + 拟本人语感草稿 + 通知管理员
 ```
 
 `index.js` 在自己的 `apply` 里调用 `wechat-clawbot` 的 `apply`。这看起来有点绕，
@@ -118,7 +122,21 @@ https://raw.githubusercontent.com/delete-rm/wechat-macos-bot/refs/heads/main/dsh
 | `wechat_schedule` | 列出、添加或取消持久化提醒；`add` 最多 5 个目标 | `controlToken` |
 | `wechat_notify_admin` | 向 `bot_config.json` 的 `admin_target` 发单行通知，不能自选目标 | `controlToken` + `admin_target` |
 | `wechat_task` | 在独立 DSH 会话执行后台任务，查看结果、日志、文本产物或取消 | 无（使用当前 DSH） |
-| `onebot_send` | 兼容旧调用的单行纯文本发送别名 | `controlToken` |
+| `wechat_send_voice` | 本地 TTS + `pilk` 官方 SILK v3 合成并发送可播微信语音条 | 自动发现或 `controlToken` |
+| `wechat_list_voices` | 列出本机 VoiceStudio / TTS 可用音色 | 自动发现或 `controlToken` |
+| `wechat_send_video` | 发 `control_media_dir` 内相对路径的视频 | 自动发现或 `controlToken` |
+| `wechat_send_card` | 将结构化要点/多节摘要渲染为高清 PNG 卡片直发微信 | 自动发现或 `controlToken` |
+| `wechat_send_combo` | 原子顺序发送最多 6 段多模态气泡（文字/图/视频/文件/语音/表情） | 自动发现或 `controlToken` |
+| `wechat_draft_as_me` | 结合本地个人语料蒸馏库生成 3 条真人级本人语气候选回复（只拟不发） | 自动发现或 `controlToken` |
+| `wechat_copilot` | 列出、批准发送（可改词）或忽略影子副驾待审草稿 | 自动发现或 `controlToken` |
+| `wechat_crm` | 私人记忆图谱：列出人物、生成人物记忆卡或 1 句聊前小纸条 | 自动发现或 `controlToken` |
+| `wechat_intel` | 预览或推送今日个人情报高清海报卡片 | 自动发现或 `controlToken` |
+| `wechat_takeover` | 人工接管管理：查看接管列表、暂停某会话自动回复 N 分钟、交还/全部交还 | 自动发现或 `controlToken` |
+| `wechat_channel_ingest` | 跨通道记忆桥：查看通道或把 DSH 结论写入微信统一大脑与事实库 | 自动发现或 `controlToken` |
+| `wechat_outbox_flush` | 立即刷新待补发队列（outbox） | 自动发现或 `controlToken` |
+| `wechat_remote_ops` | 守卫式 Mac 远程运维（只读状态/日志/找文件 + `#R1` 二次确认发文件） | `remote_ops_enabled=true` |
+| `wechat_triggers` | 查看微信 → DSH 事件自动唤醒规则或发起触发器自检 | 自动发现或 `controlToken` |
+| `onebot_send` | 兼容旧调用的单行纯文本发送别名 | 自动发现或 `controlToken` |
 
 `wechat_read` 只读 bot 自己写的 transcript，不打开微信数据库；返回的消息会进入
 模型上下文，因此只读取当前任务需要的会话。`wechat_send` 不接受媒体参数，

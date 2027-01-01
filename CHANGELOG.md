@@ -1,5 +1,26 @@
 # 更新日志
 
+## 0.16.0 · dsh-onebot-control 2.0：微信 ClawBot 总控 OneBot 入口 + 事件唤醒 + 本人语感隐私防线
+
+将 DSH 插件升级为完整的「微信 ClawBot → 本机 OneBot 总控指挥台」，打通全模态发消息、数字外脑联动、微信事件自动唤醒 DSH 与零配置本地发现，并补齐本人语感 3 道运行时隐私防线：
+
+### 核心升级
+
+- **微信 ClawBot 总控指挥入口（`dsh-onebot-control/index.js` + `control-client.js`）**：
+  - 控制白名单从 5 条扩展至全部 **18 个 `/control/*` 接口**，新增 **14 个 DSH 工具**（共 28 个）：`wechat_send_voice`（可播 `pilk` SILK v3 语音）、`wechat_list_voices`、`wechat_send_video`、`wechat_send_card`（高清 PNG 卡片）、`wechat_send_combo`（最多 6 段多模态原子连发）、`wechat_draft_as_me`（本人语感帮拟 3 候选，只拟不发）、`wechat_copilot`（影子副驾审批）、`wechat_crm`（人物记忆图谱与聊前小纸条）、`wechat_intel`（今日情报海报）、`wechat_takeover`（人工接管/交还）、`wechat_channel_ingest`（跨通道记忆入脑）、`wechat_outbox_flush`、`wechat_remote_ops`（`#R1` 二次确认远程运维）、`wechat_triggers`；
+  - 向微信 ClawBot 会话（`order: 81`，静态日内零漂移、不破 Prompt Cache）注入《本机 OneBot 微信指挥官手册》；
+  - 新增**本机回环零配置令牌自动发现**（`resolveLocalControlToken`：仅对 `127.0.0.1 / localhost / [::1]` 生效，服务端读取 `bot_config.json`，绝不暴露给浏览器或模型）。
+- **微信事件 → DSH 自动唤醒触发器（`botlib/dsh_bridge.py` + `dsh-onebot-control/tasks.js` + `bot.py`）**：
+  - 新增 VIP / 关键词 / 文件入站触发路由（`dsh_trigger_enabled` 默认关闭），带按会话冷却去重并原子写入共享队列 `.wechatbot-tasks/tasks.json`；
+  - `TaskService` 原生支持 `owner.kind === "trigger"`，自动在独立 DSH 会话研判、拟本人语感草稿并汇报管理员（严禁擅自代发第三方）。
+- **DSH 插件单卡 2.0（`dsh-onebot-control/admin.js` + `client.js`）**：
+  - 新增 4 条 loopback + 同源保护代理路由（`/copilot`、`/takeover`、`/intel`、`/outbox-flush`）；
+  - 单卡内嵌运行能力绿灯条、一键推今日情报/刷新补发队列、影子副驾草稿审批条与人工接管交还条。
+- **本人语感 3 道运行时隐私防线（`botlib/draft_persona.py` + `botlib/draft.py` + `bot.py`）**：
+  - 对外群聊/好友自动回复强制 `include_examples=False`，只注入抽象语感风格规则，彻底禁止把主人过往私聊原话带入对外回复提示词；
+  - 检索与手册渲染前强制过 `privacy.mask()` 与敏感回合过滤（拦截含手机号/邮箱/身份证/验证码/密码/转账/密钥的回合，并脱敏 `wxid`、群号与本机路径）；
+  - 无鉴权 `/health` 与启动日志去除精确轮数及原始语料目录名，仅暴露布尔就绪态。
+
 ## 0.15.0 · 微信 4.2.1 原生上层发送写库、人工介入与个人语料蒸馏 AI 帮拟、0ms 切页与语音可播修复
 
 全面打通「发消息进微信客户端本地库 + 真人级个人语感 AI 帮拟/自动回复 + 0ms 瞬切桌面端 + 4.2.1 语音条正常播放」四大核心闭环：

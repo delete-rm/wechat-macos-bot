@@ -71,10 +71,12 @@ function cleanMultiline(value, label, maxLength) {
 function cleanOwner(owner) {
   const kind = String(owner?.kind || '').trim()
   const sessionId = String(owner?.sessionId || '').trim()
-  if (kind !== 'dsh' && kind !== 'gui') throw new Error('任务所有者无效')
+  if (kind !== 'dsh' && kind !== 'gui' && kind !== 'trigger') throw new Error('任务所有者无效')
   if (kind === 'dsh' && !SAFE_OWNER.test(sessionId)) throw new Error('DSH 会话无效')
   if (kind === 'gui' && sessionId && !SAFE_OWNER.test(sessionId)) throw new Error('GUI 会话无效')
-  return { kind, sessionId: kind === 'gui' ? (sessionId || 'gui') : sessionId }
+  if (kind === 'trigger' && sessionId && !SAFE_OWNER.test(sessionId)) throw new Error('触发会话无效')
+  const fallback = kind === 'trigger' ? 'wechat-trigger' : 'gui'
+  return { kind, sessionId: kind === 'dsh' ? sessionId : (sessionId || fallback) }
 }
 
 function sameOwner(job, owner) {
@@ -296,6 +298,11 @@ function publicTask(job, detail = false) {
     result: String(job.result || '').slice(0, 4000),
     error: String(job.error || '').slice(0, 1600),
     cancelRequested: job.cancelRequested === true,
+    trigger: job.trigger && typeof job.trigger === 'object' ? {
+      chatKey: String(job.trigger.chatKey || ''),
+      sender: String(job.trigger.sender || ''),
+      reason: String(job.trigger.reason || ''),
+    } : null,
     artifactCount: Array.isArray(job.artifacts) ? job.artifacts.length : 0,
     logCount: Array.isArray(job.logs) ? job.logs.length : 0,
   }
@@ -688,13 +695,15 @@ export class TaskService {
 
   async notify(job) {
     if (!this.control || job.notifiedAt || !['completed', 'failed', 'cancelled', 'timed_out'].includes(job.state)) return
+    if (job.trigger && job.trigger.notifyAdmin === false) return
     const label = {
       completed: '完成',
       failed: '失败',
       cancelled: '已取消',
       timed_out: '超时',
     }[job.state]
-    const text = `微信任务 #${job.id} ${label}：${job.title}`.slice(0, 500)
+    const prefix = job.owner?.kind === 'trigger' ? '微信触发任务' : '微信任务'
+    const text = `${prefix} #${job.id} ${label}：${job.title}`.slice(0, 500)
     try {
       await this.control.request('/control/notify', { text })
       await this.update(job.id, { notifiedAt: Date.now() })
@@ -747,7 +756,8 @@ export class TaskService {
         })
         return
       }
-      const prompt = `# 微信后台任务\n\n${job.instructions}\n\n`
+      const header = job.owner?.kind === 'trigger' ? '# 微信事件自动唤醒任务' : '# 微信后台任务'
+      const prompt = `${header}\n\n${job.instructions}\n\n`
         + `# 任务产物\n\n把报告、临时文件和下载放到这个目录：${outputDir}\n`
         + '不要修改 WeChat 数据库或写入 control_token。完成后给出简明结论和产物名称。'
       await controller.prompt({

@@ -255,6 +255,13 @@ DEFAULTS = {
     "intel_daily_time": "08:30",
     "mcp_servers": "",
     "offset_manifest_url": "",
+    # 微信事件 → DSH 自动唤醒触发器（dsh-onebot-control 2.0）
+    "dsh_trigger_enabled": False,
+    "dsh_trigger_vips": [],
+    "dsh_trigger_keywords": [],
+    "dsh_trigger_on_file": True,
+    "dsh_trigger_cooldown_seconds": 180,
+    "dsh_trigger_auto_draft": True,
     # 了解一个人：学他的处境和关注点（不是说话方式），和长期记忆分开注入。
     "profile_learning": True,
     # 少于这个条数不下结论。样本太少时任何"了解"都是编的。

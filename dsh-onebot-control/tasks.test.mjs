@@ -5,6 +5,11 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { TaskArtifacts, TaskService, TaskStore } from './tasks.js'
+import {
+  CONTROL_PATHS,
+  isLoopbackControlUrl,
+  resolveLocalControlToken,
+} from './control-client.js'
 
 const OWNER = { kind: 'dsh', sessionId: 'session-owner-a' }
 const OTHER = { kind: 'dsh', sessionId: 'session-owner-b' }
@@ -428,4 +433,81 @@ test('store keeps queue readable through concurrent mutations', async (t) => {
     rows.push(makeRow(`0000000${index}`, OWNER))
   })))
   assert.equal((await store.list()).length, 4)
+})
+
+test('trigger-owned tasks execute cleanly and notify admin with trigger prefix', async (t) => {
+  const root = makeRoot(t)
+  const controller = new FakeController()
+  const notified = []
+  const control = {
+    async request(path, body) {
+      notified.push({ path, body })
+      return { data: { ok: true }, httpStatus: 200 }
+    },
+  }
+  const service = new TaskService({
+    ctx: context(controller),
+    taskRoot: root,
+    projectRoot: root,
+    control,
+    pollMs: 1000,
+  })
+  t.after(() => service.dispose())
+
+  await insert(service, 'f00df00d', { kind: 'trigger', sessionId: 'wechat-trigger' }, {
+    title: '微信触发：VIP 群（关键词命中）',
+    instructions: '分析最新消息并拟回复',
+    trigger: { chatKey: 'group:123@chatroom', sender: 'VIP', reason: '关键词命中', notifyAdmin: true },
+  })
+  await service.tick()
+  const done = await waitFor(async () => {
+    const row = await service.adminDetail('f00df00d')
+    return row.state === 'completed' ? row : null
+  })
+  assert.equal(done.ownerKind, 'trigger')
+  assert.equal(done.trigger?.chatKey, 'group:123@chatroom')
+  assert.equal(notified.length, 1)
+  assert.equal(notified[0].path, '/control/notify')
+  assert.match(notified[0].body.text, /^微信触发任务 #f00df00d 完成/)
+})
+
+test('control-client exposes all v2 paths and only auto-discovers token on loopback', (t) => {
+  for (const path of [
+    '/control/send', '/control/read', '/control/memory', '/control/schedule', '/control/notify',
+    '/control/voices', '/control/card', '/control/copilot', '/control/crm', '/control/intel',
+    '/control/remote', '/control/channels', '/control/draft', '/control/takeover',
+    '/control/outbox/flush', '/control/triggers', '/control/mcp', '/control/offsets',
+  ]) {
+    assert.ok(CONTROL_PATHS.has(path), `missing path ${path}`)
+  }
+
+  const root = makeRoot(t)
+  writeFileSync(join(root, 'bot_config.json'), JSON.stringify({ control_token: 'local_auto_tok_123456' }))
+
+  assert.equal(isLoopbackControlUrl('http://127.0.0.1:36060/control/send'), true)
+  assert.equal(isLoopbackControlUrl('https://remote.example.com/control/send'), false)
+
+  const auto = resolveLocalControlToken({
+    projectRoot: root,
+    controlUrl: 'http://127.0.0.1:36060/control/send',
+    controlToken: '',
+  })
+  assert.equal(auto.token, 'local_auto_tok_123456')
+  assert.equal(auto.source, 'auto')
+
+  const remote = resolveLocalControlToken({
+    projectRoot: root,
+    controlUrl: 'https://remote.example.com/control/send',
+    controlToken: '',
+  })
+  assert.equal(remote.token, '')
+  assert.equal(remote.source, 'none')
+
+  const explicit = resolveLocalControlToken({
+    projectRoot: root,
+    controlUrl: 'http://127.0.0.1:36060/control/send',
+    controlToken: 'manual_tok',
+  })
+  assert.equal(explicit.token, 'manual_tok')
+  assert.equal(explicit.source, 'config')
 })

@@ -26,6 +26,35 @@ import sqlite3
 import time
 from typing import Any
 
+from . import privacy as privacy_mod
+
+_WXID_RE = re.compile(r"\bwxid_[A-Za-z0-9_-]{6,}\b")
+_CHATROOM_RE = re.compile(r"\b\d{6,}@chatroom\b")
+_USER_PATH_RE = re.compile(r"(?:/Users/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+)")
+_SENSITIVE_TURN_RE = re.compile(
+    r"(?:验证码|密码|银行卡|身份证号?|卡号|收款码|转账\s*\d|转你\s*\d|"
+    r"(?<!\d)1[3-9]\d{9}(?!\d)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+    r"sk-[A-Za-z0-9]{16,}|gh[po]_[A-Za-z0-9]{16,})",
+    re.I,
+)
+
+
+def _scrub_sensitive_text(text: str) -> str:
+    """发往模型或渲染提示词前做隐私脱敏：手机号/邮箱/身份证/密钥/wxid/群号/本机路径。"""
+    s = str(text or "")
+    if not s:
+        return ""
+    masked, _ = privacy_mod.mask(s)
+    masked = _WXID_RE.sub("【账号】", masked)
+    masked = _CHATROOM_RE.sub("【群聊】", masked)
+    masked = _USER_PATH_RE.sub("【本地路径】", masked)
+    return masked
+
+
+def _is_sensitive_turn(text: str) -> bool:
+    """含手机号/邮箱/验证码/密码/账号/转账等敏感信息的回合绝不进入 Few-Shot 样例。"""
+    return bool(_SENSITIVE_TURN_RE.search(str(text or "")))
+
 from . import llm as llm_mod
 
 PERSONA_FILENAME = "draft_persona.json"
@@ -507,40 +536,61 @@ def render_for_bot_prompt(
     query_text: str = "",
     *,
     limit: int = 6,
+    include_examples: bool = False,
 ) -> str:
-    """为 bot.py 实时自动回复渲染「本人蒸馏语感手册 + 动态相似语境 Few-Shot」注入块。
+    """为 bot.py 实时自动回复渲染「本人蒸馏语感风格规则」。
 
-    未训练语感库时返回空字符串，零开销；训练文件更新后按 mtime 自动热加载，无需重启 bot。
+    隐私铁律：
+    - 默认 `include_examples=False`：对外群聊/好友自动回复**只注入抽象风格规则**
+      （句长、标点、语气手册），绝不注入主人过往私聊/其他群的原始历史原话，彻底杜绝
+      跨会话串话与提示词套话泄露；
+    - 仅在调用方显式指定 `include_examples=True`（如本人人工过目的帮拟草稿）时才
+      附加脱敏后的相似语境样例；
+    - 所有输出内容在返回前强制过 `_scrub_sensitive_text`（`privacy.mask` + wxid/路径脱敏）。
     """
     data = load_persona(state_dir)
     if not data:
         return ""
     stats = data.get("stats") or {}
     parts: list[str] = []
-    total = int(stats.get("total_utterances") or 0)
-    summary = str(stats.get("summary") or "").strip()
-    blueprint = str(data.get("distilled_blueprint") or "").strip()
+    summary = _scrub_sensitive_text(str(stats.get("summary") or "").strip())
+    blueprint = _scrub_sensitive_text(str(data.get("distilled_blueprint") or "").strip())
     if summary:
-        parts.append(f"【本人真实发言语感 DNA（基于 {total} 条历史微信发言蒸馏）】\n{summary}")
+        parts.append(f"【本人发言语感风格统计】\n{summary}")
     if blueprint:
-        parts.append(f"【本人专属语感操作手册（日常聊天时尽量还原这种短句、口癖与节奏，杜绝 AI 客服味）】\n{blueprint}")
+        parts.append(
+            "【本人专属语感操作手册（日常聊天时尽量还原这种短句、标点与节奏，杜绝 AI 客服味；"
+            "严禁在任何对外回复中复述或提及主人的过往私聊经历、具体人名、地址或未在当前会话出现过的私事）】\n"
+            + blueprint
+        )
 
-    turns: list[dict[str, str]] = []
-    q = str(query_text or "").strip()
-    if q and limit > 0:
-        turns = retrieve_similar_turns(state_dir, q, limit=limit)
-    if not turns and limit > 0:
-        turns = list(data.get("exemplars") or [])[: min(4, limit)]
-    if turns:
-        lines = [
-            "【相似语境下本人真实历史回复（仅模仿语感、句长、标点与互动节奏，严禁把样例里的具体人名/旧事当成本次聊天事实；遇到查资料或正经技术问题时仍以准确答案为先）】"
-        ]
-        for t in turns[:limit]:
-            ctx = str(t.get("context") or "").strip()
-            resp = str(t.get("response") or "").strip()
-            if resp:
-                lines.append(f"- 上文: {ctx} => 本人回: {resp}" if ctx else f"- 本人回: {resp}")
-        parts.append("\n".join(lines))
+    if include_examples and limit > 0:
+        turns: list[dict[str, str]] = []
+        q = str(query_text or "").strip()
+        if q:
+            turns = retrieve_similar_turns(state_dir, q, limit=limit)
+        if not turns:
+            for item in list(data.get("exemplars") or []):
+                ctx = str(item.get("context") or "").strip()
+                resp = str(item.get("response") or "").strip()
+                if not resp or _is_sensitive_turn(ctx) or _is_sensitive_turn(resp):
+                    continue
+                turns.append({
+                    "context": _scrub_sensitive_text(ctx),
+                    "response": _scrub_sensitive_text(resp),
+                })
+                if len(turns) >= min(4, limit):
+                    break
+        if turns:
+            lines = [
+                "【相似语境下脱敏风格参考（仅模仿句长、标点与节奏，严禁复述样例中的人名/旧事）】"
+            ]
+            for t in turns[:limit]:
+                ctx = _scrub_sensitive_text(str(t.get("context") or "").strip())
+                resp = _scrub_sensitive_text(str(t.get("response") or "").strip())
+                if resp:
+                    lines.append(f"- 上文: {ctx} => 参考回法: {resp}" if ctx else f"- 参考回法: {resp}")
+            parts.append("\n".join(lines))
     return "\n\n".join(parts).strip()
 
 
@@ -630,13 +680,20 @@ def retrieve_similar_turns(
             if not pair:
                 continue
             ctx, resp = pair
-            key = resp.lower()
+            if _is_sensitive_turn(ctx) or _is_sensitive_turn(resp):
+                continue
+            clean_resp = _scrub_sensitive_text(resp).strip()
+            if not clean_resp:
+                continue
+            key = clean_resp.lower()
             if key in seen_resp:
                 continue
             seen_resp.add(key)
-            # 上文压缩成最后 2 句，保持提示词精炼高信噪比
-            ctx_short = " | ".join(ln.strip() for ln in ctx.splitlines()[-2:])[:130]
-            out.append({"context": ctx_short, "response": resp})
+            # 上文压缩成最后 2 句并做隐私脱敏，保持提示词精炼安全
+            ctx_short = _scrub_sensitive_text(
+                " | ".join(ln.strip() for ln in ctx.splitlines()[-2:])[:130]
+            )
+            out.append({"context": ctx_short, "response": clean_resp})
             if len(out) >= limit:
                 break
         return out

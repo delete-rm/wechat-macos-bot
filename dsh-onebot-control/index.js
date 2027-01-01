@@ -19,10 +19,16 @@ import { createControlClient } from './control-client.js'
 import { TaskService } from './tasks.js'
 import * as clawbot from 'wechat-clawbot'
 
-export { ControlRequestError, deriveControlBase } from './control-client.js'
+export {
+  CONTROL_PATHS,
+  ControlRequestError,
+  deriveControlBase,
+  isLoopbackControlUrl,
+  resolveLocalControlToken,
+} from './control-client.js'
 
 /** Our tools plus everything the embedded ClawBot service injects. */
-export const inject = [...new Set(['tools', ...clawbot.inject])]
+export const inject = [...new Set(['tools', 'systemPrompt', ...clawbot.inject])]
 
 const DEFAULT_HEALTH_URL = 'http://127.0.0.1:36060/health'
 const DEFAULT_CONTROL_URL = 'http://127.0.0.1:36060/control/send'
@@ -350,6 +356,111 @@ function readBody(args) {
   return body
 }
 
+function cleanChatOrTarget(value, label = 'chat') {
+  const raw = String(value ?? '').trim()
+  if (!raw) throw new Error(`${label} 不能为空`)
+  if (raw.startsWith('group:') || raw.startsWith('user:')) return cleanChatKey(raw)
+  const target = cleanTarget(raw)
+  return target.endsWith('@chatroom') ? `group:${target}` : `user:${target}`
+}
+
+function comboPartsBody(args, maxChars) {
+  const target = cleanTarget(args.target)
+  const at = cleanAt(args.at, target)
+  if (!Array.isArray(args.parts) || args.parts.length === 0) {
+    throw new Error('parts 必须是非空数组（1-6 段）')
+  }
+  if (args.parts.length > 6) throw new Error('parts 一次最多 6 段')
+  const parts = []
+  for (const rawPart of args.parts) {
+    if (!rawPart || typeof rawPart !== 'object' || Array.isArray(rawPart)) {
+      throw new Error('每个 part 必须是对象')
+    }
+    const part = {}
+    let kinds = 0
+    if (rawPart.text !== undefined) {
+      part.text = cleanLine(rawPart.text, 'parts[].text', maxChars)
+      kinds += 1
+    }
+    if (rawPart.image !== undefined) {
+      part.image = cleanMediaPath(rawPart.image)
+      kinds += 1
+    }
+    if (rawPart.video !== undefined) {
+      part.video = cleanMediaPath(rawPart.video)
+      kinds += 1
+    }
+    if (rawPart.file !== undefined) {
+      part.file = cleanMediaPath(rawPart.file)
+      const fn = cleanFileName(rawPart.file_name)
+      if (fn) part.file_name = fn
+      kinds += 1
+    }
+    if (rawPart.voice !== undefined) {
+      part.voice = cleanMultiline(rawPart.voice, 'parts[].voice', maxChars)
+      kinds += 1
+    }
+    if (rawPart.sticker !== undefined) {
+      part.sticker = cleanLine(rawPart.sticker, 'parts[].sticker', 160)
+      kinds += 1
+    }
+    if (kinds !== 1) throw new Error('每个 part 只能包含一种类型（text/image/video/file/voice/sticker）')
+    parts.push(part)
+  }
+  const body = { target, parts }
+  if (at.length > 0) body.at = at
+  return { body, target, count: parts.length }
+}
+
+function cardBody(args) {
+  const target = cleanTarget(args.target)
+  const title = cleanLine(args.title, 'title', 120)
+  const subtitle = args.subtitle === undefined || args.subtitle === ''
+    ? ''
+    : cleanLine(args.subtitle, 'subtitle', 160)
+  const theme = String(args.theme || 'dark').trim().toLowerCase() === 'light' ? 'light' : 'dark'
+  const body = { target, title, theme }
+  if (subtitle) body.subtitle = subtitle
+  if (Array.isArray(args.sections) && args.sections.length > 0) {
+    if (args.sections.length > 10) throw new Error('sections 最多 10 节')
+    body.sections = args.sections.map((sec) => {
+      if (!sec || typeof sec !== 'object') throw new Error('sections 元素必须是对象')
+      const heading = cleanLine(sec.heading || sec.title || '内容', 'sections[].heading', 80)
+      const rows = Array.isArray(sec.items) ? sec.items.map((x) => cleanMultiline(String(x), 'sections[].items[]', 300)) : []
+      if (rows.length === 0) throw new Error('sections[].items 不能为空')
+      return { heading, items: rows.slice(0, 20) }
+    })
+  } else {
+    if (!Array.isArray(args.items) || args.items.length === 0) {
+      throw new Error('必须提供 items 或 sections')
+    }
+    body.items = args.items.slice(0, 24).map((x) => cleanMultiline(String(x), 'items[]', 300))
+  }
+  return { body, target }
+}
+
+const CLAWBOT_COMMANDER_GUIDANCE = `## 本机 OneBot 微信指挥官手册（dsh-onebot-control 2.0）
+你已接入主人本机运行的补丁版微信（WeChat 4.2.1 Route A 原生写库 + 可播 SILK 语音 + 本地记忆外脑）。当主人在「微信ClawBot」里让你查看、起草、管理或发送其他微信群/好友消息时，按以下剧本协作：
+
+1. **先读再动**：
+   - 主人说「看看 X 群/某人刚才说了啥」→ 先调 \`wechat_read()\`（可带 \`query\`）查到精确 \`chat\`（\`group:...@chatroom\` 或 \`user:wxid_...\`），再调 \`wechat_read(chat=..., limit=30)\` 读尾部对话。
+   - 需要了解对方背景、历史事实或未完承诺时，顺手调 \`wechat_crm(action="card", person=...)\` 或 \`wechat_memory\`。
+2. **用主人本人的语气帮拟回复**：
+   - 主人说「帮我回一下 / 替我拟个回复」→ 优先调 \`wechat_draft_as_me(chat=..., tone="self")\`（会自动检索主人本地蒸馏语感库，给出 3 条真人级候选），把 3 条选项标号发给主人挑，**绝不未经主人明确指令就直接代发给第三方**。
+   - 只有在主人明确说出「直接发给 XXX」「就发第 2 条」「批准 D1」时，才调用 \`wechat_send\` / \`wechat_send_voice\` / \`wechat_send_card\` / \`wechat_copilot(action="approve")\`。
+3. **选对表达形态**：
+   - 普通短句 / 分条气泡 → \`wechat_send\`（在 4.2.1 自动走原生发送并写入微信客户端绿气泡）；
+   - 要发语音条 → \`wechat_send_voice\`（本机 TTS + pilk 官方 SILK v3，可先 \`wechat_list_voices\`）；
+   - 长清单 / 调研摘要 / 日报 → \`wechat_send_card\` 渲染成高清 PNG 卡片，避免纯文本刷屏；
+   - 文字+图片/卡片+语音连发 → \`wechat_send_combo\`。
+4. **外脑与值守指挥**：
+   - 影子副驾草稿审批 → \`wechat_copilot(action="list"|"approve"|"reject")\`；
+   - 人工接管 / 暂时禁言某群 → \`wechat_takeover(action="take"|"release"|"release_all"|"list")\`；
+   - 推送今日个人情报海报 → \`wechat_intel(action="send"|"preview")\`；
+   - 把本次对话里形成的重要结论同步进微信统一记忆 → \`wechat_channel_ingest(action="ingest", ...)\`；
+   - 长时间深度研究或跨文件整理 → \`wechat_task(action="dispatch", ...)\`。
+5. **严守安全边界**：绝不泄露或猜测 \`control_token\`、API Key 或其他敏感路径；涉及本机文件外发的 \`wechat_remote_ops\` 必须先创建待审工单再等主人二次确认。`
+
 function memoryBody(args) {
   const body = {}
   if (args.query !== undefined) body.query = cleanLine(args.query, 'query', 200)
@@ -422,8 +533,14 @@ const OnebotConfig = Schema.object({
     .description('受控发送接口。其他控制路由从该地址去掉 /control/send 后推导。默认 http://127.0.0.1:36060/control/send')
     .default(DEFAULT_CONTROL_URL),
   controlToken: Schema.string()
-    .description('与 bot_config.json 的 control_token 相同。控制工具和卡片代理都用它；留空则只能查看状态。')
+    .description('与 bot_config.json 的 control_token 相同。留空且连接本机回环地址时，默认自动从 projectRoot/bot_config.json 安全读取。')
     .default(''),
+  autoDiscoverToken: Schema.boolean()
+    .description('留空 controlToken 且 controlUrl 为本机回环时，自动从 projectRoot/bot_config.json 读取控制令牌（绝不暴露给浏览器或模型）。')
+    .default(true),
+  commanderGuidance: Schema.boolean()
+    .description('向微信 ClawBot 会话注入「OneBot 指挥官手册」，让 ClawBot 原生理解如何指挥本机微信机器人。')
+    .default(true),
   controlTimeoutMs: Schema.number()
     .description('调用本机 bot 控制接口的超时时间（毫秒）。')
     .min(2000).max(120000)
@@ -482,6 +599,8 @@ export function apply(ctx, config = {}) {
     healthUrl: String(liveValue(config.healthUrl) || DEFAULT_HEALTH_URL),
     controlUrl: String(liveValue(config.controlUrl) || DEFAULT_CONTROL_URL),
     controlToken: String(liveValue(config.controlToken) || '').trim(),
+    autoDiscoverToken: liveValue(config.autoDiscoverToken) !== false,
+    commanderGuidance: liveValue(config.commanderGuidance) !== false,
     controlTimeoutMs: clampInt(liveValue(config.controlTimeoutMs), 30_000, 2_000, 120_000),
     maxSendChars: clampInt(liveValue(config.maxSendChars), 500, 1, 500),
     commandTimeoutSeconds: clampInt(liveValue(config.commandTimeoutSeconds), 45, 5, 180),
@@ -510,15 +629,32 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => ctx.tools.register(definition), `dsh-onebot-control: ${definition.name}`)
   }
 
+  // Inject static (cache-stable) ClawBot -> OneBot commander instructions scoped
+  // strictly to the ClawBot session so the owner can drive onebot from WeChat.
+  if (settings.commanderGuidance && ctx.systemPrompt && typeof ctx.systemPrompt.section === 'function') {
+    const clawSessionId = String(liveValue(config.sessionId) || 'wechat-main').trim() || 'wechat-main'
+    ctx.effect(() => ctx.systemPrompt.section({
+      name: 'onebot-commander',
+      order: 81,
+      text: (context) => {
+        const agentSessionId = String(context?.agent?.session?.id || '')
+        if (agentSessionId && agentSessionId !== clawSessionId) return ''
+        return CLAWBOT_COMMANDER_GUIDANCE
+      },
+    }), 'dsh-onebot-control: commander prompt')
+  }
+
   /** Health plus the ClawBot binding state, without ids or tokens. */
   const snapshot = async () => {
     const binding = accountStatus()
+    const auth = { configured: control.hasToken, source: control.tokenSource }
     try {
-      return { ok: true, clawbot: binding, health: await readHealth(settings.healthUrl) }
+      return { ok: true, clawbot: binding, auth, health: await readHealth(settings.healthUrl) }
     } catch (error) {
       return {
         ok: false,
         clawbot: binding,
+        auth,
         error: `bot 健康接口不可用：${error.message}`,
         hint: '运行 onebot_start 启动补丁版微信和 bot，或确认 bot.py 是否监听 36060。',
       }
@@ -1022,6 +1158,492 @@ export function apply(ctx, config = {}) {
           target: prepared.target,
           chars: prepared.chars,
         })
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_send_voice',
+    description:
+      'Synthesize text into a playable WeChat SILK v3 voice note (local TTS + pilk) and send it '
+      + 'to target. Voice bubbles do not support @mentions. Use wechat_list_voices to see configured '
+      + 'local VoiceStudio voices.',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Raw wxid or ...@chatroom id.' },
+        text: { type: 'string', description: 'Spoken text to synthesize, max 500 chars.' },
+      },
+      required: ['target', 'text'],
+      additionalProperties: false,
+    },
+    output: textOutput('Voice send result including duration seconds and backend as JSON.'),
+    async execute(args = {}) {
+      try {
+        const target = cleanTarget(args.target)
+        const spoken = cleanMultiline(args.text, 'text', settings.maxSendChars)
+        return await controlJson(control, '/control/send', { target, voice: spoken }, { target })
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_list_voices',
+    description: 'List available local TTS / VoiceStudio voices from the bot.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    output: textOutput('Available voice list as JSON.'),
+    async execute() {
+      return await controlJson(control, '/control/voices', {})
+    },
+  })
+
+  register({
+    name: 'wechat_send_video',
+    description:
+      'Send a video file through the bot. path must be a relative path inside control_media_dir; '
+      + 'absolute paths and .. are rejected. at is group-only, max 5.',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Raw wxid or ...@chatroom id.' },
+        path: { type: 'string', description: 'Relative video path inside control_media_dir.' },
+        at: { type: 'array', items: { type: 'string' }, maxItems: 5 },
+      },
+      required: ['target', 'path'],
+      additionalProperties: false,
+    },
+    output: textOutput('Video send result as JSON.'),
+    async execute(args = {}) {
+      try {
+        const prepared = mediaBody(args)
+        prepared.body.video = cleanMediaPath(args.path)
+        return await controlJson(control, '/control/send', prepared.body, { target: prepared.target })
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_send_card',
+    description:
+      'Render structured bullet items or multi-section summaries into a crisp HD PNG card image '
+      + 'and send it to a WeChat chat. Ideal for reports, checklists, and comparisons instead of '
+      + 'spamming long walls of plain text.',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Raw wxid or ...@chatroom id.' },
+        title: { type: 'string', description: 'Card title (max 120 chars).' },
+        subtitle: { type: 'string', description: 'Optional subtitle (max 160 chars).' },
+        items: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Bullet lines for a simple card (when sections is omitted).',
+        },
+        sections: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              heading: { type: 'string' },
+              items: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['heading', 'items'],
+          },
+          description: 'Grouped sections for a digest card.',
+        },
+        theme: { type: 'string', enum: ['dark', 'light'], description: 'Default dark.' },
+      },
+      required: ['target', 'title'],
+      additionalProperties: false,
+    },
+    output: textOutput('Card image send result as JSON.'),
+    async execute(args = {}) {
+      try {
+        const prepared = cardBody(args)
+        return await controlJson(control, '/control/card', prepared.body, { target: prepared.target })
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_send_combo',
+    description:
+      'Send an atomic ordered sequence of up to 6 single-type bubbles (text, image, video, file, '
+      + 'voice, or sticker) to one target. Stops on the first failed part.',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Raw wxid or ...@chatroom id.' },
+        parts: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          items: {
+            type: 'object',
+            properties: {
+              text: { type: 'string' },
+              image: { type: 'string' },
+              video: { type: 'string' },
+              file: { type: 'string' },
+              file_name: { type: 'string' },
+              voice: { type: 'string' },
+              sticker: { type: 'string' },
+            },
+            additionalProperties: false,
+          },
+        },
+        at: { type: 'array', items: { type: 'string' }, maxItems: 5 },
+      },
+      required: ['target', 'parts'],
+      additionalProperties: false,
+    },
+    output: textOutput('Combo send result as JSON.'),
+    async execute(args = {}) {
+      try {
+        const prepared = comboPartsBody(args, settings.maxSendChars)
+        return await controlJson(control, '/control/send', prepared.body, {
+          target: prepared.target,
+          parts: prepared.count,
+        })
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_draft_as_me',
+    description:
+      'Generate 3 human-grade reply drafts for a WeChat chat using the owner\'s locally distilled '
+      + 'personal speaking style and few-shot historical turns. Does NOT send anything automatically; '
+      + 'present the options to the owner and only call wechat_send after explicit confirmation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        chat: { type: 'string', description: 'Chat key (group:<id>@chatroom or user:<wxid>) or raw id.' },
+        tone: {
+          type: 'string',
+          enum: ['self', 'brief', 'eq', 'casual', 'work'],
+          description: 'Tone preset. Default self (closest to the owner).',
+        },
+        hint: { type: 'string', description: 'Optional intent hint from the owner (max 300 chars).' },
+        avoid: {
+          type: 'array',
+          items: { type: 'string' },
+          maxItems: 12,
+          description: 'Previous draft texts to avoid repeating when regenerating.',
+        },
+        limit: { type: 'integer', minimum: 4, maximum: 60, description: 'Recent message window. Default 24.' },
+      },
+      required: ['chat'],
+      additionalProperties: false,
+    },
+    output: textOutput('3 candidate drafts and style metadata as JSON.'),
+    async execute(args = {}) {
+      try {
+        const body = { chat: cleanChatOrTarget(args.chat, 'chat') }
+        if (args.tone !== undefined) {
+          const tone = String(args.tone).trim().toLowerCase()
+          if (!['self', 'brief', 'eq', 'casual', 'work'].includes(tone)) {
+            throw new Error('tone 只能是 self/brief/eq/casual/work')
+          }
+          body.tone = tone
+        }
+        if (args.hint !== undefined && String(args.hint).trim()) {
+          body.hint = cleanMultiline(args.hint, 'hint', 300)
+        }
+        if (Array.isArray(args.avoid) && args.avoid.length > 0) {
+          body.avoid = args.avoid.slice(0, 12).map((x) => String(x || '').trim()).filter(Boolean)
+        }
+        body.limit = integerInRange(args.limit, 'limit', 4, 60, 24)
+        return await controlJson(control, '/control/draft', body)
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_copilot',
+    description:
+      'Manage Shadow Copilot pending reply drafts: list pending/approved/rejected drafts, approve '
+      + 'a draft (optionally choosing variant_index or custom text) to send it, or reject it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'approve', 'reject'] },
+        status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'all'] },
+        id: { type: 'string', description: 'Draft id (e.g. D1) for approve or reject.' },
+        variant_index: { type: 'integer', minimum: 0, maximum: 5 },
+        text: { type: 'string', description: 'Optional edited text to send instead of the draft.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: textOutput('Copilot draft list or approval result as JSON.'),
+    async execute(args = {}) {
+      try {
+        const action = String(args.action || '').trim().toLowerCase()
+        if (!['list', 'approve', 'reject'].includes(action)) {
+          throw new Error('action 只能是 list、approve 或 reject')
+        }
+        const body = { action }
+        if (action === 'list') {
+          if (args.status) body.status = String(args.status).trim().toLowerCase()
+          body.limit = integerInRange(args.limit, 'limit', 1, 50, 20)
+        } else {
+          body.id = cleanLine(args.id, 'id', 40)
+          if (action === 'approve') {
+            if (args.variant_index !== undefined) {
+              body.variant_index = integerInRange(args.variant_index, 'variant_index', 0, 5, 0)
+            }
+            if (args.text !== undefined && String(args.text).trim()) {
+              body.text = cleanMultiline(args.text, 'text', settings.maxSendChars)
+            }
+          }
+        }
+        return await controlJson(control, '/control/copilot', body)
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_crm',
+    description:
+      'Personal CRM memory graph: list known contacts, build a person memory card (facts, '
+      + 'commitments, history), or get a 1-sentence pre-chat whisper before replying.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'card', 'whisper'] },
+        person: { type: 'string', description: 'Contact name or wxid for card/whisper.' },
+        chat_key: { type: 'string', description: 'Optional chat_key scope.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: textOutput('CRM contact list, person card, or whisper as JSON.'),
+    async execute(args = {}) {
+      try {
+        const action = String(args.action || '').trim().toLowerCase()
+        if (!['list', 'card', 'whisper'].includes(action)) {
+          throw new Error('action 只能是 list、card 或 whisper')
+        }
+        const body = { action }
+        if (action === 'list') {
+          body.limit = integerInRange(args.limit, 'limit', 1, 50, 30)
+        } else {
+          body.person = cleanLine(args.person, 'person', 128)
+          if (args.chat_key) body.chat_key = cleanChatOrTarget(args.chat_key, 'chat_key')
+        }
+        return await controlJson(control, '/control/crm', body)
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_intel',
+    description:
+      'Preview or send today\'s Personal Daily Intel Poster (overdue/today commitments, fact '
+      + 'changes, high-value links, pending drafts). Defaults to admin_target when target is omitted.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['preview', 'send'] },
+        target: { type: 'string', description: 'Optional wxid or ...@chatroom (defaults to admin_target).' },
+        theme: { type: 'string', enum: ['dark', 'light'] },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: textOutput('Daily intel preview or push result as JSON.'),
+    async execute(args = {}) {
+      try {
+        const action = String(args.action || '').trim().toLowerCase()
+        if (action !== 'preview' && action !== 'send') throw new Error('action 只能是 preview 或 send')
+        const body = { action }
+        if (args.target) body.target = cleanTarget(args.target)
+        if (args.theme === 'light' || args.theme === 'dark') body.theme = args.theme
+        return await controlJson(control, '/control/intel', body)
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_takeover',
+    description:
+      'Manage human takeover mode (pause bot auto-reply in a specific chat so the owner can reply '
+      + 'manually): list active takeovers, take a chat for N minutes (1-1440), release one chat, '
+      + 'or release_all.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'take', 'release', 'release_all'] },
+        chat: { type: 'string', description: 'Chat key or raw wxid/chatroom for take/release.' },
+        minutes: { type: 'integer', minimum: 1, maximum: 1440, description: 'Duration for take. Default 30.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: textOutput('Active human takeover list as JSON.'),
+    async execute(args = {}) {
+      try {
+        const action = String(args.action || '').trim().toLowerCase()
+        if (!['list', 'take', 'release', 'release_all'].includes(action)) {
+          throw new Error('action 只能是 list、take、release 或 release_all')
+        }
+        const body = { action }
+        if (action === 'take' || action === 'release') {
+          body.chat = cleanChatOrTarget(args.chat, 'chat')
+          if (action === 'take') {
+            body.minutes = integerInRange(args.minutes, 'minutes', 1, 1440, 30)
+          }
+        }
+        return await controlJson(control, '/control/takeover', body)
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_channel_ingest',
+    description:
+      'Cross-channel memory bridge: check registered channels (status) or ingest an external '
+      + 'decision/note/event from DSH into the unified local WeChat Brain and FactBook (ingest).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'ingest'] },
+        channel: { type: 'string', description: 'Source channel tag, e.g. dsh or clawbot.' },
+        chat_key: { type: 'string', description: 'Optional target chat_key scope.' },
+        sender: { type: 'string', description: 'Sender label for the ingested note.' },
+        text: { type: 'string', description: 'Note or event text to store (max 2000 chars).' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: textOutput('Channel hub status or ingest confirmation as JSON.'),
+    async execute(args = {}) {
+      try {
+        const action = String(args.action || '').trim().toLowerCase()
+        if (action !== 'status' && action !== 'ingest') throw new Error('action 只能是 status 或 ingest')
+        if (action === 'status') return await controlJson(control, '/control/channels', { action: 'status' })
+        const channel = cleanLine(args.channel || 'dsh', 'channel', 40)
+        const note = cleanMultiline(args.text, 'text', 2000)
+        const event = {
+          text: note,
+          sender_name: args.sender ? cleanLine(args.sender, 'sender', 64) : 'DSH',
+          ...(args.chat_key ? { chat_key: cleanChatOrTarget(args.chat_key, 'chat_key') } : {}),
+        }
+        return await controlJson(control, '/control/channels', { action: 'ingest', channel, event })
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_outbox_flush',
+    description: 'Immediately trigger one flush pass on the bot\'s pending outbox retry queue.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    output: textOutput('Outbox flush summary as JSON.'),
+    async execute() {
+      return await controlJson(control, '/control/outbox/flush', {})
+    },
+  })
+
+  register({
+    name: 'wechat_remote_ops',
+    description:
+      'Guarded Mac remote operations (requires remote_ops_enabled=true in bot_config.json): '
+      + 'read-only status/tail_log/find_files/list, or two-step approval workflow '
+      + '(request_send_file -> confirm/cancel with ticket id). Never executes arbitrary shell.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'tail_log', 'find_files', 'list', 'request_send_file', 'confirm', 'cancel'],
+        },
+        keyword: { type: 'string', description: 'Search keyword for find_files.' },
+        path: { type: 'string', description: 'File path or query inside allowed roots for request_send_file.' },
+        target: { type: 'string', description: 'Optional recipient for request_send_file.' },
+        id: { type: 'string', description: 'Approval ticket id (e.g. R1) for confirm/cancel.' },
+        lines: { type: 'integer', minimum: 1, maximum: 100 },
+        limit: { type: 'integer', minimum: 1, maximum: 30 },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: textOutput('Remote ops status, file list, or approval ticket result as JSON.'),
+    async execute(args = {}) {
+      try {
+        const action = String(args.action || '').trim().toLowerCase()
+        const allowed = ['status', 'tail_log', 'find_files', 'list', 'request_send_file', 'confirm', 'cancel']
+        if (!allowed.includes(action)) throw new Error('不支持的 remote action')
+        const body = { action, actor: 'clawbot' }
+        if (action === 'tail_log') body.lines = integerInRange(args.lines, 'lines', 1, 100, 20)
+        if (action === 'find_files') {
+          body.keyword = cleanLine(args.keyword, 'keyword', 120)
+          body.limit = integerInRange(args.limit, 'limit', 1, 30, 10)
+        }
+        if (action === 'request_send_file') {
+          body.path = cleanLine(args.path, 'path', 260)
+          if (args.target) body.target = cleanTarget(args.target)
+        }
+        if (action === 'confirm' || action === 'cancel') {
+          body.id = cleanLine(args.id, 'id', 40)
+        }
+        return await controlJson(control, '/control/remote', body)
+      } catch (error) {
+        return failureJson(error)
+      }
+    },
+  })
+
+  register({
+    name: 'wechat_triggers',
+    description:
+      'Inspect WeChat -> DSH event-driven auto-wakeup trigger rules and recent triggered tasks '
+      + '(status), or enqueue a safe self-test trigger task (test).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'test'] },
+        title: { type: 'string', description: 'Optional test task title.' },
+        instructions: { type: 'string', description: 'Optional test task instructions.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: textOutput('Trigger rules status or test task result as JSON.'),
+    async execute(args = {}) {
+      try {
+        const action = String(args.action || '').trim().toLowerCase()
+        if (action !== 'status' && action !== 'test') throw new Error('action 只能是 status 或 test')
+        const body = { action }
+        if (action === 'test') {
+          if (args.title) body.title = cleanLine(args.title, 'title', 80)
+          if (args.instructions) body.instructions = cleanMultiline(args.instructions, 'instructions', 4000)
+        }
+        return await controlJson(control, '/control/triggers', body)
       } catch (error) {
         return failureJson(error)
       }

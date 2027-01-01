@@ -6,13 +6,29 @@
  * validation path.
  */
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 const CONTROL_TIMEOUT_MS = 30_000
-const CONTROL_PATHS = new Set([
+export const CONTROL_PATHS = new Set([
   '/control/send',
   '/control/read',
   '/control/memory',
   '/control/schedule',
   '/control/notify',
+  '/control/voices',
+  '/control/card',
+  '/control/copilot',
+  '/control/crm',
+  '/control/intel',
+  '/control/remote',
+  '/control/channels',
+  '/control/draft',
+  '/control/takeover',
+  '/control/outbox/flush',
+  '/control/triggers',
+  '/control/mcp',
+  '/control/offsets',
 ])
 const SECRET_KEY = /^(?:control_?token|token|authorization|api_?key|secret|password)$/i
 
@@ -80,15 +96,48 @@ export function deriveControlBase(controlUrl) {
   return `${url.origin}${pathname}`
 }
 
+/** Only loopback targets are allowed to auto-discover bot_config.json's token. */
+export function isLoopbackControlUrl(controlUrl) {
+  try {
+    const { hostname } = new URL(deriveControlBase(controlUrl))
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Server-side local token auto-discovery: if controlToken is omitted and
+ * controlUrl points to loopback, read control_token from <projectRoot>/bot_config.json.
+ * Never returns the token to browser UI or model outputs.
+ */
+export function resolveLocalControlToken(settings = {}) {
+  const explicit = String(settings.controlToken || '').trim()
+  if (explicit) return { token: explicit, source: 'config' }
+  if (settings.autoDiscoverToken === false) return { token: '', source: 'none' }
+  const root = String(settings.projectRoot || '').trim()
+  if (!root || !isLoopbackControlUrl(settings.controlUrl)) return { token: '', source: 'none' }
+  try {
+    const raw = JSON.parse(readFileSync(join(root, 'bot_config.json'), 'utf8'))
+    const found = String(raw?.control_token || '').trim()
+    if (found) return { token: found, source: 'auto' }
+  } catch {
+    // Missing or unreadable bot_config.json is normal before first setup.
+  }
+  return { token: '', source: 'none' }
+}
+
 export function createControlClient(settings) {
-  const token = String(settings.controlToken || '').trim()
   const timeoutMs = clampInt(settings.controlTimeoutMs, CONTROL_TIMEOUT_MS, 2_000, 120_000)
+
+  const currentAuth = () => resolveLocalControlToken(settings)
 
   async function request(path, body = {}) {
     if (!CONTROL_PATHS.has(path)) throw new ControlRequestError('不支持的控制接口')
+    const { token } = currentAuth()
     if (!token) {
       throw new ControlRequestError(
-        '未配置 controlToken；先在 bot_config.json 生成 control_token，并填入插件设置',
+        '未配置 controlToken；请先在 bot_config.json 生成 control_token（本机默认自动发现），或在插件设置里手动填入',
       )
     }
     const endpoint = `${deriveControlBase(settings.controlUrl)}${path}`
@@ -147,5 +196,13 @@ export function createControlClient(settings) {
     }
   }
 
-  return { request, hasToken: token.length > 0 }
+  return {
+    request,
+    get hasToken() {
+      return currentAuth().token.length > 0
+    },
+    get tokenSource() {
+      return currentAuth().source
+    },
+  }
 }
