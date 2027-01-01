@@ -1,5 +1,34 @@
 # 更新日志
 
+## 0.9.11 · 4.2.1 视频与多片文件、零空转优化与 CI
+
+补齐微信 4.2.1（build `270627`）视频发送（`uploadvideo`）与多片文件实机验收，
+根治 Frida 17 `slot13` 反复挂卸导致的空闲 CPU 占用，统一 Python 侧 `ffmpeg`
+自动探测，并新增 GitHub Actions 双端 CI。
+
+### 变更
+
+- `onebot_release/wechat_version/4_2_1_mac.json`（扩展至 95 键：90 项已填、4 项仅旧版/诊断留空、1 项说明）：
+  新增 `r3VideoSend=true`、`videoTaskCtorAddr=0x28a3964`、`videoTaskVtable=0x853f0e8`、
+  `videoTaskSize=0x210`、`videoOpcode=0x95`、`videoRespHookAddr=0x28a3b38`、`videoUrl=/cgi-bin/micromsg-bin/uploadvideo`。
+- `onebot_release/onebot/script.js`：
+  - 新增 `r3SendVideoMessage` 与通用 `r3PatchTopFieldSender()`（自动补齐 `uploadvoice` field 1 / `uploadvideo` field 3 空 `FromUserName`），并接入 `[R3-RESP]` 视频回包探针；
+  - **4.2.1 `slot13` 零空转优化**：`r3Init()` 改为先加载 `r3_cache.json` 接管 `seed` 再决定是否挂 `slot13` 捕获 hook；已有 `seed` 时完全跳过 `slot13` 挂载及发送后的反复 `detach/re-attach`，避免触发 Frida 17 `gum_interceptor_gc` 全线程挂起扫描导致长时间空闲高 CPU。
+- `botlib/voiceout.py`、`botlib/speech.py`、`botlib/vision.py`：`ffmpeg_binary()` 统一按 `PATH` → `vendor/ffmpeg` → `~/tools/ffmpeg/ffmpeg` → `/opt/homebrew/bin/ffmpeg` → `/usr/local/bin/ffmpeg` → `imageio-ffmpeg` 顺序自动探测，launchd 与原生 App 无需手动配置 `PATH` 即可转码/抽帧/克隆音色。
+- 增强 `.github/workflows/ci.yml`：保留原有 `guard` 守卫、`compileall` 与全脚本语法检查，Linux 补齐 `ffmpeg` / `python-docx` / `openpyxl` 跑满全量单测，新增 `macos` job 自动验证 4.2.1 专项回归与 Swift 原生控制台编译。
+- `tests/test_win_imports.py`：补齐 PEP 451 `find_spec` 并在模拟 `win32` 前预导入标准库 `shutil`/`subprocess`，修复 Python 3.12～3.15 下导入隔离自检失败。
+- `tests/test_docread.py`：对需要可选依赖 `python-docx`/`openpyxl` 的 4 条用例加 `skipUnless` 守卫（CI 仍安装依赖全跑）。
+- `tests/test_wechat_421.py`：新增 `uploadvideo` 全套偏移、4.2.1 零空转守卫与 `ffmpeg_binary()` 兜底探测断言。
+
+### 实测
+
+| 项 | 结果 |
+| --- | --- |
+| 4.2.1 视频发送（`uploadvideo 0x95`） | 1s MP4（12KB）CDN 上传成功 + 自动补齐 `FromUserName` → 服务端 `[R3-RESP]` `len=382`，**`BaseResponse.Ret=0`**（2.41s） |
+| 4.2.1 多片大文件（154KB） | 4 片 `uploadappattach`（66B/66B/65B/313B 实时取 `@cdn_...` `attach_id`）+ `sendappmsg` 卡片 `len=430`，**`BaseResponse.Ret=0`**（2.17s） |
+| 4.2.1 通讯录导出（`contact.db` 解密） | `botlib.contacts.request_export()` 实机成功导出 `users=12, groups=0` |
+| 回归测试（默认 `PATH`） | Python 1270 项 **0 failures, 0 errors**（本机缺可选 `docx`/`openpyxl` 时 4 项干净 skipped）；Node **21/21 pass**；`tools/check_release.py` **7/7 通过**；原生 App `0.9.11` 零 WebKit 链接 |
+
 ## 0.9.10 · 微信 4.2.1（build 270627）适配
 
 以 `/Applications/WeChat.app` 4.2.1（`WeChatBundleVersion 4.2.1.35`）为基线，

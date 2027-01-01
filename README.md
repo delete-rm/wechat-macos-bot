@@ -222,7 +222,7 @@ POST 给 bot，出站把 `/send_private_msg`、`/send_group_msg` 落到 wcferry 
 |---|---|---|
 | `270115` | 4.1.15 官网当前安装包 | 能登录、能收消息，**发送全部失败且不报错** |
 | `270135` | 4.1.15 本项目逆向所用构建 | ✅ 可用 |
-| `270627` | 4.2.1（`WeChatBundleVersion 4.2.1.35`） | ✅ 真机验证登录后免手发自动捕获 seed、跨账号入站、R3 文本、真引用回复（`sendappmsg`）、图片下载与发图（`uploadmsgimg`）、小文件发送（`uploadappattach`+`sendappmsg`）、原生表情（`sendemoji`）、语音发送（`uploadvoice`，需 `ffmpeg`）均返回服务端 `BaseResponse.Ret=0`；拍一拍（`sendpat`）偏移已补齐启用 |
+| `270627` | 4.2.1（`WeChatBundleVersion 4.2.1.35`） | ✅ 真机验证登录后免手发自动捕获 seed、跨账号入站、通讯录解密导出，以及 R3 文本、真引用回复（`sendappmsg`）、图片（`uploadmsgimg`）、视频（`uploadvideo`）、单/多片文件（`uploadappattach`+`sendappmsg`）、原生表情（`sendemoji`）、语音（`uploadvoice`，需 `ffmpeg`）均返回服务端 `BaseResponse.Ret=0`；拍一拍（`sendpat`）偏移已补齐启用 |
 
 hook 偏移是逐构建逆向的。用错构建不会有报错，只会表现为「发出去的对方收不到」。
 `gui/deploy.py` 会硬校验构建号并拒绝不匹配的源；`wxbot.sh` 按补丁版 App 的
@@ -1060,7 +1060,7 @@ python3 tools/check_release.py
 
 ## 已知限制
 
-- 只适配过 macOS arm64 与微信 4.1.15 / build 270135、4.2.1 / build 270627；换构建要重新逆向偏移。4.2.1 已真机验证登录后免手发自动捕获 seed、跨账号入站文本，以及 R3 文本（`newsendmsg`）、真引用回复（`sendappmsg`）、图片下载与发图（`uploadmsgimg`）、小文件直传发送（`uploadappattach` + `sendappmsg`）、原生表情（`sendemoji`）、语音发送（`uploadvoice`，需 `ffmpeg`）均返回腾讯服务端 `BaseResponse.Ret=0`；拍一拍（`sendpat`）偏移已补齐启用，待群聊/好友实机验收。
+- 只适配过 macOS arm64 与微信 4.1.15 / build 270135、4.2.1 / build 270627；换构建要重新逆向偏移。4.2.1 已真机验证登录后免手发自动捕获 seed、跨账号入站文本、通讯录导出，以及 R3 文本（`newsendmsg`）、真引用回复（`sendappmsg`）、图片（`uploadmsgimg`）、视频（`uploadvideo`）、单/多片文件（`uploadappattach` + `sendappmsg`）、原生表情（`sendemoji`）、语音（`uploadvoice`，需 `ffmpeg`）均返回腾讯服务端 `BaseResponse.Ret=0`；拍一拍（`sendpat`）偏移已补齐启用，待群聊/好友实机验收。
 - Windows 只支持微信 **3.9.12.51（32 位）** 加 wcferry，微信 4.x 无解；
   wcferry 上游已归档，微信强制升级后这条分支会直接失效。
 - Windows 没有补丁版、seed 捕获和「客户端可见自己发言」；选自发送回执只能靠桥合成事件。

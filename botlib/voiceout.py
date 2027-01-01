@@ -90,13 +90,24 @@ def _stderr(result):
 
 
 def ffmpeg_binary():
-    """优先用 PATH 里的 ffmpeg，其次用 imageio-ffmpeg 自带的那个。
+    """按 PATH → 仓库/常见安装位 → imageio-ffmpeg 顺序找 ffmpeg。
 
-    后者在很多机器上已经因为视频抽帧装好了，不用再让用户 brew 一次。
+    launchd 与 macOS 原生 App 默认 PATH 不含 /opt/homebrew/bin 和 ~/tools/ffmpeg，
+    这里一并探测，避免界面启动后找不到 ffmpeg。
     """
     found = shutil.which("ffmpeg")
     if found:
         return found
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates = [
+        os.path.join(here, "vendor", "ffmpeg"),
+        os.path.join(os.path.expanduser("~"), "tools", "ffmpeg", "ffmpeg"),
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+    ]
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
     try:
         import imageio_ffmpeg  # 可选依赖
 

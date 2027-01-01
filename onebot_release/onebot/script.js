@@ -2811,6 +2811,11 @@ function triggerSendMediaMessage(taskId, sender, receiver, protoHex, payloadHex,
             console.error("[!] R3 图片发送未启用(版本 JSON 设 r3ImgSend=true)");
             return "fail";
         }
+        if (msgType === "video") {
+            if (r3State.cfg && r3State.cfg.videoSendReady) return r3SendVideoMessage(taskId, protoHex, sender);
+            console.error("[!] R3 视频发送未启用(版本 JSON 设 r3VideoSend=true)");
+            return "fail";
+        }
         console.error("[!] R3 模式当前不支持 msgType=" + msgType);
         return "fail";
     }
@@ -3388,6 +3393,13 @@ var r3Cfg = {
     emojiRespHookAddr: "{{.emojiRespHookAddr}}",
     voiceRespHookAddr: "{{.voiceRespHookAddr}}",
     patRespHookAddr: "{{.patRespHookAddr}}",
+    r3VideoSend: "{{.r3VideoSend}}",
+    videoTaskCtorAddr: "{{.videoTaskCtorAddr}}",
+    videoTaskVtable: "{{.videoTaskVtable}}",
+    videoTaskSize: "{{.videoTaskSize}}",
+    videoOpcode: "{{.videoOpcode}}",
+    videoRespHookAddr: "{{.videoRespHookAddr}}",
+    videoUrl: "{{.videoUrl}}",
     sendPatTaskCtorAddr: "{{.sendPatTaskCtorAddr}}",
     sendPatTaskVtable: "{{.sendPatTaskVtable}}",
     sendPatClosureVtable: "{{.sendPatClosureVtable}}",
@@ -3529,6 +3541,16 @@ function r3Ready() {
     cfg.emojiRespHook = r3ParseAddr(r3Cfg.emojiRespHookAddr);
     cfg.voiceRespHook = r3ParseAddr(r3Cfg.voiceRespHookAddr);
     cfg.patRespHook = r3ParseAddr(r3Cfg.patRespHookAddr);
+    cfg.videoSend = (r3Cfg.r3VideoSend === "true");
+    cfg.videoTaskCtor = r3ParseAddr(r3Cfg.videoTaskCtorAddr);
+    cfg.videoTaskVtable = r3ParseAddr(r3Cfg.videoTaskVtable);
+    cfg.videoTaskSize = r3ParseAddr(r3Cfg.videoTaskSize);
+    cfg.videoOpcode = r3ParseAddr(r3Cfg.videoOpcode) || 0x95;
+    cfg.videoRespHook = r3ParseAddr(r3Cfg.videoRespHookAddr);
+    cfg.videoUrl = (r3Cfg.videoUrl && r3Cfg.videoUrl.indexOf("no value") === -1)
+        ? r3Cfg.videoUrl : "/cgi-bin/micromsg-bin/uploadvideo";
+    cfg.videoSendReady = cfg.videoSend && cfg.videoTaskCtor !== null &&
+        cfg.videoTaskVtable !== null && cfg.videoTaskSize !== null;
     cfg.appAttachSendReady = cfg.appMsgSend && cfg.appAttachTaskCtor !== null &&
         cfg.appAttachTaskVtable !== null && cfg.appAttachTaskSize !== null;
     // 4.2 语音发送：uploadvoice 任务类（opcode 0x7F，task size 0x168）。
@@ -3862,6 +3884,7 @@ function r3StartSlot13Capture(quiet) {
         r3State.slot13Listener = Interceptor.attach(addr, {
             onEnter: function (args) {
                 try {
+                    if (isMessageLayout421 && r3State.seed) return;
                     var task = args[1];
                     if (!r3IsHeapPtr(task)) return;
                     r3State.slot13Calls++;
@@ -4339,7 +4362,15 @@ function r3Init() {
     if (!r3Ready()) return;
     r3BuildFakeSerializer();
     r3TryResolve(true);
-    if (r3State.cfg.slot13Capture) r3StartSlot13Capture();
+    // 先加载本地 r3_cache.json 接管 seed：4.2.1 全部 CGI 共用同一个 0x85f0258 闭包，
+    // 已有 seed 时无需挂载 slot13 捕获 hook（避免发送前 detach / 发后 re-attach 触发
+    // Frida 17 gum_interceptor_gc 全线程挂起扫描导致空闲 60% CPU）。
+    if (r3State.cfg.closureCapture) r3StartCaptureLoop();
+    if (r3State.cfg.slot13Capture && !(isMessageLayout421 && r3State.seed)) {
+        r3StartSlot13Capture();
+    } else if (r3State.cfg.slot13Capture && isMessageLayout421 && r3State.seed) {
+        console.log("[+] R3: 4.2.1 已从缓存接管 seed，跳过 slot13 捕获 hook（零空转）");
+    }
     if (r3State.cfg.appAttachRespHook !== null) r3StartAppAttachRespHook();
     r3StartRespProbes();
     // 4.1.15 的 sendpat 请求/构造器探针含硬编码偏移(0x50eb5c0/0x3399258)，仅在非 4.2.1 且显式配齐旧键时挂钩。
@@ -4349,7 +4380,6 @@ function r3Init() {
         r3StartPatRequestCapture();
         r3StartPatBuilderCapture();
     }
-    if (r3State.cfg.closureCapture) r3StartCaptureLoop();
     console.log("[+] R3: init 完成 (capture=" + r3State.cfg.closureCapture +
         ", url=" + r3State.cfg.newsendmsgUrl + ")");
     try {
@@ -4602,13 +4632,14 @@ function r3Utf8Bytes(str) {
     return out;
 }
 
-// 当 Go 侧 myWechatId 为空时，补齐 UploadVoiceRequest 顶层 FromUserName(field 1)。
-function r3PatchVoiceSender(protoHex, selfWxid) {
+// 当 Go 侧 myWechatId 为空时，补齐顶层指定字段号的 FromUserName（uploadvoice=1, uploadvideo=3）。
+function r3PatchTopFieldSender(protoHex, selfWxid, targetField, label) {
     if (!selfWxid || !protoHex) return protoHex;
     try {
         var src = hexToByteArray(protoHex);
         var out = [], pos = 0, sawFrom = false, patched = false;
         var wxBytes = r3Utf8Bytes(selfWxid);
+        var fieldTag = (targetField << 3) | 2;
         while (pos < src.length) {
             var start = pos;
             var tv = r3PbReadVarint(src, pos); var tag = tv[0]; pos = tv[1];
@@ -4617,10 +4648,10 @@ function r3PatchVoiceSender(protoHex, selfWxid) {
                 var lv = r3PbReadVarint(src, pos); var flen = lv[0]; pos = lv[1];
                 var body = src.slice(pos, pos + flen);
                 pos += flen;
-                if (fnum === 1) {
+                if (fnum === targetField) {
                     sawFrom = true;
                     if (body.length === 0) {
-                        out.push(0x0a);
+                        out.push(fieldTag);
                         out = out.concat(r3PbWriteVarint(wxBytes.length), wxBytes);
                         patched = true;
                         continue;
@@ -4639,15 +4670,53 @@ function r3PatchVoiceSender(protoHex, selfWxid) {
             }
         }
         if (!sawFrom) {
-            out = [0x0a].concat(r3PbWriteVarint(wxBytes.length), wxBytes, out);
+            out = out.concat([fieldTag], r3PbWriteVarint(wxBytes.length), wxBytes);
             patched = true;
         }
         if (patched) {
-            console.log("[r3] uploadvoice 补齐空 FromUserName -> " + selfWxid);
+            console.log("[r3] " + label + " 补齐空 FromUserName -> " + selfWxid);
             return bytesToHexString(out);
         }
-    } catch (e) { console.log("[!] r3PatchVoiceSender 失败: " + e.message); }
+    } catch (e) { console.log("[!] r3PatchTopFieldSender(" + label + ") 失败: " + e.message); }
     return protoHex;
+}
+
+function r3PatchVoiceSender(protoHex, selfWxid) {
+    return r3PatchTopFieldSender(protoHex, selfWxid, 1, "uploadvoice");
+}
+
+function r3PatchVideoSender(protoHex, selfWxid) {
+    return r3PatchTopFieldSender(protoHex, selfWxid, 3, "uploadvideo");
+}
+
+// 4.2.1 视频发送：uploadvideo 真构造器路径（op 0x95 / ctor 0x28a3964 / size 0x210）。
+function r3SendVideoMessage(taskId, protoHex, sender) {
+    if (!r3ModeActive) return "fail";
+    if (!r3State.cfg) r3Ready();
+    if (!r3State.cfg || !r3State.cfg.videoSendReady) {
+        console.error("[!] R3 video: 未启用或缺少 video 配置 (r3VideoSend=false)");
+        return "fail";
+    }
+    if (!r3BuildFakeSerializer()) return "fail";
+    if (!r3TryResolve(true)) return "fail";
+    if (!r3State.seed) r3AdoptCachedSeed();
+    if (!r3State.seed) {
+        r3KickSeedScan();
+        console.error("[!] R3 video: 尚无发送句柄(种子闭包); 请先在本机微信手动发一条文本。");
+        return "fail";
+    }
+    if (sender && sender.indexOf("wxid_") === 0) {
+        r3State.selfWxid = sender;
+    } else {
+        var selfId = r3DetectSelfWxid();
+        if (selfId) protoHex = r3PatchVideoSender(protoHex, selfId);
+    }
+    var cfg = r3State.cfg;
+    return r3SendProtoTask(taskId, protoHex, cfg.videoOpcode, cfg.videoUrl, "video", {
+        ctor: cfg.videoTaskCtor,
+        vtable: cfg.videoTaskVtable,
+        size: cfg.videoTaskSize
+    });
 }
 
 // 当 Go 侧 myWechatId 为空时，补齐 SendAppMsgReq.Msg(field 2) 里的 FromUserName(field 1)
@@ -4844,7 +4913,8 @@ function r3StartRespProbes() {
         ["img", cfg.imgRespHook],
         ["emoji", cfg.emojiRespHook],
         ["voice", cfg.voiceRespHook],
-        ["pat", cfg.patRespHook]
+        ["pat", cfg.patRespHook],
+        ["video", cfg.videoRespHook]
     ];
     for (var i = 0; i < items.length; i++) {
         (function (tag, off) {
@@ -5026,7 +5096,7 @@ function r3SendImgMessage(taskId, protoHex) {
                 catch (e) { console.log("[!] R3 img 合成回执失败: " + e.message); }
             });
         }
-        if (cfg.slot13Capture) {
+        if (cfg.slot13Capture && !(isMessageLayout421 && r3State.seed)) {
             setImmediate(function () { try { r3StartSlot13Capture(true); } catch (e) { } });
         }
         return "1";
@@ -5317,7 +5387,9 @@ function r3SendEmojiMessage(taskId, receiver, md5) {
                 catch (e) { console.log("[!] R3 emoji 合成回执失败: " + e.message); }
             });
         }
-        if (cfg.slot13Capture) setImmediate(function () { try { r3StartSlot13Capture(true); } catch (e) { } });
+        if (cfg.slot13Capture && !(isMessageLayout421 && r3State.seed)) {
+            setImmediate(function () { try { r3StartSlot13Capture(true); } catch (e) { } });
+        }
         // slot13 非 0 表示任务没有真正排上队；不能返回 "1" 让 Go 侧空等 15 秒。
         return ret === 0 ? "1" : "fail";
     } catch (e) {
@@ -5458,7 +5530,7 @@ function r3SendProtoTask(taskId, protoHex, opcode, url, label, opts) {
                 catch (e) { console.log("[!] R3 " + ackLabel + " 合成回执失败: " + e.message); }
             });
         }
-        if (cfg.slot13Capture) {
+        if (cfg.slot13Capture && !(isMessageLayout421 && r3State.seed)) {
             setImmediate(function () {
                 try { r3StartSlot13Capture(true); } catch (e) { }
             });

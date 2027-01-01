@@ -162,14 +162,10 @@ def to_wav(src_path, dst_path):
 def _ffmpeg_to_wav(src_path, dst_path):
     binary = shutil.which("ffmpeg")
     if not binary:
-        # 视频抽帧已经依赖 imageio-ffmpeg，这里复用同一份二进制，
-        # 不让用户为了识别语音再 brew 一次。
         try:
-            import imageio_ffmpeg
+            from . import voiceout
 
-            candidate = imageio_ffmpeg.get_ffmpeg_exe()
-            if candidate and os.path.exists(candidate):
-                binary = candidate
+            binary = voiceout.ffmpeg_binary() or None
         except Exception:
             binary = None
     if not binary:

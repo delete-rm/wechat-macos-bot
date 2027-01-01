@@ -117,7 +117,14 @@ class WeChat421ConfigTests(unittest.TestCase):
             "emojiRespHookAddr",
             "voiceRespHookAddr",
             "patRespHookAddr",
+            "videoTaskCtorAddr",
+            "videoTaskVtable",
+            "videoTaskSize",
+            "videoOpcode",
+            "videoRespHookAddr",
         )
+        self.assertEqual(cfg.get("r3VideoSend"), "true")
+        self.assertEqual(cfg.get("videoUrl"), "/cgi-bin/micromsg-bin/uploadvideo")
         self.assertEqual(cfg.get("r3ImgSend"), "true")
         self.assertEqual(cfg.get("imgUrl"), "/cgi-bin/micromsg-bin/uploadmsgimg")
         self.assertEqual(cfg.get("r3AppMsgSend"), "true")
@@ -151,7 +158,11 @@ class WeChat421ConfigTests(unittest.TestCase):
                     self.assertIn("function r3DetectSelfWxid()", rendered)
                     self.assertIn("function r3PatchAppMsgSender(", rendered)
                     self.assertIn("function r3PatchVoiceSender(", rendered)
+                    self.assertIn("function r3PatchVideoSender(", rendered)
+                    self.assertIn("function r3SendVideoMessage(", rendered)
                     self.assertIn("function r3StartRespProbes()", rendered)
+                    self.assertIn("跳过 slot13 捕获 hook（零空转）", rendered)
+                    self.assertIn("if (isMessageLayout421 && r3State.seed) return;", rendered)
                 if node:
                     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
                         tf.write(rendered)
@@ -277,6 +288,25 @@ class WxbotScript421Tests(unittest.TestCase):
             rows = dict(botctl._macos_chain_status({"onebot": "http://127.0.0.1:58080"}))
         self.assertFalse(rows["OneBot"]["ok"])
         self.assertIn("僵尸连接", rows["OneBot"]["text"])
+
+    def test_voiceout_ffmpeg_binary_falls_back_to_common_install_paths(self):
+        from botlib import voiceout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = tmp
+            fake_bin = os.path.join(fake_home, "tools", "ffmpeg", "ffmpeg")
+            os.makedirs(os.path.dirname(fake_bin))
+            with open(fake_bin, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n")
+            os.chmod(fake_bin, 0o755)
+            with mock.patch("shutil.which", return_value=None), mock.patch(
+                "os.path.expanduser", return_value=fake_home
+            ):
+                found = voiceout.ffmpeg_binary()
+            self.assertTrue(
+                found == fake_bin or found.endswith("/ffmpeg"),
+                f"未探测到兜底 ffmpeg: {found!r}",
+            )
 
 
 if __name__ == "__main__":

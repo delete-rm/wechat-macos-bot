@@ -37,11 +37,18 @@ MODULES = [
 # 子进程里执行：屏蔽 POSIX-only 模块后按 win32 导入。
 _PROBE = textwrap.dedent(
     """
-    import importlib, sys
+    import importlib, shutil, subprocess, sys
 
     BLOCKED = {"fcntl", "pwd", "grp", "resource", "termios", "tty", "pty"}
+    for _mod in BLOCKED:
+        sys.modules.pop(_mod, None)
 
     class _Blocker:
+        def find_spec(self, fullname, path, target=None):
+            if fullname.split(".")[0] in BLOCKED:
+                raise ModuleNotFoundError("blocked on posix: " + fullname)
+            return None
+
         def find_module(self, name, path=None):
             if name.split(".")[0] in BLOCKED:
                 return self

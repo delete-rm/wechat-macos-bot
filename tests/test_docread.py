@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import tempfile
 import unittest
@@ -5,6 +6,9 @@ import unittest
 from botlib import config
 from botlib import docread
 from botlib import media
+
+_HAS_DOCX = importlib.util.find_spec("docx") is not None
+_HAS_OPENPYXL = importlib.util.find_spec("openpyxl") is not None
 
 
 class _FakeVision:
@@ -66,6 +70,7 @@ class DocReadTests(unittest.TestCase):
         self.assertEqual(text, "")
         self.assertIn("不支持", error)
 
+    @unittest.skipUnless(_HAS_DOCX, "需要可选依赖 python-docx")
     def test_docx_paragraph_and_table(self):
         path = os.path.join(self.dir, "合同.docx")
         _make_docx(path)
@@ -75,6 +80,7 @@ class DocReadTests(unittest.TestCase):
         self.assertIn("12800", text)
         self.assertIn("项目 | 金额", text)
 
+    @unittest.skipUnless(_HAS_OPENPYXL, "需要可选依赖 openpyxl")
     def test_xlsx_rows(self):
         path = os.path.join(self.dir, "报价.xlsx")
         _make_xlsx(path)
@@ -109,6 +115,7 @@ class DocReadTests(unittest.TestCase):
         self.assertTrue(docread.looks_like_scan("\n\n   \n"))
         self.assertFalse(docread.looks_like_scan("这是一份正常的中文合同，金额 12800 元。" * 5))
 
+    @unittest.skipUnless(_HAS_DOCX, "需要可选依赖 python-docx")
     def test_collect_injects_document_body(self):
         path = os.path.join(self.dir, "合同.docx")
         _make_docx(path, "甲方应在 2026-01-01 前付款")
@@ -128,6 +135,7 @@ class DocReadTests(unittest.TestCase):
         self.assertIn("2026-01-01", joined)
         self.assertEqual(msg["media"][0].get("doc_text", "").find("2026-01-01") >= 0, True)
 
+    @unittest.skipUnless(_HAS_DOCX, "需要可选依赖 python-docx")
     def test_collect_document_switch_off(self):
         path = os.path.join(self.dir, "合同.docx")
         _make_docx(path)

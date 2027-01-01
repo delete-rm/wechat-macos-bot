@@ -463,6 +463,13 @@ def _ffmpeg_frame(video_path, frac):
         return None, "视频文件不存在"
     binary = shutil.which("ffmpeg")
     if not binary:
+        try:
+            from . import voiceout
+
+            binary = voiceout.ffmpeg_binary() or None
+        except Exception:
+            binary = None
+    if not binary:
         return None, "抽帧工具不可用（需要 ffmpeg）"
     workdir = tempfile.mkdtemp(prefix="wxbot-frame-")
     out = os.path.join(workdir, "frame.jpg")

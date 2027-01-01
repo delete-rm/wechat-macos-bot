@@ -86,5 +86,12 @@
   "voiceOpcode": "0x7f",
   "voiceRespHookAddr": "0x3176878",
   "voiceUrl": "/cgi-bin/micromsg-bin/uploadvoice",
-  "_comment": "微信 4.2.1 / build 270627 / WeChatBundleVersion 4.2.1.35（共 88 键：83 项已填、4 项仅旧版/诊断留空、1 项说明）。Message 布局 v4_2_1，全 R3 真构造器路径 + 4.2.1 闭包 +0x30 中和防回包崩溃 + 登录后免手发自动捕获 seed + 空 FromUserName 自动识别补齐 + [R3-RESP] 服务端真实回包探针。2027-01-01 真机连续实测腾讯服务端真实回包全部 BaseResponse.Ret=0 且微信零崩溃：免手发自动 seed（newsync 0x8a）、R3 文本 newsendmsg（len=60 Ret=0）、真引用回复 sendappmsg（0xde/0x148，len=406 Ret=0）、图片上传+R3 发图 uploadmsgimg（0x6e/0x268，len=548 Ret=0）、小文件 uploadappattach（0xdc/0x118，309B 真实回包取 attachId）+ sendappmsg 文件卡片（len=430 Ret=0）、原生表情 sendemoji（0xaf/0xe8，len=70 Ret=0）、语音 uploadvoice（0x7f/0x168，ffmpeg→SILK 1760B，len=113 Ret=0）；sendpat（0x351/0xf8）已完成反汇编对齐并启用"
+  "r3VideoSend": "true",
+  "videoTaskCtorAddr": "0x28a3964",
+  "videoTaskVtable": "0x853f0e8",
+  "videoTaskSize": "0x210",
+  "videoOpcode": "0x95",
+  "videoRespHookAddr": "0x28a3b38",
+  "videoUrl": "/cgi-bin/micromsg-bin/uploadvideo",
+  "_comment": "微信 4.2.1 / build 270627 / WeChatBundleVersion 4.2.1.35（共 95 键：90 项已填、4 项仅旧版/诊断留空、1 项说明）。Message 布局 v4_2_1，全 R3 真构造器路径 + 4.2.1 闭包 +0x30 中和防回包崩溃 + 登录后免手发自动捕获 seed（已有 seed 跳过 slot13 零空转）+ 空 FromUserName 自动识别补齐 + 全 8 路 [R3-RESP] 服务端真实回包探针。2027-01-01 真机连续实测腾讯服务端真实回包全部 BaseResponse.Ret=0 且微信零崩溃：文本 newsendmsg（len=60 Ret=0）、真引用回复 sendappmsg（len=406 Ret=0）、图片 uploadmsgimg（len=548 Ret=0）、视频 uploadvideo（0x95/0x210，len=382 Ret=0）、小文件与 154KB 四片大文件 uploadappattach（0xdc/0x118，313B 真实回包取 attachId）+ sendappmsg 文件卡片（len=430 Ret=0）、原生表情 sendemoji（len=70 Ret=0）、语音 uploadvoice（ffmpeg→SILK 1760B，len=113 Ret=0），以及通讯录 contact.db 解密导出通过；sendpat（0x351/0xf8）已完成反汇编对齐并启用"
 }
