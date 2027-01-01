@@ -1,0 +1,33 @@
+name: 功能建议 / 新版本适配请求
+description: 提议新功能、新模型兼容、或反馈微信新构建号适配需求
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: 建议类型
+      options:
+        - 新功能 / 智能体能力
+        - 微信新版本 / 新构建号适配
+        - 原生 App / Web 控制台体验优化
+        - 模型 / TTS / Embedding 接口兼容
+        - 文档或一键部署体验改进
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 你在什么场景下需要这个能力？目前有什么不方便？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的实现或效果
+      description: 你希望它怎么交互、默认开还是关？如果是微信新版本适配，请附带 `CFBundleShortVersionString` 与 `CFBundleVersion`。
+    validations:
+      required: true

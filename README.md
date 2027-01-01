@@ -1,22 +1,33 @@
 # 微信机器人 · macOS / Windows
 
-在自己的 Mac 上，让一个微信小号用上 AI：
-能看图片和表情包、听语音、转视频帧、查黑话，带长期记忆和分群人设，
-还有一套只监听本机的 Web 管理界面。
+[![CI](https://github.com/delete-rm/wechat-macos-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/delete-rm/wechat-macos-bot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/delete-rm/wechat-macos-bot)](https://github.com/delete-rm/wechat-macos-bot/releases/latest)
+[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-black?logo=apple)](#前置条件)
+[![WeChat](https://img.shields.io/badge/WeChat-4.2.1%20(270627)%20%7C%204.1.15%20(270135)-07C160)](#构建号必须逐位匹配)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
-**macOS：原版微信不会被修改。** 程序复制一份微信，注入 Frida Gadget，用独立
-bundle id 启动。原版微信可以照常登录、照常聊天，两个实例同时在线。
+运行在自己电脑上的**开源个人 AI 微信工作台**：
+把一台 Mac 变成带本地长期记忆、多模态理解、可控工具调用和原生 AppKit 桌面控制台的私人 AI 助手——能看图/表情包/文档/视频、听语音并回复语音条、解析合并转发与公众号链接、输出高清日报卡片图，还支持分群人设、知识库与定时提醒。
 
-**Windows：实验性。** 通过 [wcferry](https://github.com/lich0821/WeChatFerry)
-注入官方微信 3.9.12.51，再由一个本地桥转成 OneBot 11。bot.py、会话、记忆、
-多模态和 GUI 完全复用，没有第二套代码。
+### 核心亮点
 
-> **这不是开箱即用的安装包。** 它需要特定版本的微信、一次本地补丁和扫码登录。
-> 请先读完「前置条件」和「已知限制」，确认这台机器能满足，再开始。
+- **不碰原版微信，双开共存**：macOS 复制独立副本并重签（独立 bundle id），原版 `/Applications/WeChat.app` 照常使用、互不干扰。
+- **已完整适配微信 `4.2.1`（build `270627`）**：实机验证文本、真引用回复、图片、视频、单/多片文件、原生表情、语音条与卡片图全链路收发（同时兼容 `4.1.15` / `270135`）。
+- **原生 macOS App + 本地 Web 控制台**：支持 `./macos/build-app.sh --install` 编译原生 `微信机器人.app`，所有数据与接口默认仅监听本机回环地址。
+- **本地优先的智能体栈**：SQLite 倒排 + 256 维离线语义向量（可选远程 `/embeddings`）、事实变更追踪、受控 Tool Calling（查记忆/知识库/网页/设提醒/画卡片/短语音）与群聊情商守卫。
+- **Windows（实验性）**：通过 [wcferry](https://github.com/lich0821/WeChatFerry) 注入官方微信 `3.9.12.51`，由本地桥转成 OneBot 11，`bot.py`、记忆、多模态和 GUI 完全复用。
 
-**免责声明**：仅供个人学习与研究，请只在**你自己的设备、你自己的账号**上使用。
-自动化操作微信可能违反腾讯的服务条款，风险由使用者自行承担。
-本项目与腾讯无任何关联。
+### 30 秒看懂上手路径（macOS Apple Silicon）
+
+```bash
+git clone https://github.com/delete-rm/wechat-macos-bot.git wxbot && cd wxbot
+./install.sh                  # 1. 创建 .venv、安装依赖、生成配置并体检
+./wxbot-gui.sh start          # 2. 打开本机部署与配置界面（或用 ./macos/build-app.sh --install 装原生 App）
+```
+
+> **部署前必读**：这不是一键绿色安装包，需要 **Apple Silicon Mac + 微信 `4.2.1 (270627)` 或 `4.1.15 (270135)`** 以及两次第三方大件下载（`FridaGadget.dylib` 与 `onebot`，见下方[安装](#安装)）。首次登录若未自动捕获发送通道 `seed`，在补丁微信里手动发一条消息即可激活。
+
+**免责声明**：本项目仅供个人学习、研究与自动化实验，请只在**你自己的设备、你自己的账号**上使用。自动化操作微信可能违反腾讯服务条款，任何账号或合规风险由使用者自行承担。本项目与腾讯无任何关联。
 
 ## 目录
 

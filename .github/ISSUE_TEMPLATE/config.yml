@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 快速开始与构建号对照表
+    url: https://github.com/delete-rm/wechat-macos-bot#前置条件
+    about: 首次部署前请先核对 macOS 芯片、微信构建号与大件依赖清单
+  - name: 常见问题与排查
+    url: https://github.com/delete-rm/wechat-macos-bot#常见问题
+    about: 查看 seed 捕获、图片/语音不生效、原版微信共存等高频问题解答
+  - name: 安全与隐私说明
+    url: https://github.com/delete-rm/wechat-macos-bot/blob/main/SECURITY.md
+    about: 了解本地数据边界与安全漏洞上报方式
