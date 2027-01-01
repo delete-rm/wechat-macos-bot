@@ -156,7 +156,7 @@ bundle id 启动。原版微信可以照常登录、照常聊天，两个实例�
 | | macOS | Windows |
 |---|---|---|
 | 状态 | 完整支持 | **实验性**，链路已打通，真机验证有限 |
-| 微信版本 | 4.1.15 / build 270135 | **3.9.12.51**，不支持 4.x |
+| 微信版本 | 4.1.15 / 270135；4.2.1 / 270627（R3 发送） | **3.9.12.51**，不支持 4.x |
 | 注入方式 | Frida Gadget + 补丁版副本 | wcferry（`wcf.exe` + `spy.dll`） |
 | 原版微信 | 不动，两份可同时在线 | 就是官方微信本身，登录即接管 |
 | 收发协议 | OneBot 11 | `wcferry_bridge.py` 转成 OneBot 11 |
@@ -206,7 +206,7 @@ POST 给 bot，出站把 `/send_private_msg`、`/send_group_msg` 落到 wcferry 
 | 项 | 要求 | 说明 |
 |---|---|---|
 | 系统 | macOS，Apple Silicon | hook 偏移按 arm64 逆向，Intel 未验证 |
-| 微信 | **4.1.15 / build 270135** | 不是这个构建就发不出去，见下 |
+| 微信 | **4.1.15 / build 270135** 或 **4.2.1 / build 270627** | 只认表里的构建，其他构建会被 `gui/deploy.py` 拒绝，见下 |
 | 命令行工具 | `xcode-select --install` | `codesign`、`otool`、`swift` |
 | Python | 3.9+ | 只用标准库 + `frida` + `Pillow` |
 | Node（仅 DSH 插件） | 22.12+ | 只有安装 `dsh-onebot-control` 时需要 |
@@ -216,15 +216,20 @@ POST 给 bot，出站把 `/send_private_msg`、`/send_group_msg` 落到 wcferry 
 
 ### 构建号必须逐位匹配
 
-同为 4.1.15，至少有两个构建：
+同为 4.1.15，至少有两个构建；4.2.1 使用独立的一套偏移：
 
-| build | 来源 | 结果 |
+| build | 版本 | 结果 |
 |---|---|---|
-| `270115` | 官网当前安装包 | 能登录、能收消息，**发送全部失败且不报错** |
-| `270135` | 本项目逆向所用构建 | ✅ 可用 |
+| `270115` | 4.1.15 官网当前安装包 | 能登录、能收消息，**发送全部失败且不报错** |
+| `270135` | 4.1.15 本项目逆向所用构建 | ✅ 可用 |
+| `270627` | 4.2.1（`WeChatBundleVersion 4.2.1.35`） | ✅ 真机验证登录后免手发自动捕获 seed、跨账号入站、R3 文本、真引用回复（`sendappmsg`）、图片下载与发图（`uploadmsgimg`）、小文件发送（`uploadappattach`+`sendappmsg`）、原生表情（`sendemoji`）、语音发送（`uploadvoice`，需 `ffmpeg`）均返回服务端 `BaseResponse.Ret=0`；拍一拍（`sendpat`）偏移已补齐启用 |
 
 hook 偏移是逐构建逆向的。用错构建不会有报错，只会表现为「发出去的对方收不到」。
-`gui/deploy.py` 会硬校验构建号并拒绝不匹配的源。
+`gui/deploy.py` 会硬校验构建号并拒绝不匹配的源；`wxbot.sh` 按补丁版 App 的
+`CFBundleVersion` 自动选配置（`270135` → `4_1_15_55_r3.json`，`270627` →
+`4_2_1_mac.json`），没有对应配置就直接报错退出。
+
+4.2.1 仅留空 4 个 4.1.15/诊断专用键，启动日志会对跳过的旧 hook 逐项说明，不会静默失败。
 
 ## Windows（实验性）
 
@@ -364,6 +369,7 @@ cd wxbot
 | `vendor/FridaGadget.dylib` | 约 57MB | 下载 [Frida Gadget 17.5.2](https://github.com/frida/frida/releases/download/17.5.2/frida-gadget-17.5.2-macos-universal.dylib.xz)，`xz -d` 后改名 |
 | `onebot_release/onebot/onebot` | 约 64MB 压缩 | 从 [上游 Release](https://github.com/yincongcyincong/wechat_chatter/releases/latest) 下载 `onebot_mac_arm64.tar.gz`，解压后放到该路径；或按上游源码自行构建 |
 | 微信 4.1.15 / build 270135 | 约 507MB | 官方历史安装包或你的备份，放到 `version_bin/WeChatMac_4.1.15.dmg` |
+| 微信 4.2.1 / build 270627（可选） | 约 512MB | 当前官网 `/Applications/WeChat.app` 即是，可直接打补丁；离线包命名 `WeChatMac_4.2.1.dmg` 放 `version_bin/` |
 | 语音模型（可选） | 约 1GB 压缩 | 下载 [sherpa-onnx SenseVoice](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2)，解压到 `vendor/models/` |
 
 精确命令：
@@ -1054,7 +1060,7 @@ python3 tools/check_release.py
 
 ## 已知限制
 
-- 只验证过 macOS arm64 与微信 4.1.15 / build 270135；换版本要重新逆向偏移。
+- 只适配过 macOS arm64 与微信 4.1.15 / build 270135、4.2.1 / build 270627；换构建要重新逆向偏移。4.2.1 已真机验证登录后免手发自动捕获 seed、跨账号入站文本，以及 R3 文本（`newsendmsg`）、真引用回复（`sendappmsg`）、图片下载与发图（`uploadmsgimg`）、小文件直传发送（`uploadappattach` + `sendappmsg`）、原生表情（`sendemoji`）、语音发送（`uploadvoice`，需 `ffmpeg`）均返回腾讯服务端 `BaseResponse.Ret=0`；拍一拍（`sendpat`）偏移已补齐启用，待群聊/好友实机验收。
 - Windows 只支持微信 **3.9.12.51（32 位）** 加 wcferry，微信 4.x 无解；
   wcferry 上游已归档，微信强制升级后这条分支会直接失效。
 - Windows 没有补丁版、seed 捕获和「客户端可见自己发言」；选自发送回执只能靠桥合成事件。

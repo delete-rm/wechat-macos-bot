@@ -339,6 +339,12 @@ class OneBotTransport:
                 return interpreted
             if "timeout" in body.lower():
                 return SendOutcome(False, "timeout", detail, assumed=True)
+            # 500 里明确带回 {"status":"failed","error":...} 的，说明 onebot 自己
+            # 已经判定任务失败（例如 R3 不支持 reply 段的 "send reply failed"）。
+            # 不能落到 server-error：assumed=True 会让调用方以为"可能已送达"，
+            # 既挡住改发普通文本的降级重试，也会把没发出的消息记成已回复。
+            if interpreted.state == "failed":
+                return interpreted
             if error.code >= 500:
                 return SendOutcome(False, "server-error", detail, assumed=True)
             return SendOutcome(False, f"http-{error.code}", detail)

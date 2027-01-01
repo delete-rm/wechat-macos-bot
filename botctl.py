@@ -672,12 +672,12 @@ def _macos_chain_status(cfg):
     当作严重问题：微信没登录时 OneBot 没起来是正常现象，不该标成失败。
     """
     rows = []
-    # 补丁版的 Bundle 名固定是 WeChat-Bot.app；按完整路径匹配，
-    # 免得把用户自己的原版微信也算进来。
+    # 补丁版可能叫 WeChat-Bot.app / WeChat-421.app / …，不能写死名字。
+    # Gadget 只注入在补丁版里，27042 的监听进程就是它，且不会把原版微信算进来。
     patched = ""
     try:
         found = subprocess.run(
-            ["/usr/bin/pgrep", "-f", "WeChat-Bot.app/Contents/MacOS/WeChat"],
+            ["/usr/sbin/lsof", "-nP", "-iTCP:27042", "-sTCP:LISTEN", "-t"],
             capture_output=True, text=True, timeout=3,
         )
         patched = (found.stdout or "").strip().splitlines()
@@ -702,14 +702,24 @@ def _macos_chain_status(cfg):
     ))
 
     onebot = instance.onebot_port(cfg)
-    rows.append((
-        "OneBot",
-        {
-            "ok": _listening(onebot),
-            "text": ("%d 监听中" % onebot) if _listening(onebot)
-            else "%d 未监听（微信登录后自动起）" % onebot,
-        },
-    ))
+    onebot_up = _listening(onebot)
+    onebot_linked = False
+    if onebot_up:
+        try:
+            est = subprocess.run(
+                ["/usr/sbin/lsof", "-nP", "-iTCP:27042", "-sTCP:ESTABLISHED"],
+                capture_output=True, text=True, timeout=3,
+            )
+            onebot_linked = "onebot" in (est.stdout or "").lower()
+        except (subprocess.SubprocessError, OSError):
+            onebot_linked = False
+    if onebot_up and onebot_linked:
+        ob_ok, ob_text = True, "%d 监听中（已连 27042）" % onebot
+    elif onebot_up:
+        ob_ok, ob_text = False, "%d 监听中但未连 27042（僵尸连接，需重启 OneBot）" % onebot
+    else:
+        ob_ok, ob_text = False, "%d 未监听（微信登录后自动起）" % onebot
+    rows.append(("OneBot", {"ok": ob_ok, "text": ob_text}))
     return rows
 
 

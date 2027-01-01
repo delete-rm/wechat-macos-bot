@@ -40,6 +40,22 @@ var structVer = "{{.structVer}}";
 // 其余(含旧版 JSON 无该键)全部走 4.1.12 及以前的旧路径, 行为不变。
 var req2bufLayout = "{{.req2bufLayout}}";
 var isReq2bufLayout415 = (req2bufLayout === "v4_1_15");
+// 入站 Message 字段布局: v4_1_15(≤4.2.0.x) 与 v4_2_1(4.2.1 / 270627)。
+// 4.2.1 把 0x48 之后的多个字段整体前移 0x18 字节（上游 stargif/wechat-antirecall
+// 270627 profile + 4.2.1 终结器 0x40deefc 反汇编双重确认）:
+//   serverId 0xF8→0xE0、sortSeq 0x100→0xE8、time 0x114→0xFC、
+//   content 0x130→0x118、msgSource 0x160→0x148、finalized 0x258→0x240。
+// type/from/to/sender 没动。旧 JSON 没有 messageLayout 键（渲染为 "<no value>"），
+// 或其它未知值，一律按 v4_1_15 处理，旧版本行为不变。
+var messageLayout = "{{.messageLayout}}";
+var isMessageLayout421 = (messageLayout === "v4_2_1");
+var MSG_OFF = isMessageLayout421 ? {
+    type: 0x0c, from: 0x18, to: 0x30, member: 0x48,
+    serverId: 0xe0, created: 0xfc, content: 0x118, msgSource: 0x148
+} : {
+    type: 0x0c, from: 0x18, to: 0x30, member: 0x48,
+    serverId: 0xf8, created: 0x114, content: 0x130, msgSource: 0x160
+};
 // 入站消息接收: 4.1.15 的 buf2resp 不再承载普通消息, 改用 antirecall 已验证的
 // 通用 Message 终结器 (270135 = 0x4cbc3ac). 布局见 antirecall MAINTAINING:
 //   +0x0C type(u32), +0x18 from(std::string), +0x30 to(std::string),
@@ -348,29 +364,31 @@ ranges.forEach(function(r) {
 
 function initAddresses() {
     // 文本消息全局变量 (new_text.js approach)
-    blrX8Addr = baseAddr.add({{.blrX8Addr}});
-    autoBufferWriteFunc = baseAddr.add({{.autoBufferWriteFunc}});
+    // 可选地址: 新版本里尚未定位的键留空, 对应 hook/能力显式跳过并打日志,
+    // 不填假地址也不把 "<no value>" 渲染成非法 JS。旧版本 JSON 键齐全, 行为不变。
+    {{if .blrX8Addr}}blrX8Addr = baseAddr.add({{.blrX8Addr}});{{end}}
+    {{if .autoBufferWriteFunc}}autoBufferWriteFunc = baseAddr.add({{.autoBufferWriteFunc}});{{end}}
 
     // 双方公共使用的地址
-    req2bufEnterAddr = baseAddr.add({{.req2bufEnterAddr}});
-    req2bufExitAddr = baseAddr.add({{.req2bufExitAddr}});
-    sendFuncAddr = baseAddr.add({{.sendFuncAddr}});
-    buf2RespAddr = baseAddr.add({{.buf2RespAddr}});
+    {{if .req2bufEnterAddr}}req2bufEnterAddr = baseAddr.add({{.req2bufEnterAddr}});{{end}}
+    {{if .req2bufExitAddr}}req2bufExitAddr = baseAddr.add({{.req2bufExitAddr}});{{end}}
+    {{if .sendFuncAddr}}sendFuncAddr = baseAddr.add({{.sendFuncAddr}});{{end}}
+    {{if .buf2RespAddr}}buf2RespAddr = baseAddr.add({{.buf2RespAddr}});{{end}}
 
-    uploadImageAddr = baseAddr.add({{.uploadImageAddr}});
-    cndOnCompleteAddr = baseAddr.add({{.cndOnCompleteAddr}});
+    {{if .uploadImageAddr}}uploadImageAddr = baseAddr.add({{.uploadImageAddr}});{{end}}
+    {{if .cndOnCompleteAddr}}cndOnCompleteAddr = baseAddr.add({{.cndOnCompleteAddr}});{{end}}
     // 冷启动 CdnManager 解析(可选, 旧版本 JSON 无此键则保持 ptr(0), 走 hook 捕获老路)
     {{if .cdnGetServiceAddr}}cdnGetServiceAddr = baseAddr.add({{.cdnGetServiceAddr}});{{end}}
     {{if .cdnManagerGetterAddr}}cdnManagerGetterAddr = baseAddr.add({{.cdnManagerGetterAddr}});{{end}}
 
-    uploadGetCallbackWrapperAddr = baseAddr.add({{.uploadGetCallbackWrapperAddr}});
-    uploadGetCallbackWrapperFuncAddr = baseAddr.add({{.uploadGetCallbackWrapperFuncAddr}});
-    uploadOnCompleteAddr = baseAddr.add({{.uploadOnCompleteAddr}});
-    uploadOnCompleteFuncAddr = baseAddr.add({{.uploadOnCompleteFuncAddr}});
-    downloadImagAddr = baseAddr.add({{.downloadImagAddr}});
-    startDownloadMedia = baseAddr.add({{.startDownloadMedia}});
-    downloadFileAddr = baseAddr.add({{.downloadFileAddr}});
-    downloadVideoAddr = baseAddr.add({{.downloadVideoAddr}});
+    {{if .uploadGetCallbackWrapperAddr}}uploadGetCallbackWrapperAddr = baseAddr.add({{.uploadGetCallbackWrapperAddr}});{{end}}
+    {{if .uploadGetCallbackWrapperFuncAddr}}uploadGetCallbackWrapperFuncAddr = baseAddr.add({{.uploadGetCallbackWrapperFuncAddr}});{{end}}
+    {{if .uploadOnCompleteAddr}}uploadOnCompleteAddr = baseAddr.add({{.uploadOnCompleteAddr}});{{end}}
+    {{if .uploadOnCompleteFuncAddr}}uploadOnCompleteFuncAddr = baseAddr.add({{.uploadOnCompleteFuncAddr}});{{end}}
+    {{if .downloadImagAddr}}downloadImagAddr = baseAddr.add({{.downloadImagAddr}});{{end}}
+    {{if .startDownloadMedia}}startDownloadMedia = baseAddr.add({{.startDownloadMedia}});{{end}}
+    {{if .downloadFileAddr}}downloadFileAddr = baseAddr.add({{.downloadFileAddr}});{{end}}
+    {{if .downloadVideoAddr}}downloadVideoAddr = baseAddr.add({{.downloadVideoAddr}});{{end}}
 
 	sendMessageCallbackFunc = baseAddr.add(0x0);
 	imgMessageCallbackFunc = baseAddr.add(0x0);
@@ -383,8 +401,9 @@ function initAddresses() {
     // 只保留接收/媒体/下载链路。R3 的构造+提交完全在 triggerSend* 里同步完成。
     if (r3ModeActive) {
         console.log("[+] R3 原生发送模式: 跳过 req2buf/blrX8/StartTask/slot13-capture 等发送 hook");
-        // 语音上传依赖 uploadVoiceX1/uploadFunc*；这些只做内存初始化，不注册发送 hook。
+        // 媒体/文件上传依赖 upload*X1/IdAddr；只做内存初始化，不注册发送 hook。
         setImmediate(setupSendImgMessageDynamic);
+        setImmediate(setupSendFileMessageDynamic);
         setImmediate(r3Init);
     } else {
         setImmediate(setupSendTextMessageDynamic);
@@ -455,6 +474,15 @@ var HOOK_HOME = (function () {
         var env = Process.env && Process.env.HOME;
         if (env) return String(env);
     } catch (e) { }
+    try {
+        // Gadget 里 Process.env 可能拿不到；从主模块路径反推 HOME：
+        //   /Users/<名>/Applications/WeChat-421.app/Contents/MacOS/WeChat → /Users/<名>
+        var exe = (Process.mainModule && Process.mainModule.path) || "";
+        var m = exe.match(/^(.*)\/Applications\/[^\/]+\.app\/Contents\/MacOS\//);
+        if (m && m[1]) return m[1];
+        var cut = exe.indexOf("/Applications/");
+        if (cut > 0) return exe.substring(0, cut);
+    } catch (e3) { }
     try {
         return String(Process.getCurrentDir() || "").replace(/\/Library\/Containers\/.*$/, "") || "/Users";
     } catch (e2) { return "/Users"; }
@@ -1101,7 +1129,7 @@ function attachMessageFinalizer() {
         var expectedVtable = null;
         try { expectedVtable = baseAddr.add(parseInt(messageVtableAddr, 16)); } catch (e) { expectedVtable = null; }
         console.log("[+] 入站消息接收: hook Message finalizer @ " + finalizerPtr +
-            " (layout=" + req2bufLayout + ", vtable=" + messageVtableAddr + ")");
+            " (layout=" + messageLayout + ", vtable=" + messageVtableAddr + ")");
         Interceptor.attach(finalizerPtr, {
             onEnter: function (args) {
                 try {
@@ -1113,13 +1141,13 @@ function attachMessageFinalizer() {
                     if (!isReadablePointer(obj)) return;
                     // 定长字段先读并按 serverId 去重：历史回放时同一条消息可能被重复
                     // finalize，重复命中直接返回，不再做字符串拷贝/正则/JSON。
-                    var type = obj.add(0x0c).readU32();
-                    var created = obj.add(0x114).readU32();
-                    var serverId = obj.add(0xf8).readU64().toString();
+                    var type = obj.add(MSG_OFF.type).readU32();
+                    var created = obj.add(MSG_OFF.created).readU32();
+                    var serverId = obj.add(MSG_OFF.serverId).readU64().toString();
                     if (serverId !== "0" && incomingMessageSeen[serverId]) return;
-                    var from = readStdStringCompat(obj.add(0x18), 256);
-                    var to = readStdStringCompat(obj.add(0x30), 256);
-                    var content = readStdStringCompat(obj.add(0x130), 4 * 1024 * 1024);
+                    var from = readStdStringCompat(obj.add(MSG_OFF.from), 256);
+                    var to = readStdStringCompat(obj.add(MSG_OFF.to), 256);
+                    var content = readStdStringCompat(obj.add(MSG_OFF.content), 4 * 1024 * 1024);
                     if (from === null || to === null || content === null) return;
                     if (!from || !to) return;
                     // 能 finalize 出真实消息 = 已登录且消息链路稳定。提前解除 CdnManager
@@ -1145,10 +1173,11 @@ function attachMessageFinalizer() {
                     // 自己发出的群消息 from=自己、to=群。只有 from 是群时才需要读
                     // 群成员/正文前缀；仅 to 是群时只置 group，不做成员解析。
                     if (isChatroomID(from)) {
-                        // 群消息的真实发送者 wxid 在 +0x48；@ 目标列表在 +0x160 的
-                        // <atuserlist>。私聊不需要这两次字符串读取（历史回放时省开销）。
-                        member = readStdStringCompat(obj.add(0x48), 256) || "";
-                        msgSource = readStdStringCompat(obj.add(0x160), 64 * 1024) || "";
+                        // 群消息的真实发送者 wxid 在 +0x48；@ 目标列表在 msgSource
+                        // (v4_1_15 +0x160 / v4_2_1 +0x148) 的 <atuserlist>。
+                        // 私聊不需要这两次字符串读取（历史回放时省开销）。
+                        member = readStdStringCompat(obj.add(MSG_OFF.member), 256) || "";
+                        msgSource = readStdStringCompat(obj.add(MSG_OFF.msgSource), 64 * 1024) || "";
                         mentions = parseMentionList(msgSource);
                         group = from;
                         if (member.indexOf("wxid_") === 0) user = member;
@@ -1606,6 +1635,8 @@ var scriptLoadTime = Date.now();
 var incomingTrafficSeen = false;
 function loginSettled() {
     if (incomingTrafficSeen) return true;
+    // 同 PID 已从本地缓存接管或实机捕获到发送 seed，说明微信早就完成登录，无需再等 60s。
+    if (r3State && r3State.seed) return true;
     if (Date.now() - scriptLoadTime > 60 * 1000) return true;
     return false;
 }
@@ -1671,6 +1702,10 @@ function ensureCdnManagerX0() {
 }
 
 function fillUploadX1AndStart(idAddr, pathAddr, x1Buffer, receiver, md5, filePath, payloadHex) {
+    if (!addrConfigured(uploadImageAddr)) {
+        console.error("[!] uploadImageAddr 未配置(版本 JSON 缺键), 上传媒体不可用");
+        return "fail";
+    }
     if (uploadGlobalX0.equals(ptr(0))) {
         ensureCdnManagerX0();
     }
@@ -1710,8 +1745,8 @@ function fillUploadX1AndStart(idAddr, pathAddr, x1Buffer, receiver, md5, filePat
 // -------------------------全局变量分区-------------------------
 
 // 文本消息全局变量 (new_text.js approach)
-var blrX8Addr;
-var autoBufferWriteFunc;
+var blrX8Addr = ptr(0);
+var autoBufferWriteFunc = ptr(0);
 var textCgiAddr = ptr(0);
 var sendTextMessageAddr = ptr(0);
 var textMessageAddr = ptr(0);
@@ -1734,29 +1769,34 @@ var textProtoDataAddr = ptr(0);
 var triggerX1Payload;
 var triggerTaskSnapshot = null;
 var triggerX0;
-var req2bufEnterAddr;
-var req2bufExitAddr;
-var sendFuncAddr;
+var req2bufEnterAddr = ptr(0);
+var req2bufExitAddr = ptr(0);
+var sendFuncAddr = ptr(0);
 var insertMsgAddr = ptr(0);
 var originalInsertMsgPtr = ptr(0);  // hook前X24+0x60的原始消息指针, 超时兜底时复原
 var sendMsgType = "";
-var buf2RespAddr;
+var buf2RespAddr = ptr(0);
 
-var uploadImageAddr;
+var uploadImageAddr = ptr(0);
 var cdnGetServiceAddr = ptr(0);      // GetService(std::string) 服务定位器, 冷启动解析 CdnManager 用
 var cdnManagerGetterAddr = ptr(0);   // 按类型名 "N4mars3cdn10CdnManagerE" 取 ctx 的 getter
-var cndOnCompleteAddr;
+var cndOnCompleteAddr = ptr(0);
 var imgMessageCallbackFunc;
 var videoMessageCallbackFunc;
 
-var uploadGetCallbackWrapperAddr;
-var uploadGetCallbackWrapperFuncAddr;
-var uploadOnCompleteAddr;
-var uploadOnCompleteFuncAddr;
-var downloadImagAddr;
-var startDownloadMedia;
-var downloadFileAddr;
-var downloadVideoAddr;
+var uploadGetCallbackWrapperAddr = ptr(0);
+var uploadGetCallbackWrapperFuncAddr = ptr(0);
+var uploadOnCompleteAddr = ptr(0);
+var uploadOnCompleteFuncAddr = ptr(0);
+var downloadImagAddr = ptr(0);
+var startDownloadMedia = ptr(0);
+var downloadFileAddr = ptr(0);
+var downloadVideoAddr = ptr(0);
+
+// 可选地址是否已配置(版本 JSON 未定位的键会留 ptr(0))
+function addrConfigured(p) {
+    try { return p !== undefined && p !== null && !p.isNull(); } catch (e) { return false; }
+}
 
 var downloadGlobalX0;
 var downloadFileX1 = ptr(0)
@@ -2754,12 +2794,24 @@ function triggerSendMediaMessage(taskId, sender, receiver, protoHex, payloadHex,
         // 拍一拍是实验路径：复用 newsendmsg 种子闭包构造 sendappmsg task，
         // 只有运行期配置 r3AppMsgSend=true 才允许（App 在“R3 + 回拍”都开启时合并）。
         if (msgType === "pat") return r3SendPatMessage(taskId, protoHex);
+        // 引用回复与文件卡片共用 sendappmsg（4.2.1 opcode 0xDE / ctor 0x2851f3c / size 0x148）。
+        if (msgType === "reply" || msgType === "file") {
+            if (r3State.cfg && r3State.cfg.appMsgSend) return r3SendAppMsgMessage(taskId, protoHex, msgType, sender);
+            console.error("[!] R3 " + msgType + ": r3AppMsgSend=false (版本 JSON 未开启 sendappmsg 路径)");
+            return "fail";
+        }
+        // 小文件直传分片 uploadappattach（4.2.1 opcode 0xDC / ctor 0x28d73d0 / size 0x118）。
+        if (msgType === "appattach") {
+            if (r3State.cfg && r3State.cfg.appAttachSendReady) return r3SendAppAttachMessage(taskId, protoHex);
+            console.error("[!] R3 appattach: 未配置 appAttachTask* 偏移");
+            return "fail";
+        }
         if (msgType === "img" || msgType === "image") {
             if (r3State.cfg && r3State.cfg.r3ImgSend === "true") return r3SendImgMessage(taskId, protoHex);
             console.error("[!] R3 图片发送未启用(版本 JSON 设 r3ImgSend=true)");
             return "fail";
         }
-        console.error("[!] R3 模式当前只支持 text/pat (收到 " + msgType + ")");
+        console.error("[!] R3 模式当前不支持 msgType=" + msgType);
         return "fail";
     }
 
@@ -2939,6 +2991,10 @@ function triggerUploadVoice(receiver, voicePath, payloadHex, audioDataHex, durat
 }
 
 function attachUploadMedia() {
+    if (!addrConfigured(uploadImageAddr)) {
+        console.log("[!] uploadImageAddr 未配置(版本 JSON 缺该键), 跳过上传媒体 hook; 图片/视频上传不可用");
+        return;
+    }
     Interceptor.attach(uploadImageAddr.add(0x10), {
         onEnter: function (args) {
 			uploadGlobalX0 = this.context.x0;
@@ -2974,6 +3030,10 @@ function hydrateCdnVideoCache(jsonStr) {
 }
 
 function patchCdnOnComplete() {
+    if (!addrConfigured(cndOnCompleteAddr)) {
+        console.log("[!] cndOnCompleteAddr 未配置(版本 JSON 缺该键), 跳过 CDN 上传完成 hook; 媒体上传结果回传不可用");
+        return;
+    }
     Interceptor.attach(cndOnCompleteAddr, {
         onEnter: function (args) {
 
@@ -3081,8 +3141,42 @@ function patchCdnOnComplete() {
 }
 
 
+var diagCbSeen = {};
+function diagCallbackSlot(tag, slotOff, vtablePtr) {
+    try {
+        if (!vtablePtr || vtablePtr.isNull()) return;
+        var key = tag + "|" + vtablePtr.toString();
+        if (diagCbSeen[key]) return;
+        diagCbSeen[key] = true;
+        var slot = vtablePtr.add(slotOff).readPointer();
+        var line = "[diagcb] " + tag + " vtable=" + vtablePtr +
+            " vtableOff=" + vtablePtr.sub(baseAddr) +
+            " slot+0x" + slotOff.toString(16) + "=" + slot +
+            " slotOff=" + slot.sub(baseAddr);
+        try {
+            var w0 = slot.readU32();
+            var w1 = slot.add(4).readU32();
+            line += " code0=0x" + w0.toString(16) + " code1=0x" + w1.toString(16);
+            if ((w1 & 0xFC000000) === 0x14000000) {
+                var imm = w1 & 0x03FFFFFF;
+                if (imm & 0x02000000) imm -= 0x04000000;
+                var tgt = slot.add(4).add(imm * 4);
+                line += " b->" + tgt + " (off " + tgt.sub(baseAddr) + ")";
+            }
+        } catch (e2) { }
+        console.log(line);
+    } catch (e) { console.log("[diagcb] " + tag + " fail: " + e); }
+}
+
 function attachGetCallbackFromWrapper() {
-    Interceptor.attach(uploadGetCallbackWrapperAddr, {
+    if (!addrConfigured(uploadGetCallbackWrapperAddr)) {
+        console.log("[!] uploadGetCallbackWrapperAddr 未配置(版本 JSON 缺键), 跳过 wrapper hook; 媒体上传回调改写不可用");
+    } else if (!addrConfigured(uploadGetCallbackWrapperFuncAddr)) {
+        console.log("[!] uploadGetCallbackWrapperFuncAddr 未配置(版本 JSON 缺键), 仅挂只读诊断 hook(不改写回调)");
+        Interceptor.attach(uploadGetCallbackWrapperAddr, {
+            onEnter: function (args) { diagCallbackSlot("wrapper", 0x10, this.context.x8); }
+        });
+    } else Interceptor.attach(uploadGetCallbackWrapperAddr, {
         onEnter: function (args) {
             try {
                 const tmpFileId = this.context.x1.readPointer().readUtf8String();
@@ -3103,7 +3197,14 @@ function attachGetCallbackFromWrapper() {
         }
     })
 
-    Interceptor.attach(uploadOnCompleteAddr, {
+    if (!addrConfigured(uploadOnCompleteAddr)) {
+        console.log("[!] uploadOnCompleteAddr 未配置(版本 JSON 缺键), 跳过 onComplete hook; 媒体上传回调改写不可用");
+    } else if (!addrConfigured(uploadOnCompleteFuncAddr)) {
+        console.log("[!] uploadOnCompleteFuncAddr 未配置(版本 JSON 缺键), 仅挂只读诊断 hook(不改写回调)");
+        Interceptor.attach(uploadOnCompleteAddr, {
+            onEnter: function (args) { diagCallbackSlot("onComplete", 0x30, this.context.x8); }
+        });
+    } else Interceptor.attach(uploadOnCompleteAddr, {
         onEnter: function (args) {
             try {
                 const tmpFileId = this.context.x1.readPointer().readUtf8String();
@@ -3196,7 +3297,7 @@ function r3VoiceHeaderHexFromProto(hex) {
     return "";
 }
 
-function r3SendVoiceMessage(taskId, protoHex) {
+function r3SendVoiceMessage(taskId, protoHex, sender) {
     if (!r3ModeActive) return "fail";
     if (!r3State.cfg) r3Ready();
     if (!r3State.cfg || !r3State.cfg.voiceSendReady) {
@@ -3205,13 +3306,24 @@ function r3SendVoiceMessage(taskId, protoHex) {
     }
     if (!r3BuildFakeSerializer()) return "fail";
     if (!r3TryResolve(true)) return "fail";
-    if (!r3State.voiceSeed) {
-        console.error("[!] R3 voice: 尚无语音发送句柄; 请先在本机微信手动发一条语音。");
+    if (!r3State.seed) r3AdoptCachedSeed();
+    var voiceSeed = r3State.voiceSeed;
+    if (!voiceSeed && r3State.seed && r3State.cfg.voiceClosureVtable === r3State.cfg.closureVtable) {
+        voiceSeed = r3State.seed;
+    }
+    if (!voiceSeed) {
+        console.error("[!] R3 voice: 尚无语音发送句柄; 请先在本机微信手动发一条语音或文本。");
         return "fail";
+    }
+    if (sender && sender.indexOf("wxid_") === 0) {
+        r3State.selfWxid = sender;
+    } else {
+        var selfId = r3DetectSelfWxid();
+        if (selfId) protoHex = r3PatchVoiceSender(protoHex, selfId);
     }
     return r3SendProtoTask(taskId, protoHex, r3State.cfg.voiceOpcode,
         r3State.cfg.voiceUrl, "voice", {
-            seed: r3State.voiceSeed,
+            seed: voiceSeed,
             ctor: r3State.cfg.voiceTaskCtor,
             size: r3State.cfg.voiceTaskSize,
             vtable: r3State.cfg.voiceTaskVtable,
@@ -3223,7 +3335,7 @@ function triggerSendVoiceMessage(taskId, sender, receiver, protoHex, payloadHex)
     if (r3ModeActive) {
         if (!r3State.cfg) r3Ready();
         if (r3State.cfg && r3State.cfg.voiceSendReady) {
-            return r3SendVoiceMessage(taskId, protoHex);
+            return r3SendVoiceMessage(taskId, protoHex, sender);
         }
     }
     return triggerSendMediaMessage(taskId, sender, receiver, protoHex, payloadHex, "voice");
@@ -3260,6 +3372,22 @@ var r3Cfg = {
     newsendmsgUrl: "{{.newsendmsgUrl}}",
     appmsgUrl: "{{.appmsgUrl}}",
     r3AppMsgSend: "{{.r3AppMsgSend}}",
+    appMsgTaskCtorAddr: "{{.appMsgTaskCtorAddr}}",
+    appMsgTaskVtable: "{{.appMsgTaskVtable}}",
+    appMsgTaskSize: "{{.appMsgTaskSize}}",
+    appMsgOpcode: "{{.appMsgOpcode}}",
+    appAttachTaskCtorAddr: "{{.appAttachTaskCtorAddr}}",
+    appAttachTaskVtable: "{{.appAttachTaskVtable}}",
+    appAttachTaskSize: "{{.appAttachTaskSize}}",
+    appAttachOpcode: "{{.appAttachOpcode}}",
+    appAttachUrl: "{{.appAttachUrl}}",
+    appAttachRespHookAddr: "{{.appAttachRespHookAddr}}",
+    textRespHookAddr: "{{.textRespHookAddr}}",
+    appMsgRespHookAddr: "{{.appMsgRespHookAddr}}",
+    imgRespHookAddr: "{{.imgRespHookAddr}}",
+    emojiRespHookAddr: "{{.emojiRespHookAddr}}",
+    voiceRespHookAddr: "{{.voiceRespHookAddr}}",
+    patRespHookAddr: "{{.patRespHookAddr}}",
     sendPatTaskCtorAddr: "{{.sendPatTaskCtorAddr}}",
     sendPatTaskVtable: "{{.sendPatTaskVtable}}",
     sendPatClosureVtable: "{{.sendPatClosureVtable}}",
@@ -3281,7 +3409,19 @@ var r3Cfg = {
     voiceTaskVtable: "{{.voiceTaskVtable}}",
     voiceClosureVtable: "{{.voiceClosureVtable}}",
     voiceOpcode: "{{.voiceOpcode}}",
-    voiceUrl: "{{.voiceUrl}}"
+    voiceUrl: "{{.voiceUrl}}",
+    r3ImgSend: "{{.r3ImgSend}}",
+    imgClosureVtable: "{{.imgClosureVtable}}",
+    imgTaskCtorAddr: "{{.imgTaskCtorAddr}}",
+    imgTaskVtable: "{{.imgTaskVtable}}",
+    imgTaskSize: "{{.imgTaskSize}}",
+    imgUrl: "{{.imgUrl}}",
+    r3EmojiGenericCtor: "{{.r3EmojiGenericCtor}}",
+    emojiTaskCtorAddr: "{{.emojiTaskCtorAddr}}",
+    emojiTaskVtable: "{{.emojiTaskVtable}}",
+    emojiTaskSize: "{{.emojiTaskSize}}",
+    emojiOpcode: "{{.emojiOpcode}}",
+    emojiUrl: "{{.emojiUrl}}"
 };
 var r3State = {
     cfg: null,
@@ -3306,6 +3446,11 @@ var r3State = {
     slot13Calls: 0,
     slot13OpCounts: {},
     sentTasks: {},
+    selfWxid: "",
+    pendingAppAttachTask: null,
+    pendingRespTasks: {},
+    appAttachRespHooked: false,
+    respHooksInstalled: {},
     taskSeen: {},
     patReqSeen: {},
     pendingCaptures: [],
@@ -3363,9 +3508,29 @@ function r3Ready() {
         r3Cfg.newsendmsgUrl.indexOf("/") === 0) ? r3Cfg.newsendmsgUrl : "/cgi-bin/micromsg-bin/newsendmsg";
     cfg.appmsgUrl = (typeof r3Cfg.appmsgUrl === "string" &&
         r3Cfg.appmsgUrl.indexOf("/") === 0) ? r3Cfg.appmsgUrl : "/cgi-bin/micromsg-bin/sendappmsg";
-    // 实验能力：复用 newsendmsg 种子构造 sendappmsg task。默认关闭，
-    // 由 App 运行期 JSON 在「R3 原生发送 + 被拍时回拍」同时开启时置 true。
+    // sendappmsg 路径（真引用回复 / 文件卡片）：支持配置独立构造器（如 4.2.1：op 0xDE / size 0x148）。
     cfg.appMsgSend = (r3Cfg.r3AppMsgSend === "true");
+    cfg.appMsgTaskCtor = r3ParseAddr(r3Cfg.appMsgTaskCtorAddr);
+    cfg.appMsgTaskVtable = r3ParseAddr(r3Cfg.appMsgTaskVtable);
+    cfg.appMsgTaskSize = r3ParseAddr(r3Cfg.appMsgTaskSize);
+    cfg.appMsgOpcode = (typeof r3Cfg.appMsgOpcode === "string") ? parseInt(r3Cfg.appMsgOpcode, 16) : 0xDE;
+    if (isNaN(cfg.appMsgOpcode)) cfg.appMsgOpcode = 0xDE;
+    cfg.appAttachTaskCtor = r3ParseAddr(r3Cfg.appAttachTaskCtorAddr);
+    cfg.appAttachTaskVtable = r3ParseAddr(r3Cfg.appAttachTaskVtable);
+    cfg.appAttachTaskSize = r3ParseAddr(r3Cfg.appAttachTaskSize);
+    cfg.appAttachOpcode = (typeof r3Cfg.appAttachOpcode === "string") ? parseInt(r3Cfg.appAttachOpcode, 16) : 0xDC;
+    if (isNaN(cfg.appAttachOpcode)) cfg.appAttachOpcode = 0xDC;
+    cfg.appAttachUrl = (typeof r3Cfg.appAttachUrl === "string" && r3Cfg.appAttachUrl.indexOf("/") === 0)
+        ? r3Cfg.appAttachUrl : "/cgi-bin/micromsg-bin/uploadappattach";
+    cfg.appAttachRespHook = r3ParseAddr(r3Cfg.appAttachRespHookAddr);
+    cfg.textRespHook = r3ParseAddr(r3Cfg.textRespHookAddr);
+    cfg.appMsgRespHook = r3ParseAddr(r3Cfg.appMsgRespHookAddr);
+    cfg.imgRespHook = r3ParseAddr(r3Cfg.imgRespHookAddr);
+    cfg.emojiRespHook = r3ParseAddr(r3Cfg.emojiRespHookAddr);
+    cfg.voiceRespHook = r3ParseAddr(r3Cfg.voiceRespHookAddr);
+    cfg.patRespHook = r3ParseAddr(r3Cfg.patRespHookAddr);
+    cfg.appAttachSendReady = cfg.appMsgSend && cfg.appAttachTaskCtor !== null &&
+        cfg.appAttachTaskVtable !== null && cfg.appAttachTaskSize !== null;
     // 4.2 语音发送：uploadvoice 任务类（opcode 0x7F，task size 0x168）。
     cfg.voiceSend = (r3Cfg.r3VoiceSend === "true");
     cfg.voiceTaskCtor = r3ParseAddr(r3Cfg.voiceTaskCtorAddr);
@@ -3403,6 +3568,21 @@ function r3Ready() {
     cfg.closureCapture = (r3Cfg.closureCapture === "true");
     cfg.slot13Capture = (r3Cfg.slot13Capture === "true");
     cfg.queueUntilSeed = (r3Cfg.queueUntilSeed === "true");
+    cfg.r3ImgSend = (r3Cfg.r3ImgSend === "true") ? "true" : "false";
+    cfg.imgClosureVtable = r3ParseAddr(r3Cfg.imgClosureVtable);
+    cfg.imgTaskCtor = r3ParseAddr(r3Cfg.imgTaskCtorAddr);
+    cfg.imgTaskVtable = r3ParseAddr(r3Cfg.imgTaskVtable);
+    cfg.imgTaskSize = r3ParseAddr(r3Cfg.imgTaskSize);
+    cfg.imgUrl = (typeof r3Cfg.imgUrl === "string" && r3Cfg.imgUrl.indexOf("/") === 0)
+        ? r3Cfg.imgUrl : "/cgi-bin/micromsg-bin/uploadmsgimg";
+    cfg.r3EmojiGenericCtor = (r3Cfg.r3EmojiGenericCtor === "true") ? "true" : "false";
+    cfg.emojiTaskCtor = r3ParseAddr(r3Cfg.emojiTaskCtorAddr);
+    cfg.emojiTaskVtable = r3ParseAddr(r3Cfg.emojiTaskVtable);
+    cfg.emojiTaskSize = r3ParseAddr(r3Cfg.emojiTaskSize);
+    cfg.emojiOpcode = (typeof r3Cfg.emojiOpcode === "string") ? parseInt(r3Cfg.emojiOpcode, 16) : 0xAF;
+    if (isNaN(cfg.emojiOpcode)) cfg.emojiOpcode = 0xAF;
+    cfg.emojiUrl = (typeof r3Cfg.emojiUrl === "string" && r3Cfg.emojiUrl.indexOf("/") === 0)
+        ? r3Cfg.emojiUrl : "/cgi-bin/micromsg-bin/sendemoji";
     cfg.maxClones = parseInt(r3Cfg.maxClones, 10);
     if (isNaN(cfg.maxClones) || cfg.maxClones < 1) cfg.maxClones = 8;
     // task 结构尺寸: 缺省 0xE0(4.1.15); 4.2.0.5 同样为 0xE0, 由版本 JSON 的
@@ -3687,6 +3867,63 @@ function r3StartSlot13Capture(quiet) {
                     r3State.slot13Calls++;
                     var op = task.add(0xC).readU32();
                     r3State.slot13OpCounts[op] = (r3State.slot13OpCounts[op] || 0) + 1;
+                    // 4.2.1 文本发送任务（op 0x20A）默认不打全量 capture（热路径）。
+                    // 这里对每个新签名只打一条诊断：task vtable / url / closure 指针与
+                    // 相对 base 的偏移，用来核对版本 JSON 的 newSendMsgTaskVtable 与
+                    // r3ClosureVtable 是否与真机一致（不匹配时 seed 捕获会静默失败）。
+                    if (op === 0x20A) {
+                        try {
+                            var d20Vt = task.readPointer().toString();
+                            var d20Url = readStdStringCompat(task.add(0x18), 512) || "";
+                            var d20C = task.add(0x68).readPointer();
+                            var d20Cvt = (d20C && !d20C.isNull()) ? d20C.readPointer().toString() : "";
+                            var d20Sig = "20a|" + d20Vt + "|" + d20Url + "|" + d20Cvt;
+                            if (!r3State.taskSeen[d20Sig]) {
+                                r3State.taskSeen[d20Sig] = true;
+                                var d20Off = "";
+                                try {
+                                    d20Off = " vtOff=" + ptr(d20Vt).sub(baseAddr) +
+                                        " cvtOff=" + ptr(d20Cvt).sub(baseAddr);
+                                } catch (e20o) { }
+                                r3State.pendingCaptures.push("[diag20a] task=" + task + " op=0x20a vt=" + d20Vt +
+                                    " url=" + d20Url + " closure=" + d20C + " cvt=" + d20Cvt + d20Off);
+                                r3ScheduleLogFlush();
+                            }
+                        } catch (e20) {
+                            r3State.pendingCaptures.push("[diag20a] inspect failed: " + e20.message);
+                            r3ScheduleLogFlush();
+                        }
+                    }
+                    // 4.2.1 自动 seed 捕获：登录后任意常规 CGI（排除登录前 pushloginurl=0x28E /
+                    // checkloginqrcode=0x1F7 / newreportkvcommrsa=0x3E5 / secmanualauth=0xFC）
+                    // 与 newsendmsg 共用同一 56B 闭包 vtable (0x85f0258)；克隆后将 +0x30 回调指针
+                    // 置为纯原生 retOneStub，即可免手发安全供全部 R3 CGI 复用，且不会误强转响应类型。
+                    if (isMessageLayout421 && !r3State.seed &&
+                        op !== 0x20A && op !== 0x28E && op !== 0x1F7 && op !== 0x3E5 && op !== 0xFC) {
+                        try {
+                            var autoCvt = baseAddr.add(r3State.cfg.closureVtable);
+                            var ac = task.add(0x68).readPointer();
+                            if (r3IsHeapPtr(ac) && ac.readPointer().equals(autoCvt)) {
+                                var autoCloneFn = new NativeFunction(autoCvt.add(0x10).readPointer(), 'pointer', ['pointer']);
+                                var aclone = autoCloneFn(ac);
+                                if (r3IsHeapPtr(aclone)) {
+                                    aclone.add(0x30).writePointer(retOneStub);
+                                    r3State.seed = aclone;
+                                    r3State.clones.push(aclone);
+                                    r3State.capturedCount++;
+                                    incomingTrafficSeen = true;
+                                    r3State.pendingLog = "[+] R3: 4.2.1 自动从 op=0x" + op.toString(16) +
+                                        " 捕获并中和闭包 " + ac + " -> clone " + aclone + " (免手发就绪)";
+                                    r3State.pendingSeedPersist = aclone.toString();
+                                    r3ScheduleLogFlush();
+                                    r3ScheduleFlush();
+                                }
+                            }
+                        } catch (eAuto) {
+                            r3State.pendingLog = "[!] R3 自动捕获失败: " + eAuto.message;
+                            r3ScheduleLogFlush();
+                        }
+                    }
                     // 诊断/取证：只记录 appmsg/非 newsendmsg 任务，避免在高频文本
                     // 发送/启动同步流量里调用 JS/native（曾导致 bridge 启动卡住）。
                     if (op !== 0x20A) {
@@ -4076,12 +4313,13 @@ function r3StartCaptureLoop() {
     r3State.captureStartedAt = Date.now();
     r3ScheduleCaptureTick(0);
     console.log("[+] R3: 闭包捕获已启动(按需扫描; seed 到手后停止周期任务)");
+    console.log("[cache] HOOK_HOME=" + HOOK_HOME + " APP_DATA_DIR=" + APP_DATA_DIR);
     r3CacheLoad();
     try { r3AdoptCachedSeed(); } catch (e) { console.log("[cache] 接管失败 " + e); }
     // 探针默认关闭（operator new 地址不可拦截）
     // try { r3StartAllocProbe(240); } catch (e) { }
     try { var _f = new File(APP_DATA_DIR + "/.cache_probe", "w"); _f.write("ok"); _f.flush(); _f.close();
-          console.log("[cache] File API 可用"); }
+          console.log("[cache] File API 可用, APP_DATA_DIR=" + APP_DATA_DIR); }
     catch (e) { console.log("[cache] File API 不可用: " + e); }
     try { console.log("[cache] File 方法: " + Object.getOwnPropertyNames(File.prototype).join(",")); }
     catch (e) { }
@@ -4102,8 +4340,15 @@ function r3Init() {
     r3BuildFakeSerializer();
     r3TryResolve(true);
     if (r3State.cfg.slot13Capture) r3StartSlot13Capture();
-    if (r3State.cfg.patSend) r3StartPatRequestCapture();
-    if (r3State.cfg.patSend) r3StartPatBuilderCapture();
+    if (r3State.cfg.appAttachRespHook !== null) r3StartAppAttachRespHook();
+    r3StartRespProbes();
+    // 4.1.15 的 sendpat 请求/构造器探针含硬编码偏移(0x50eb5c0/0x3399258)，仅在非 4.2.1 且显式配齐旧键时挂钩。
+    if (r3State.cfg.patSend && !isMessageLayout421 &&
+        r3ParseAddr(r3Cfg.sendPatCopyAddr) !== null &&
+        r3ParseAddr(r3Cfg.sendPatRequestCtorAddr) !== null) {
+        r3StartPatRequestCapture();
+        r3StartPatBuilderCapture();
+    }
     if (r3State.cfg.closureCapture) r3StartCaptureLoop();
     console.log("[+] R3: init 完成 (capture=" + r3State.cfg.closureCapture +
         ", url=" + r3State.cfg.newsendmsgUrl + ")");
@@ -4188,8 +4433,13 @@ function r3SendPatMessage(taskId, protoHex) {
     }
     if (!r3BuildFakeSerializer()) return "fail";
     if (!r3TryResolve(true)) return "fail";
-    if (!r3State.appmsgSeed) {
-        console.error("[!] R3 sendpat: 尚无发送句柄; 请先在本机微信手动拍一次以捕获 sendpat 闭包。");
+    if (!r3State.seed) r3AdoptCachedSeed();
+    var patSeed = r3State.appmsgSeed;
+    if (!patSeed && r3State.seed && r3State.cfg.sendPatClosureVtable === r3State.cfg.closureVtable) {
+        patSeed = r3State.seed;
+    }
+    if (!patSeed) {
+        console.error("[!] R3 sendpat: 尚无发送句柄; 请先在本机微信手动发一条文本或拍一次。");
         return "fail";
     }
     return r3SendProtoTask(taskId, protoHex, r3State.cfg.sendPatOpcode, r3State.cfg.sendPatUrl,
@@ -4197,7 +4447,7 @@ function r3SendPatMessage(taskId, protoHex) {
             ctor: r3State.cfg.sendPatCtor,
             vtable: r3State.cfg.sendPatVtable,
             size: r3State.cfg.sendPatTaskSize,
-            seed: r3State.appmsgSeed,
+            seed: patSeed,
             closureVtable: r3State.cfg.sendPatClosureVtable,
             parseIntoReal: true
         });
@@ -4263,26 +4513,469 @@ function r3SendPatNative(taskId, sender, chat, patted, protoHex) {
     }
 }
 
-// 拍一拍旧实验路径：复用 newsendmsg 种子构造 sendappmsg（真机未送达，保留作对照）。
-function r3SendAppMsgMessage(taskId, protoHex) {
+function r3FindLibcSym(name) {
+    try {
+        if (typeof Module.findGlobalExportByName === "function") {
+            var g = Module.findGlobalExportByName(name);
+            if (g) return g;
+        }
+    } catch (e) { }
+    try {
+        var m = Process.findModuleByName("libsystem_c.dylib");
+        if (m && typeof m.findExportByName === "function") {
+            var f = m.findExportByName(name);
+            if (f) return f;
+        }
+    } catch (e) { }
+    try {
+        if (typeof Module.findExportByName === "function") return Module.findExportByName(null, name);
+    } catch (e) { }
+    return null;
+}
+
+// 自动识别当前补丁版微信登录的 wxid（供重启 onebot 后 Go 侧 myWechatId 为空时补齐 sendappmsg FromUserName）。
+function r3DetectSelfWxid() {
+    if (r3State.selfWxid && r3State.selfWxid.indexOf("wxid_") === 0) return r3State.selfWxid;
+    try {
+        var od = r3FindLibcSym("opendir");
+        var rd = r3FindLibcSym("readdir");
+        var cd = r3FindLibcSym("closedir");
+        if (od && rd && cd && APP_DATA_DIR) {
+            var opendirFn = new NativeFunction(od, "pointer", ["pointer"]);
+            var readdirFn = new NativeFunction(rd, "pointer", ["pointer"]);
+            var closedirFn = new NativeFunction(cd, "int", ["pointer"]);
+            var dir = opendirFn(Memory.allocUtf8String(APP_DATA_DIR + "/login"));
+            if (dir && !dir.isNull()) {
+                try {
+                    while (true) {
+                        var ent = readdirFn(dir);
+                        if (!ent || ent.isNull()) break;
+                        // macOS arm64 struct dirent: d_name 在 +21
+                        var name = ent.add(21).readUtf8String();
+                        if (name && name.indexOf("wxid_") === 0) {
+                            r3State.selfWxid = name;
+                            console.log("[r3] 自动识别当前登录 wxid=" + name);
+                            break;
+                        }
+                    }
+                } finally { closedirFn(dir); }
+            }
+        }
+    } catch (e) { console.log("[!] r3DetectSelfWxid 失败: " + e.message); }
+    return r3State.selfWxid || "";
+}
+
+function r3PbReadVarint(arr, pos) {
+    var val = 0, shift = 0;
+    while (pos < arr.length) {
+        var b = arr[pos++];
+        val += (b & 0x7f) * Math.pow(2, shift);
+        if (!(b & 0x80)) break;
+        shift += 7;
+    }
+    return [val, pos];
+}
+
+function r3PbWriteVarint(n) {
+    var out = [];
+    while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n = Math.floor(n / 128); }
+    out.push(n & 0x7f);
+    return out;
+}
+
+function r3Utf8Bytes(str) {
+    var out = [];
+    for (var i = 0; i < str.length; i++) {
+        var c = str.charCodeAt(i);
+        if (c < 0x80) {
+            out.push(c);
+        } else if (c < 0x800) {
+            out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+        } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+            var c2 = str.charCodeAt(++i);
+            var cp = 0x10000 + (((c & 0x3ff) << 10) | (c2 & 0x3ff));
+            out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        } else {
+            out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+        }
+    }
+    return out;
+}
+
+// 当 Go 侧 myWechatId 为空时，补齐 UploadVoiceRequest 顶层 FromUserName(field 1)。
+function r3PatchVoiceSender(protoHex, selfWxid) {
+    if (!selfWxid || !protoHex) return protoHex;
+    try {
+        var src = hexToByteArray(protoHex);
+        var out = [], pos = 0, sawFrom = false, patched = false;
+        var wxBytes = r3Utf8Bytes(selfWxid);
+        while (pos < src.length) {
+            var start = pos;
+            var tv = r3PbReadVarint(src, pos); var tag = tv[0]; pos = tv[1];
+            var fnum = tag >> 3, wire = tag & 7;
+            if (wire === 2) {
+                var lv = r3PbReadVarint(src, pos); var flen = lv[0]; pos = lv[1];
+                var body = src.slice(pos, pos + flen);
+                pos += flen;
+                if (fnum === 1) {
+                    sawFrom = true;
+                    if (body.length === 0) {
+                        out.push(0x0a);
+                        out = out.concat(r3PbWriteVarint(wxBytes.length), wxBytes);
+                        patched = true;
+                        continue;
+                    }
+                }
+                out = out.concat(src.slice(start, pos));
+            } else if (wire === 0) {
+                pos = r3PbReadVarint(src, pos)[1];
+                out = out.concat(src.slice(start, pos));
+            } else if (wire === 5) {
+                pos += 4; out = out.concat(src.slice(start, pos));
+            } else if (wire === 1) {
+                pos += 8; out = out.concat(src.slice(start, pos));
+            } else {
+                out = out.concat(src.slice(start)); break;
+            }
+        }
+        if (!sawFrom) {
+            out = [0x0a].concat(r3PbWriteVarint(wxBytes.length), wxBytes, out);
+            patched = true;
+        }
+        if (patched) {
+            console.log("[r3] uploadvoice 补齐空 FromUserName -> " + selfWxid);
+            return bytesToHexString(out);
+        }
+    } catch (e) { console.log("[!] r3PatchVoiceSender 失败: " + e.message); }
+    return protoHex;
+}
+
+// 当 Go 侧 myWechatId 为空时，补齐 SendAppMsgReq.Msg(field 2) 里的 FromUserName(field 1)
+// 以及 XML(field 6) 里的 <fromusername></fromusername>，避免腾讯服务端返回 BaseResponse.Ret=-2。
+function r3PatchAppMsgSender(protoHex, selfWxid) {
+    if (!selfWxid || !protoHex) return protoHex;
+    try {
+        var src = hexToByteArray(protoHex);
+        var out = [], pos = 0, patched = false;
+        var wxBytes = r3Utf8Bytes(selfWxid);
+        var emptyXmlTag = r3Utf8Bytes("<fromusername></fromusername>");
+        var filledXmlTag = r3Utf8Bytes("<fromusername>" + selfWxid + "</fromusername>");
+        while (pos < src.length) {
+            var start = pos;
+            var tv = r3PbReadVarint(src, pos); var tag = tv[0]; pos = tv[1];
+            var fnum = tag >> 3, wire = tag & 7;
+            if (wire === 2) {
+                var lv = r3PbReadVarint(src, pos); var flen = lv[0]; pos = lv[1];
+                var body = src.slice(pos, pos + flen);
+                pos += flen;
+                if (fnum === 2) {
+                    // 遍历 Msg(field 2) 子字段
+                    var sub = [], sp = 0, sawFrom = false;
+                    while (sp < body.length) {
+                        var sStart = sp;
+                        var stv = r3PbReadVarint(body, sp); var stag = stv[0]; sp = stv[1];
+                        var sfnum = stag >> 3, swire = stag & 7;
+                        if (swire === 2) {
+                            var slv = r3PbReadVarint(body, sp); var sflen = slv[0]; sp = slv[1];
+                            var sbody = body.slice(sp, sp + sflen);
+                            sp += sflen;
+                            if (sfnum === 1) {
+                                sawFrom = true;
+                                if (sbody.length === 0) {
+                                    sub.push(0x0a);
+                                    sub = sub.concat(r3PbWriteVarint(wxBytes.length), wxBytes);
+                                    patched = true;
+                                    continue;
+                                }
+                            } else if (sfnum === 6 && sbody.length > emptyXmlTag.length) {
+                                // 替换 XML 里的 <fromusername></fromusername>
+                                for (var k = 0; k <= sbody.length - emptyXmlTag.length; k++) {
+                                    var ok = true;
+                                    for (var m = 0; m < emptyXmlTag.length; m++) {
+                                        if (sbody[k + m] !== emptyXmlTag[m]) { ok = false; break; }
+                                    }
+                                    if (ok) {
+                                        sbody = sbody.slice(0, k).concat(filledXmlTag, sbody.slice(k + emptyXmlTag.length));
+                                        patched = true;
+                                        break;
+                                    }
+                                }
+                                sub.push(0x32);
+                                sub = sub.concat(r3PbWriteVarint(sbody.length), sbody);
+                                continue;
+                            }
+                            sub = sub.concat(body.slice(sStart, sp));
+                        } else if (swire === 0) {
+                            sp = r3PbReadVarint(body, sp)[1];
+                            sub = sub.concat(body.slice(sStart, sp));
+                        } else if (swire === 5) {
+                            sp += 4; sub = sub.concat(body.slice(sStart, sp));
+                        } else if (swire === 1) {
+                            sp += 8; sub = sub.concat(body.slice(sStart, sp));
+                        } else {
+                            sub = sub.concat(body.slice(sStart)); break;
+                        }
+                    }
+                    if (!sawFrom) {
+                        sub = [0x0a].concat(r3PbWriteVarint(wxBytes.length), wxBytes, sub);
+                        patched = true;
+                    }
+                    out.push(0x12);
+                    out = out.concat(r3PbWriteVarint(sub.length), sub);
+                    continue;
+                }
+                out = out.concat(src.slice(start, pos));
+            } else if (wire === 0) {
+                pos = r3PbReadVarint(src, pos)[1];
+                out = out.concat(src.slice(start, pos));
+            } else if (wire === 5) {
+                pos += 4; out = out.concat(src.slice(start, pos));
+            } else if (wire === 1) {
+                pos += 8; out = out.concat(src.slice(start, pos));
+            } else {
+                out = out.concat(src.slice(start)); break;
+            }
+        }
+        if (patched) {
+            console.log("[r3] sendappmsg 补齐空 FromUserName -> " + selfWxid);
+            return bytesToHexString(out);
+        }
+    } catch (e) { console.log("[!] r3PatchAppMsgSender 失败: " + e.message); }
+    return protoHex;
+}
+
+// sendappmsg 路径：支持真引用回复（reply）与文件卡片（file）。
+function r3SendAppMsgMessage(taskId, protoHex, label, sender) {
     if (!r3ModeActive) return "fail";
     if (!r3State.cfg) r3Ready();
     if (!r3State.cfg || !r3State.cfg.appMsgSend) {
-        console.error("[!] R3 appmsg: 未启用实验路径 (r3AppMsgSend=false)");
+        console.error("[!] R3 appmsg: 未启用路径 (r3AppMsgSend=false)");
         return "fail";
     }
     if (!r3BuildFakeSerializer()) return "fail";
     if (!r3TryResolve(true)) return "fail";
+    if (!r3State.seed) r3AdoptCachedSeed();
     if (!r3State.seed) {
         r3KickSeedScan();
         console.error("[!] R3 appmsg: 尚无发送句柄(种子闭包); 请先在本机微信手动发一条文本。");
         return "fail";
     }
-    return r3SendProtoTask(taskId, protoHex, 0x6E, r3State.cfg.appmsgUrl, "appmsg");
+    if (sender && sender.indexOf("wxid_") === 0) {
+        r3State.selfWxid = sender;
+    } else {
+        var selfId = r3DetectSelfWxid();
+        if (selfId) protoHex = r3PatchAppMsgSender(protoHex, selfId);
+    }
+    var cfg = r3State.cfg;
+    var opts = {};
+    if (cfg.appMsgTaskCtor && cfg.appMsgTaskVtable && cfg.appMsgTaskSize) {
+        opts.ctor = cfg.appMsgTaskCtor;
+        opts.vtable = cfg.appMsgTaskVtable;
+        opts.size = cfg.appMsgTaskSize;
+    }
+    return r3SendProtoTask(taskId, protoHex, cfg.appMsgOpcode, cfg.appmsgUrl, label || "appmsg", opts);
 }
 
-// opcode: 0x20A=newsendmsg text / 0x6E=sendappmsg。url 来自运行期配置。
+// 轻量解析 WeChat BaseResponse.Ret (通常在顶层 field 1；UploadVoiceResponse 在 field 9/10)。
+function r3DecodeBaseRespSub(sub) {
+    var pos = 0, end = sub.length;
+    while (pos < end) {
+        var tag = sub[pos++];
+        if (tag === 0x08) {
+            var lo = 0, shift = 0;
+            while (pos < end) {
+                var vb = sub[pos++];
+                if (shift < 32) lo |= (vb & 0x7f) << shift;
+                if (!(vb & 0x80)) break;
+                shift += 7;
+            }
+            return lo | 0; // signed int32 (e.g. -2, -34, 0)
+        }
+        var wire = tag & 7;
+        if (wire === 0) { while (pos < end && (sub[pos++] & 0x80)) { } }
+        else if (wire === 2) {
+            var l = 0, s2 = 0;
+            while (pos < end) { var b2 = sub[pos++]; l |= (b2 & 0x7f) << s2; if (!(b2 & 0x80)) break; s2 += 7; }
+            pos += l;
+        } else if (wire === 5) pos += 4;
+        else if (wire === 1) pos += 8;
+        else break;
+    }
+    return null;
+}
+
+function r3DecodeBaseRespRet(arr, tag) {
+    try {
+        if (!arr || arr.length < 4) return null;
+        var pos = 0;
+        var targetFields = (tag === "voice") ? [9, 10, 1] : [1];
+        while (pos < arr.length) {
+            var tv = r3PbReadVarint(arr, pos); var ftag = tv[0]; pos = tv[1];
+            var fnum = ftag >> 3, wire = ftag & 7;
+            if (wire === 2) {
+                var lv = r3PbReadVarint(arr, pos); var flen = lv[0]; pos = lv[1];
+                var body = arr.slice(pos, pos + flen);
+                pos += flen;
+                if (targetFields.indexOf(fnum) >= 0) {
+                    var r = r3DecodeBaseRespSub(body);
+                    if (r !== null) return r;
+                }
+            } else if (wire === 0) {
+                pos = r3PbReadVarint(arr, pos)[1];
+            } else if (wire === 5) {
+                pos += 4;
+            } else if (wire === 1) {
+                pos += 8;
+            } else {
+                break;
+            }
+        }
+    } catch (e) { }
+    return null;
+}
+
+// 4.2.1 服务端真实回包探针：挂在各 CGI slot[3] 调 ParseFromArray 处，打印真实 BaseResponse.Ret。
+function r3StartRespProbes() {
+    var cfg = r3State.cfg;
+    if (!cfg) return;
+    var items = [
+        ["text", cfg.textRespHook],
+        ["appmsg", cfg.appMsgRespHook],
+        ["img", cfg.imgRespHook],
+        ["emoji", cfg.emojiRespHook],
+        ["voice", cfg.voiceRespHook],
+        ["pat", cfg.patRespHook]
+    ];
+    for (var i = 0; i < items.length; i++) {
+        (function (tag, off) {
+            if (off === null || r3State.respHooksInstalled[tag]) return;
+            var attachAt = function (hp, useX21) {
+                Interceptor.attach(hp, {
+                    onEnter: function (args) {
+                        try {
+                            var taskPtr = this.context.x20;
+                            if (!taskPtr) return;
+                            var key = taskPtr.toString();
+                            var meta = r3State.pendingRespTasks[key];
+                            if (!meta) return;
+                            delete r3State.pendingRespTasks[key];
+                            var dataPtr = useX21 ? this.context.x21 : this.context.x1;
+                            var dataLen = this.context.x2.toInt32();
+                            if (!isReadablePointer(dataPtr) || dataLen <= 0 || dataLen > 2 * 1024 * 1024) return;
+                            var raw = dataPtr.readByteArray(Math.min(dataLen, 256));
+                            var arr = Array.prototype.slice.call(new Uint8Array(raw));
+                            var ret = r3DecodeBaseRespRet(arr, tag);
+                            var maxHex = (ret === null) ? Math.min(arr.length, 112) : Math.min(arr.length, 48);
+                            var hx = "";
+                            for (var j = 0; j < maxHex; j++) hx += ("0" + arr[j].toString(16)).slice(-2);
+                            setImmediate(function () {
+                                console.log("[R3-RESP] " + meta.label + " task=" + key +
+                                    " len=" + dataLen + " BaseResponse.Ret=" + ret + " hex=" + hx);
+                            });
+                        } catch (e) { }
+                    }
+                });
+            };
+            try {
+                attachAt(baseAddr.add(off), false);
+                r3State.respHooksInstalled[tag] = true;
+            } catch (e) {
+                // 偶发 bl 处无法内联插桩时，退后 8 字节挂在 add x0, x20, #off（此时 x2=len, x21=data）
+                try {
+                    attachAt(baseAddr.add(off - 8), true);
+                    r3State.respHooksInstalled[tag] = true;
+                    console.log("[+] R3 resp probe " + tag + " 使用 -8 回退挂钩成功");
+                } catch (e2) {
+                    console.log("[!] R3 resp probe " + tag + " 失败: " + e.message);
+                }
+            }
+        })(items[i][0], items[i][1]);
+    }
+}
+
+// uploadappattach 真实回包捕获（4.2.1 0x28d75b8: slot[3] 调 ParseFromArray 处，
+// x20=task, x1=UploadAppAttachResponse protobuf, x2=len），回传给 Go 解析 attachId。
+function r3StartAppAttachRespHook() {
+    if (r3State.appAttachRespHooked || !r3State.cfg || r3State.cfg.appAttachRespHook === null) return;
+    try {
+        var hookPtr = baseAddr.add(r3State.cfg.appAttachRespHook);
+        Interceptor.attach(hookPtr, {
+            onEnter: function (args) {
+                try {
+                    var targetTask = r3State.pendingAppAttachTask;
+                    if (!targetTask) return;
+                    var taskPtr = this.context.x20;
+                    if (!taskPtr || !taskPtr.equals(targetTask)) return;
+                    r3State.pendingAppAttachTask = null;
+                    var dataPtr = this.context.x1;
+                    var dataLen = this.context.x2.toInt32();
+                    if (!isReadablePointer(dataPtr) || dataLen <= 0 || dataLen > 2 * 1024 * 1024) return;
+                    var raw = dataPtr.readByteArray(dataLen);
+                    var arr = Array.prototype.slice.call(new Uint8Array(raw));
+                    setImmediate(function () {
+                        try {
+                            console.log("[+] R3 appattach 捕获真实服务端回包 len=" + arr.length);
+                            send({ type: "buf2resp", msg_type: "appattach", data: arr });
+                        } catch (e) { console.log("[!] R3 appattach 回传失败: " + e.message); }
+                    });
+                } catch (e) { }
+            }
+        });
+        r3State.appAttachRespHooked = true;
+        console.log("[+] R3: uploadappattach 真实回包 hook 已安装 @ " + hookPtr);
+    } catch (e) {
+        console.error("[!] R3: uploadappattach 回包 hook 失败: " + e.message);
+    }
+}
+
+// uploadappattach 小文件直传分片路径（4.2.1：op 0xDC / ctor 0x28d73d0 / size 0x118）。
+function r3SendAppAttachMessage(taskId, protoHex) {
+    if (!r3ModeActive) return "fail";
+    if (!r3State.cfg) r3Ready();
+    if (!r3State.cfg || !r3State.cfg.appAttachSendReady) {
+        console.error("[!] R3 appattach: 未配置 appAttachTask* 偏移");
+        return "fail";
+    }
+    if (!r3BuildFakeSerializer()) return "fail";
+    if (!r3TryResolve(true)) return "fail";
+    if (!r3State.seed) r3AdoptCachedSeed();
+    if (!r3State.seed) {
+        r3KickSeedScan();
+        console.error("[!] R3 appattach: 尚无发送句柄(种子闭包)");
+        return "fail";
+    }
+    var cfg = r3State.cfg;
+    if (cfg.appAttachRespHook !== null) r3StartAppAttachRespHook();
+    return r3SendProtoTask(taskId, protoHex, cfg.appAttachOpcode, cfg.appAttachUrl, "appattach", {
+        ctor: cfg.appAttachTaskCtor,
+        vtable: cfg.appAttachTaskVtable,
+        size: cfg.appAttachTaskSize,
+        waitRealResp: (cfg.appAttachRespHook !== null)
+    });
+}
+
+// opcode: 0x20A=newsendmsg text / 0x6E=uploadmsgimg(img) / 0x6E=sendappmsg。url 来自运行期配置。
 function r3SendImgMessage(taskId, protoHex) {
+    if (!r3ModeActive) return "fail";
+    if (!r3BuildFakeSerializer()) return "fail";
+    if (!r3TryResolve(true)) return "fail";
+    if (!r3State.seed) r3AdoptCachedSeed();
+    var cfg = r3State.cfg;
+    // 优先走真实 uploadmsgimg 构造器路径（如 4.2.1：task 尺寸 0x268、B2 在 +0x200，
+    // 复用安全 clone 的 r3State.seed，避免旧任务快照 0xE0 截断踩堆或释放闭包崩溃）。
+    if (cfg && cfg.imgTaskCtor && cfg.imgTaskVtable && cfg.imgTaskSize) {
+        if (!r3State.seed) {
+            r3KickSeedScan();
+            console.error("[!] R3 img: 尚无真实 newsendmsg 闭包 clone; 请先手动发一条文本。");
+            return "fail";
+        }
+        return r3SendProtoTask(taskId, protoHex, 0x6E, cfg.imgUrl, "img", {
+            ctor: cfg.imgTaskCtor,
+            vtable: cfg.imgTaskVtable,
+            size: cfg.imgTaskSize,
+            closureVtable: cfg.imgClosureVtable || cfg.closureVtable
+        });
+    }
     var seed = r3State.imgSeed;
     if (!seed) {
         console.error("[!] R3 img: 尚无图片任务模板，请先手动发一张图片");
@@ -4298,8 +4991,17 @@ function r3SendImgMessage(taskId, protoHex) {
             r3State.slot13Listener = null;
             r3State.slot13Hooked = false;
         }
-        var cfg = r3State.cfg;
-        var closureVtable = baseAddr.add(parseInt(seed.closureVtable || cfg.imgClosureVtable, 16));
+        r3State.protoBytes = bytes;
+        r3State.protoLen = bytes.length;
+        var closureVtable = null;
+        if (seed.closureVtable && r3IsHeapPtr(ptr(seed.closureVtable))) {
+            closureVtable = ptr(seed.closureVtable);
+        } else if (seed.closureVtable) {
+            var cvtPtr = ptr(seed.closureVtable);
+            closureVtable = cvtPtr.compare(baseAddr) >= 0 ? cvtPtr : baseAddr.add(cvtPtr);
+        } else {
+            closureVtable = baseAddr.add(cfg.imgClosureVtable || cfg.closureVtable);
+        }
         var cloneFn = closureVtable.add(0x10).readPointer();
         var closure = new NativeFunction(cloneFn, 'pointer', ['pointer'])(seed.closure);
         if (!closure || closure.isNull()) throw new Error("闭包 clone 失败");
@@ -4535,6 +5237,34 @@ function r3BuildEmojiBody(md5, receiver) {
 }
 
 function r3SendEmojiMessage(taskId, receiver, md5) {
+    if (!r3ModeActive) return "fail";
+    if (!r3BuildFakeSerializer()) return "fail";
+    if (!r3TryResolve(true)) return "fail";
+    if (!r3State.seed) r3AdoptCachedSeed();
+    var cfg = r3State.cfg;
+    // 优先走真实 sendemoji 构造器路径（如 4.2.1：op 0xAF / ctor 0x28d5ec4 / size 0xE8），
+    // 直接复用安全 clone 的 r3State.seed，无需先手动发表情。
+    if (cfg && cfg.emojiTaskCtor && cfg.emojiTaskVtable && cfg.emojiTaskSize) {
+        if (!r3State.seed) {
+            r3KickSeedScan();
+            console.error("[!] R3 emoji: 尚无真实 newsendmsg 闭包 clone; 请先手动发一条文本。");
+            return "fail";
+        }
+        try {
+            var body = r3BuildEmojiBody(md5, receiver);
+            console.log("[r3emoji] body=" + body.length + "B receiver=" + receiver + " md5=" + md5);
+            var hx = "";
+            for (var bi = 0; bi < body.length; bi++) hx += ("0" + body[bi].toString(16)).slice(-2);
+            return r3SendProtoTask(taskId, hx, cfg.emojiOpcode, cfg.emojiUrl, "emoji", {
+                ctor: cfg.emojiTaskCtor,
+                vtable: cfg.emojiTaskVtable,
+                size: cfg.emojiTaskSize
+            });
+        } catch (e0) {
+            console.error("[!] R3 emoji 构造器发送失败: " + e0.message + "\n" + (e0.stack || ""));
+            return "fail";
+        }
+    }
     var seed = r3State.emojiSeed;
     if (!seed) { console.error("[!] R3 emoji: 尚无表情任务模板，请先手动发一个表情"); return "fail"; }
     try {
@@ -4544,7 +5274,6 @@ function r3SendEmojiMessage(taskId, receiver, md5) {
             try { r3State.slot13Listener.detach(); } catch (e) { }
             r3State.slot13Listener = null; r3State.slot13Hooked = false;
         }
-        var cfg = r3State.cfg;
         // 方案：复用通用构造函数，传表情的 opcode/url/vtable
         if (cfg.r3EmojiGenericCtor === "true") {
             var hx = "";
@@ -4637,7 +5366,15 @@ function r3SendProtoTask(taskId, protoHex, opcode, url, label, opts) {
             closure = new NativeFunction(cloneFn, 'pointer', ['pointer'])(closureSeed);
         }
         if (!closure || closure.isNull()) throw new Error("闭包 clone 失败");
-        console.log("[r3] step2 closure clone=" + closure);
+        // 4.2.1 闭包(0x85f0258) +0x30 是回包后调用的 CGI 专属回调指针。
+        // 复用 newsendmsg 闭包提交非文本 CGI 时，若不中和 +0x30，回包会把对方响应
+        // 错当 NewSendMsgResponse 强转导致 SIGSEGV；改为纯原生 retOneStub 即可安全解锁返回。
+        if (isMessageLayout421 && !opts.syntheticClosure && (opcode !== 0x20A || opts.neutralizeCallback)) {
+            closure.add(0x30).writePointer(retOneStub);
+            console.log("[r3] step2 closure clone=" + closure + " (+0x30 -> retOneStub)");
+        } else {
+            console.log("[r3] step2 closure clone=" + closure);
+        }
 
         // desc(0x38): +0x00/+0x10=opcode, +0x0C=1, +0x18=URL std::string, +0x30=1
         var desc = Memory.alloc(0x38);
@@ -4685,8 +5422,15 @@ function r3SendProtoTask(taskId, protoHex, opcode, url, label, opts) {
         task.add(0x68).writePointer(closure);
 
         console.log("[r3] step6 (" + label + ") fakeVt=" + r3State.fakeVt + " closure=" + closure + " -> calling slot13");
+        r3State.pendingRespTasks[task.toString()] = { label: label, at: Date.now() };
+        if (opts.waitRealResp && label === "appattach") {
+            r3State.pendingAppAttachTask = task;
+        }
         var slot13 = new NativeFunction(baseAddr.add(cfg.slot13Addr), 'int', ['pointer', 'pointer']);
         var ret = slot13(r3State.classA, task);
+        if (ret !== 0 && opts.waitRealResp && label === "appattach") {
+            r3State.pendingAppAttachTask = null;
+        }
         // 诊断：记录任务 id，便于在 buf2resp 里确认 R3 任务是否真的发出/回包。
         // slot13 可能把原生 taskId 写到 task+0x08；不确定时同时登记入参 taskId。
         var nativeTaskId = 0;
@@ -4706,7 +5450,7 @@ function r3SendProtoTask(taskId, protoHex, opcode, url, label, opts) {
         // Go 的 SendWechatMsg 末尾无条件 select 等 buf2RespChan，于是 15s 后误报 send timeout，
         // 上层会把已经发出去的消息当成失败而重发。这里补一条 ret=0 的成功回执
         // （SendMsgResponse{BaseResponse{Ret:0}} = 0a 02 08 00）。
-        if (ret === 0) {
+        if (ret === 0 && !opts.waitRealResp) {
             // 必须异步发出: 当前仍在 Go 的 ExportsCall 里, 同步 send 会与 bridge 互相等待。
             var ackLabel = label;
             setImmediate(function () {
@@ -5861,7 +6605,7 @@ function setupDownloadFileDynamic() {
 
 
 function setReceiver() {
-	Interceptor.attach(buf2RespAddr, {
+	if (addrConfigured(buf2RespAddr)) Interceptor.attach(buf2RespAddr, {
 		onEnter: function (args) {
 			// 通过 SP+0x140 读取当前 buf2resp 对应的 taskId
 			var respTaskId = this.context.sp.add(0x140).readS32();
@@ -5952,8 +6696,9 @@ function setReceiver() {
             })
         },
     });
+    else console.log("[!] buf2RespAddr 未配置(版本 JSON 缺键), 跳过 buf2resp hook; R3 发送走合成回执, 不受影响");
 
-    Interceptor.attach(startDownloadMedia, {
+    if (addrConfigured(startDownloadMedia)) Interceptor.attach(startDownloadMedia, {
         onEnter: function (args) {
             downloadGlobalX0 = this.context.x0;
             if (uploadGlobalX0.equals(ptr(0))) {
@@ -5977,6 +6722,7 @@ function setReceiver() {
             }
         }
     })
+    else console.log("[!] startDownloadMedia 未配置(版本 JSON 缺键), 跳过下载入口 hook; 媒体下载不可用");
 
     // 4.1.12(structVer=2) 下载链路漂移(DIAG 实证, 详见 docs/version-upgrade.md):
     // - file/imag 数据寄存器 x22→x21 (寄存器分配漂移, JSON hook 点即 mov x1,xN 指令)
@@ -5987,7 +6733,7 @@ function setReceiver() {
     var dlCdnUrlOff = dlIsV2 ? 0x310 : 0x2F8;
 
     try {
-        Interceptor.attach(downloadFileAddr, {
+        if (addrConfigured(downloadFileAddr)) Interceptor.attach(downloadFileAddr, {
             onEnter: function (args) {
                 var dataPtr = dlIsV2 ? this.context.x21 : this.context.x22;
                 var dataLen = this.context.x2.toInt32();
@@ -5996,12 +6742,13 @@ function setReceiver() {
                 sendDownloadChunks(dataPtr, dataLen, fileId, cdnUrl);
             }
         });
+        else console.log("[!] downloadFileAddr 未配置(版本 JSON 缺键), 跳过 file 下载 hook");
     } catch (e) {
         console.log("[!] downloadFile hook skipped (file media; non-fatal): " + e);
     }
 
     try {
-        Interceptor.attach(downloadImagAddr, {
+        if (addrConfigured(downloadImagAddr)) Interceptor.attach(downloadImagAddr, {
             onEnter: function (args) {
                 var dataPtr = dlIsV2 ? this.context.x21 : this.context.x22;
                 var dataLen = this.context.x2.toInt32();
@@ -6010,12 +6757,13 @@ function setReceiver() {
                 sendDownloadChunks(dataPtr, dataLen, fileId, cdnUrl);
             }
         });
+        else console.log("[!] downloadImagAddr 未配置(版本 JSON 缺键), 跳过 image 下载 hook");
     } catch (e) {
         console.log("[!] downloadImag hook skipped (image media; non-fatal): " + e);
     }
 
     try {
-        Interceptor.attach(downloadVideoAddr, {
+        if (addrConfigured(downloadVideoAddr)) Interceptor.attach(downloadVideoAddr, {
             onEnter: function (args) {
                 var dataPtr, dataLen;
                 if (dlIsV2) {
@@ -6039,6 +6787,7 @@ function setReceiver() {
                 sendDownloadChunks(dataPtr, dataLen, fileId, cdnUrl);
             }
         });
+        else console.log("[!] downloadVideoAddr 未配置(版本 JSON 缺键), 跳过 video 下载 hook");
     } catch (e) {
         console.log("[!] downloadVideo hook skipped (video media; non-fatal): " + e);
     }
@@ -6047,6 +6796,10 @@ function setReceiver() {
 
 // fileType:  HdImage => 1,Image => 2, thumbImage => 3, Video => 4, File => 5,
 function triggerDownload(receiver, cdnUrl, aesKey, filePath, fileType) {
+    if (!addrConfigured(startDownloadMedia)) {
+        console.error("[!] startDownloadMedia 未配置(版本 JSON 缺键), 下载媒体不可用");
+        return "fail";
+    }
     if (!downloadGlobalX0) {
         ensureCdnManagerX0();
     }

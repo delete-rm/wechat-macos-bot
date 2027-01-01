@@ -9,6 +9,12 @@ if [ -x "$ROOT/.venv/bin/python" ]; then
 else
   PYTHON="python3"
 fi
+# 本机常见工具目录（如 ~/tools/ffmpeg）未必在非交互 PATH 里；补上后 onebot 语音转 SILK 和视频取帧才能找到 ffmpeg。
+for _extra_bin in "$HOME/tools/ffmpeg" "/opt/homebrew/bin" "/usr/local/bin"; do
+  if [ -d "$_extra_bin" ] && [[ ":$PATH:" != *":$_extra_bin:"* ]]; then
+    export PATH="$_extra_bin:$PATH"
+  fi
+done
 # 注入版微信的路径因来源不同而不一样（WeChat-Bot.app / WeChat-415.app / …），
 # 写死一个名字会在换机器或重打包后静默失败：脚本只会去启动一个不存在的 app，
 # 而真正在跑的是没注入 Gadget 的原版，于是"一切正常"但一条消息都不来。
@@ -16,6 +22,7 @@ fi
 pick_app() {
   local candidate
   for candidate in "${WXBOT_WECHAT_APP:-}" \
+                   "$HOME/Applications/WeChat-421.app" \
                    "$HOME/Applications/WeChat-Bot.app" \
                    "$HOME/Applications/WeChat-Bot-bH0432.app" \
                    "$HOME/Applications/WeChat-BotX.app" \
@@ -59,7 +66,38 @@ APP="$(pick_running_app || pick_app)" || {
   exit 1
 }
 ONEBOT_DIR="$ROOT/onebot_release/onebot"
-CONF="$ROOT/onebot_release/wechat_version/4_1_15_55_r3.json"
+
+# onebot 的地址表（Message 字段布局 / R3 task / slot13 / 终结器等）逐构建逆向，
+# 拿错版本不会报错，只会静默收不到或发不出去。所以按补丁版 .app 的
+# CFBundleVersion 选 wechat_version 配置，而不是写死某一个。
+#   270135 = 4.1.15.55 → 4_1_15_55_r3.json
+#   270627 = 4.2.1.35  → 4_2_1_mac.json（Message 布局 v4_2_1，发送只走 R3）
+wechat_conf_for_app() {
+  local app="$1" build conf
+  build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist" 2>/dev/null || true)"
+  case "$build" in
+    270135) conf="4_1_15_55_r3.json" ;;
+    270627) conf="4_2_1_mac.json" ;;
+    *) return 1 ;;
+  esac
+  if [ ! -f "$ROOT/onebot_release/wechat_version/$conf" ]; then
+    echo "[✗] 缺少版本配置: onebot_release/wechat_version/$conf" >&2
+    return 1
+  fi
+  printf '%s\n' "$ROOT/onebot_release/wechat_version/$conf"
+}
+
+if [ -n "${WXBOT_WECHAT_CONF:-}" ]; then
+  CONF="$WXBOT_WECHAT_CONF"
+else
+  CONF="$(wechat_conf_for_app "$APP")" || {
+    _app_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist" 2>/dev/null || echo '?')"
+    echo "[✗] 补丁版微信 $(basename "$APP") build=${_app_build} 没有对应的 onebot 版本配置"
+    echo "    已适配构建: 4.1.15 / 270135、4.2.1 / 270627。请用 gui/deploy.py 从受支持的微信重新生成补丁版，"
+    echo "    或设 WXBOT_WECHAT_APP 指向受支持的补丁版 App。"
+    exit 1
+  }
+fi
 IMG_DIR="${WXBOT_IMG_DIR:-$ROOT/img_tmp}"
 
 # 原版和补丁版可以同时在跑，两者的进程名都叫 WeChat、bundle 都叫 WeChat.app，
@@ -148,14 +186,19 @@ start() {
       echo "[*] OneBot 与补丁版没有活连接（绑的是旧进程），重启它"
       # 按 PID 精确杀：pkill -f 会连带匹配到别的会话里同名的进程。
       for pid in $(pgrep -f 'onebot -type=gadget' 2>/dev/null); do
-        kill "$pid" 2>/dev/null
+        kill "$pid" 2>/dev/null || true
+      done
+      # 等旧 onebot 真正退出后再拉新进程，避免 FridaGadget teardown 未完成就重连卡死锁。
+      for _ in $(seq 1 10); do
+        pgrep -f 'onebot -type=gadget' >/dev/null 2>&1 || break
+        sleep 0.5
       done
       sleep 1
     fi
     echo -n "[*] 启动 OneBot "
     mkdir -p "$IMG_DIR"
     ( cd "$ONEBOT_DIR" && nohup ./onebot -type=gadget -wechat_conf "$CONF" \
-        -image_path "$IMG_DIR" > /tmp/onebot_r3.log 2>&1 & )
+        -image_path "${IMG_DIR%/}/" > /tmp/onebot_r3.log 2>&1 & )
     sleep 6; echo "完成"
   else
     echo "[✓] OneBot 已绑定当前微信，复用"
@@ -202,7 +245,18 @@ status() {
     echo "原版   : 未运行"
   fi
   lsof -nP -iTCP:27042 -sTCP:LISTEN >/dev/null 2>&1 && echo "Gadget : ✓ 27042" || echo "Gadget : ✗"
-  pgrep -f "onebot -type=gadget" >/dev/null && echo "OneBot : ✓ 58080" || echo "OneBot : ✗"
+  echo "配置   : $(basename "$CONF")"
+  local ob_pid
+  ob_pid="$(pgrep -f 'onebot -type=gadget' | head -1)"
+  if [ -n "$ob_pid" ]; then
+    if lsof -nP -a -p "$ob_pid" -iTCP:27042 -sTCP:ESTABLISHED 2>/dev/null | grep -q ESTABLISHED; then
+      echo "OneBot : ✓ 58080 (已连 27042)"
+    else
+      echo "OneBot : ! 58080 (未连 27042，僵尸连接，运行 ./wxbot.sh start 重连)"
+    fi
+  else
+    echo "OneBot : ✗"
+  fi
   pgrep -f "bot.py" >/dev/null && echo "bot    : ✓ 36060" || echo "bot    : ✗"
   echo "模型   : $("$PYTHON" -c "import json;print(json.load(open('$ROOT/bot_config.json'))['model'])" 2>/dev/null)"
 }

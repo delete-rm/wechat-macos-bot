@@ -1065,6 +1065,44 @@ class TransportTests(unittest.TestCase):
             self.assertFalse(outcome.ok, body)
             self.assertEqual(outcome.state, "failed", body)
 
+    def test_http_500_explicit_failure_is_not_assumed(self):
+        """R3 不支持 reply 段时 onebot 回 500 {"error":"send reply failed"}。
+
+        2026-12-26 实测：500 被一律当成 server-error(assumed=True)，bot 的
+        "引用失败改发普通文本"兜底不触发，日志只报 unconfirmed。明确 failed
+        必须保留 assumed=False，才能降级重试。
+        """
+        import io
+        import urllib.error
+        from unittest import mock
+
+        transport = OneBotTransport("http://127.0.0.1:1", "t", timeout_seconds=1)
+        body = b'{"error":"send reply failed","status":"failed"}'
+        error = urllib.error.HTTPError(
+            "http://127.0.0.1:1/send_private_msg", 500, "err", {}, io.BytesIO(body)
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=error):
+            outcome = transport._post("/send_private_msg", {"user_id": "wxid_a"})
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.state, "failed")
+        self.assertFalse(outcome.assumed)
+        self.assertIn("send reply failed", outcome.detail)
+
+    def test_http_500_without_json_still_assumed_server_error(self):
+        import io
+        import urllib.error
+        from unittest import mock
+
+        transport = OneBotTransport("http://127.0.0.1:1", "t", timeout_seconds=1)
+        error = urllib.error.HTTPError(
+            "http://127.0.0.1:1/send_private_msg", 500, "err", {}, io.BytesIO(b"")
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=error):
+            outcome = transport._post("/send_private_msg", {"user_id": "wxid_a"})
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.state, "server-error")
+        self.assertTrue(outcome.assumed)
+
     def test_echo_confirms_a_previously_expected_send(self):
         ledger = EchoLedger()
         key = ledger.expect("g", "早")

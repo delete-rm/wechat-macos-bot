@@ -1,5 +1,65 @@
 # 更新日志
 
+## 0.9.10 · 微信 4.2.1（build 270627）适配
+
+以 `/Applications/WeChat.app` 4.2.1（`WeChatBundleVersion 4.2.1.35`）为基线，
+补齐 macOS 补丁版与 onebot 的偏移配置和版本门槛。
+
+### 变更
+
+- 新增 `onebot_release/wechat_version/4_2_1_mac.json`（88 键：83 项已填、4 项仅旧版/诊断留空、1 项说明）：
+  `messageLayout=v4_2_1`、`req2bufSendMode=r3`、`enableSend=true`、`r3ImgSend=true`、`r3AppMsgSend=true`、`r3VoiceSend=true`、`r3PatSend=true`；
+  核心收发：`messageFinalizerAddr=0x40deefc`、`sendFuncAddr=0x4d40400`、
+  `classAVtable=0x85f2290`、`globalServiceHolder=0x8a11280`、
+  `newSendMsgTaskVtable=0x853dc50`（size `0xe0`）、`r3ClosureVtable=0x85f0258`、
+  `slot13Addr=0x3c1db48`、`operatorNewAddr=0x6532650`；
+  全量 R3 媒体与扩展 CGI：`uploadImageAddr=0x4eed1d4`、`cndOnCompleteAddr=0x3bcbce4`、
+  `uploadGetCallbackWrapperFuncAddr=0x3bcb698`、`uploadOnCompleteFuncAddr=0x3bcc998`、
+  `downloadImagAddr=0x4fa00a4`、`downloadFileAddr=0x4fa5bb4`、`downloadVideoAddr=0x4fd0110`、
+  `uploadmsgimg`（op `0x6e` / ctor `0x288fc78` / vt `0x853e650` / size `0x268`）、
+  `sendappmsg`（op `0xde` / ctor `0x2851f3c` / vt `0x853c9a0` / size `0x148`）、
+  `uploadappattach`（op `0xdc` / ctor `0x28d73d0` / vt `0x8540918` / size `0x118` / 回包 hook `0x28d75b8`）、
+  `sendemoji`（op `0xaf` / ctor `0x28d5ec4` / vt `0x8540758` / size `0xe8`）、
+  `uploadvoice`（op `0x7f` / ctor `0x3176684` / vt `0x857ca68` / size `0x168` / 回包探针 `0x3176878`）、
+  `sendpat`（op `0x351` / ctor `0x2ae0f24` / vt `0x854aa68` / size `0xf8` / 回包探针 `0x2ae1138`），
+  以及 `text`/`img`/`appMsg`/`emoji` 全部 7 路服务端回包探针地址。
+- `onebot_release/onebot/script.js`：Message 终结器按 `MSG_OFF` 读取字段（4.2.1 前移 `0x18`）；
+  `initAddresses` 加 `{{if}}` 守卫与 `addrConfigured()` 显式跳过；修复 Gadget `HOOK_HOME` 恢复 `r3_cache.json` 持久化；
+  **4.2.1 闭包 `+0x30` 回调中和**：克隆 `0x85f0258` 闭包提交非文本 CGI 时将 `+0x30` 置为纯原生 `retOneStub`，彻底根治回包误强转 `NewSendMsgResponse` 导致的 `SIGSEGV`；
+  **4.2.1 登录后免手发自动 seed**：`slot13` 自动克隆登录后首个常规 CGI（如 `newsync 0x8a`）的 `0x85f0258` 闭包并中和 `+0x30` 落盘，且 `loginSettled()` 在 `seed` 就绪时立即放行 `CdnManager` 冷启动（免等 60s）；
+  **空 `FromUserName` 自动识别补齐**：`r3DetectSelfWxid()` 从 `.bot` 容器 `app_data/login` 读取当前登录账号，`r3PatchAppMsgSender()` / `r3PatchVoiceSender()` 在重启 `onebot` 后 Go 侧 `myWechatId` 为空时自动补齐 `sendappmsg` 与 `uploadvoice` 请求中的 `FromUserName`（和 XML `<fromusername>`），根治服务端 `BaseResponse.Ret=-2`；
+  **服务端真实回包探针 `[R3-RESP]`**：挂接各 CGI `slot[3]` `ParseFromArray`（含 `voice` `-8` 回退挂钩），直接输出腾讯服务端真实 `BaseResponse.Ret`；
+  补齐 `r3SendImgMessage` / `r3SendAppMsgMessage`（真引用 + 文件卡片）/ `r3SendAppAttachMessage`（`0x28d75b8` 实时捕获真实回包 `attachId`）/ `r3SendEmojiMessage` / `r3SendVoiceMessage` / `r3SendPatMessage` 的真构造器路径，并在 4.2.1 保护旧 4.1.15 硬编码 pat 探针不误挂。
+- `wxbot.sh` & `botctl.py`：新增 27042 `ESTABLISHED` 僵尸连接检测（`status` / 链路状态不再把断连 `onebot` 误报为正常）；重启 `onebot` 前等待旧进程真正退出 + 冷却避免 FridaGadget teardown 锁；修正 `-image_path` 尾斜杠 `${IMG_DIR%/}/` 避免临时图落在仓库根目录；`wxbot.sh` 自动将 `$HOME/tools/ffmpeg`、`/opt/homebrew/bin`、`/usr/local/bin` 加入 `PATH` 供 `onebot` 语音转 SILK。
+- `gui/deploy.py`、`gui/probe.py`、`gui/index.html`：`SUPPORTED_BUILDS` 改为表，支持 `270135`（4.1.15）与 `270627`（4.2.1）；
+  `_patched_app()` 优先识别 27042 运行中补丁版（并在 `environment().patched` 返回版本/构建号）；
+  `make_patched_app()` 补传 `env`；`probe.APP_CANDIDATES` 加入 `WeChat-421.app`；
+  环境检查、安装源校验、离线 DMG 探测、分享包与部署面板文案同步。
+- 新增 `tests/test_wechat_421.py`：覆盖 4.2.1 配置键与偏移格式、多版本 `script.js` 模板渲染与 `node --check`、
+  `deploy.py` 构建校验与补丁版识别、`wxbot.sh` 的 `wechat_conf_for_app()` 实测。
+- `wxbot.sh`：新增 `wechat_conf_for_app()`，按补丁版 App 的 `CFBundleVersion` 自动选配置
+  （`270135`→`4_1_15_55_r3.json`、`270627`→`4_2_1_mac.json`），未知构建或缺少配置直接报错退出；
+  `pick_app()` 优先 `WeChat-421.app`；`status` 显示当前配置；可用 `WXBOT_WECHAT_CONF` 覆盖。
+- `botctl.py`：链路状态不再按写死的 `WeChat-Bot.app` 进程名判断补丁版，改为按 27042 Gadget
+  监听 PID 识别（`WeChat-421.app` 在跑时显示 `PID 48750`）。
+- `botlib/transport.py`：HTTP 500 响应体里明确带回 `{"status":"failed","error":...}` 时按确定失败返回
+  （`assumed=False`），不再一律归为 `server-error`。此前 R3 拒绝 `reply` 段的
+  `send reply failed` 会被当成“可能已送达”，bot 已有的“引用失败改发普通文本”兜底无法触发，
+  日志只报 `unconfirmed`。
+
+### 实测
+
+| 项 | 结果 |
+| --- | --- |
+| addrfind 迁移 | 4.1.15 配置→4.2.1 `0/38`；4.2.0.12 自检 `22/37`；4.2.0.12→4.2.1 `6/37` |
+| 4.2.1 配置 | 88 键（83 项已填、4 项旧版/诊断留空、1 项说明）：文本、真引用、图片、小文件、原生表情、语音全部实机拿到腾讯服务端 `BaseResponse.Ret=0`；拍一拍已对齐启用 |
+| 模板渲染 | 4.2.1 / 4.1.15 r3 / 4.2.0.12 / 4.1.10 四份渲染 + `node --check` 通过 |
+| 免手发自动 seed | 重启 `WeChat-421.app` 登录后 1s 自动从 `newsync(0x8a)` 捕获并中和闭包落盘 `r3_cache.json`；重启 `onebot` 自动接管且 `CdnManager` 0s 免等就绪 |
+| 4.2.1 全能连测（真服务端回包 + 零崩溃） | `filehelper` 实机连续跑通，腾讯服务端 `[R3-RESP]` 真实回包全部 **`BaseResponse.Ret=0`**：**文本** `newsendmsg`（1.05s，len=60 Ret=0）、**真引用回复** `sendappmsg`（1.07s，补齐 `FromUserName`，len=406 Ret=0）、**图片上传+发图** `uploadmsgimg`（2.18s，len=548 Ret=0）、**小文件直传+发卡片** `uploadappattach`（309B 真实回包取 `@cdn_...`）+ `sendappmsg`（1.30s，len=430 Ret=0）、**原生表情** `sendemoji`（1.05s，len=70 Ret=0）、**语音** `uploadvoice`（2.33s，`ffmpeg`→SILK 1760B，len=113 Ret=0）；全程 `WeChat-421.app` 零崩溃 |
+| R3 自动回复（跨账号） | R3 不支持 `reply` 段：`POST /send_private_msg` → HTTP 500 `{"error":"send reply failed","status":"failed"}`。修复 transport 后 bot 日志 `[out] 引用发送失败（failed），改发普通文本` → `[out] -> 私聊 [ok] 咋了`，onebot `R3 text … result=1`、`buf2resp响应成功`、任务完成 |
+| 无 seed 失败路径 | 修正前无 seed 时 `POST /send_private_msg` → HTTP 500 `{"error":"send text failed","status":"failed"}`，日志明确报 `尚无真实 newsendmsg 闭包 clone…`，未静默 |
+| 回归 | Node 21/21 通过；`check_release.py` 通过；Python 1257 项 4 failures / 8 errors，均为本机缺 `openpyxl` / `ffmpeg` 与 Windows 导入自检，与本次改动无关 |
+
 ## 0.9.9 · 原生 App，不再内嵌浏览器
 
 旧 App 用 `WKWebView` 包住浏览器控制台，打开后系统会额外拉起 WebContent

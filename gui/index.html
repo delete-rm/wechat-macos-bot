@@ -1265,7 +1265,7 @@
       <h2>本地部署<span id="deploy-state" class="status-line"></span></h2>
       <div class="body">
         <div id="deploy-intro" style="color:var(--muted);font-size:11px;margin-bottom:8px">
-          给这台机器准备补丁版微信（复制原版并注入 Gadget，原版不动），
+          给这台机器准备补丁版微信（复制原版并注入 Gadget，原版不动；支持 4.1.15 / build 270135 与 4.2.1 / build 270627），
           或打包一份不含密钥和聊天记录的分享包给别人。
           主程序按实测关闭沙盒；签名不完整时运行 <code>./sign_bot.sh repair</code>。
         </div>
@@ -6650,7 +6650,7 @@ function applyPlatform(platform) {
       ? "Windows 链路是 wcferry：它直接注入官方微信，不需要复制或重签。"
         + "需要 64 位 Python 3.10+、<code>pip install wcferry</code>、"
         + "官方微信 <strong>3.9.12.51</strong>（不支持 4.x）。检查通过后直接启动即可。"
-      : "给这台机器准备补丁版微信（复制原版并注入 Gadget，原版不动），"
+      : "给这台机器准备补丁版微信（复制原版并注入 Gadget，原版不动；支持 4.1.15 / build 270135 与 4.2.1 / build 270627），"
         + "或打包一份不含密钥和聊天记录的分享包给别人。"
         + "主程序按实测关闭沙盒；签名不完整时运行 <code>./sign_bot.sh repair</code>。";
   }

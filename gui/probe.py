@@ -189,6 +189,7 @@ def _http_json(url, timeout=2.0, payload=None):
 
 
 APP_CANDIDATES = (
+    "~/Applications/WeChat-421.app",
     "~/Applications/WeChat-Bot.app",
     "~/Applications/WeChat-415.app",
     "~/Applications/WeChat-Hook.app",

@@ -34,13 +34,28 @@ PATCH_SCRIPT = os.path.join(ROOT, "patch_wechat.sh")
 VENDOR = os.path.join(ROOT, "vendor")
 DEFAULT_PATCHED = os.path.expanduser("~/Applications/WeChat-Bot.app")
 
-# hook 偏移（sendFuncAddr / req2buf 等）是逐构建逆向出来的。4.1.15 有两个常见构建：
-#   270115 = 官网当前安装包
-#   270135 = 这份项目当初逆向用的包（version_bin/WeChatMac_4.1.15.dmg）
-# 用错构建不会报错，只会「能收不能发」——发出去的请求地址全错，看起来像网络问题。
+# hook 偏移（sendFuncAddr / req2buf / Message 布局 / R3 task 等）是逐构建逆向出来的。
+# 4.1.15 有两个常见构建：270115（官网包）与 270135（逆向基线，
+# version_bin/WeChatMac_4.1.15.dmg）；只有 270135 在表里。
+# 4.2.1（270627 / WeChatBundleVersion 4.2.1.35）使用独立的 4_2_1_mac.json：
+# 入站走 Message 终结器 0x40deefc（v4_2_1 字段布局），发送只走 R3。
+# 用错构建不会报错，只会「能收不能发」甚至静默不工作，看起来像网络问题。
 # 所以这里必须硬校验，宁可拒绝，也不给一个静默坏的补丁版。
+SUPPORTED_BUILDS = {
+    "270135": {"version": "4.1.15", "config": "4_1_15_55_r3.json"},
+    "270627": {"version": "4.2.1", "config": "4_2_1_mac.json"},
+}
+# 兼容旧引用：默认/首选构建（仓库自带离线 DMG 的 4.1.15 基线）。
 SUPPORTED_BUILD = "270135"
 SUPPORTED_VERSION = "4.1.15"
+
+
+def supported_builds_text():
+    """给界面/报错用的一句话，如 `4.1.15（270135）/ 4.2.1（270627）`。"""
+    return " / ".join(
+        "%s（build %s）" % (item["version"], build)
+        for build, item in SUPPORTED_BUILDS.items()
+    )
 
 # 分享包里绝不放的东西：个人数据、密钥、缓存、逆向产物、虚拟环境。
 EXCLUDE_DIRS = {
@@ -183,7 +198,7 @@ def environment():
     patched = _patched_app()
     original_build = _plist(ORIGINAL_APP, "CFBundleVersion") or ""
     original_version = _plist(ORIGINAL_APP, "CFBundleShortVersionString") or ""
-    original_supported = original_build == SUPPORTED_BUILD
+    original_supported = original_build in SUPPORTED_BUILDS
 
     # codesign --deep --verify 在完整 app 上要 3 秒以上。下面几个字段都要看它，
     # 缓存一次就够：每打开一次面板多等 10 秒纯属浪费。
@@ -192,6 +207,9 @@ def environment():
     patched_main_ok = bool(patched) and _main_entitlements_ok(patched)
     patched_child_ok = bool(patched) and _child_sandbox_ok(patched)
     patched_complete = patched_signed and patched_main_ok and patched_child_ok
+    patched_version = (_plist(patched, "CFBundleShortVersionString") or "") if patched else ""
+    patched_build = (_plist(patched, "CFBundleVersion") or "") if patched else ""
+    patched_supported = patched_build in SUPPORTED_BUILDS if patched_build else False
 
     return {
         "macos": {"ok": bool(mac_version), "detail": mac_version or "读不到版本"},
@@ -205,9 +223,9 @@ def environment():
             "detail": (
                 "%s · build %s%s" % (
                     raw_id, original_build or "?",
-                    "" if original_supported else "（本工具只支持 %s）" % SUPPORTED_BUILD,
+                    "" if original_supported else "（本工具只支持 %s）" % supported_builds_text(),
                 )
-                if original_ok else "未安装微信（需要 4.1.15 / build 270135）"
+                if original_ok else "未安装微信（需要 %s）" % supported_builds_text()
             ),
             "path": ORIGINAL_APP,
             "version": original_version,
@@ -219,14 +237,21 @@ def environment():
         "patched": {
             "ok": bool(patched),
             "detail": (
-                "%s · gadget %s · 签名 %s · 沙盒 %s" % (
-                    os.path.basename(patched), "有" if patched_has_gadget else "无",
+                "%s · %s (build %s)%s · gadget %s · 签名 %s · 沙盒 %s" % (
+                    os.path.basename(patched),
+                    patched_version or "?",
+                    patched_build or "?",
+                    "" if patched_supported else "（未适配）",
+                    "有" if patched_has_gadget else "无",
                     "通过" if patched_signed else "不通过",
                     "按实测关闭" if patched_main_ok else "不匹配",
                 ) if patched else "还没生成补丁版（点「生成补丁版微信」）"
             ),
             "path": patched or "",
             "bundle_id": _plist(patched, "CFBundleIdentifier") if patched else "",
+            "version": patched_version,
+            "build": patched_build,
+            "supported": patched_supported,
             "sandbox": False,
             "main_entitlements": patched_main_ok,
             "child_sandbox": patched_child_ok,
@@ -294,8 +319,47 @@ def _has_module(name):
         return False
 
 
+def _running_patched_app():
+    """正在监听 27042 的补丁版 .app 路径（和 wxbot.sh / botctl.py 同一判据）。"""
+    if IS_WINDOWS:
+        return ""
+    code, out = _run(
+        ["/usr/sbin/lsof", "-nP", "-iTCP:27042", "-sTCP:LISTEN", "-t"], timeout=3
+    )
+    if code != 0 or not out.strip():
+        return ""
+    pid = out.strip().splitlines()[0].strip()
+    if not pid.isdigit():
+        return ""
+    code, files = _run(
+        ["/usr/sbin/lsof", "-nP", "-p", pid, "-a", "-d", "txt"], timeout=3
+    )
+    if code != 0:
+        return ""
+    suffix = "/Contents/MacOS/WeChat"
+    for line in files.splitlines():
+        parts = line.split(None, 8)
+        if len(parts) < 9:
+            continue
+        path = parts[8].strip()
+        if path.endswith(suffix):
+            app = path[:-len(suffix)]
+            if os.path.isdir(app) and _has_gadget(app):
+                return app
+    return ""
+
+
 def _patched_app():
-    """找一个可用的补丁版：优先当前默认路径。"""
+    """找一个可用的补丁版：优先正在跑的 Gadget 实例，其次 4.2.1 / 默认路径。"""
+    running = _running_patched_app()
+    if running:
+        return running
+    for candidate in (
+        os.path.expanduser("~/Applications/WeChat-421.app"),
+        DEFAULT_PATCHED,
+    ):
+        if os.path.isdir(candidate) and _has_gadget(candidate):
+            return candidate
     if os.path.isdir(DEFAULT_PATCHED):
         return DEFAULT_PATCHED
     base = os.path.expanduser("~/Applications")
@@ -313,8 +377,8 @@ def _patched_app():
 
 
 def _dmg_path():
-    """仓库里带的 4.1.15 安装包（逆向后留下的），有就能直接拿来打补丁。"""
-    for name in ("WeChatMac_4.1.15.dmg",):
+    """仓库里带的离线安装包（逆向后留下的），有就能直接拿来打补丁。"""
+    for name in ("WeChatMac_4.1.15.dmg", "WeChatMac_4.2.1.dmg"):
         path = os.path.join(ROOT, "version_bin", name)
         if os.path.isfile(path):
             return path
@@ -329,12 +393,14 @@ def _source_info():
     而且不报错。必须先告诉用户源对不对。
     """
     file_build = _plist(ORIGINAL_APP, "CFBundleVersion") or ""
-    if os.path.isdir(ORIGINAL_APP) and file_build == SUPPORTED_BUILD:
+    if os.path.isdir(ORIGINAL_APP) and file_build in SUPPORTED_BUILDS:
+        info = SUPPORTED_BUILDS[file_build]
         return {
             "ok": True,
             "kind": "app",
             "path": ORIGINAL_APP,
-            "detail": "本机 /Applications/WeChat.app 就是 build %s，可直接打补丁" % SUPPORTED_BUILD,
+            "detail": "本机 /Applications/WeChat.app 是 %s / build %s，可直接打补丁"
+                      % (info["version"], file_build),
         }
     dmg = _dmg_path()
     if dmg:
@@ -342,7 +408,7 @@ def _source_info():
             "ok": True,
             "kind": "dmg",
             "path": dmg,
-            "detail": "用仓库内 %s 挂载（build %s）" % (os.path.basename(dmg), SUPPORTED_BUILD),
+            "detail": "用仓库内 %s 挂载" % os.path.basename(dmg),
         }
     if os.path.isdir(ORIGINAL_APP):
         return {
@@ -350,7 +416,7 @@ def _source_info():
             "kind": "app",
             "path": ORIGINAL_APP,
             "detail": "本机微信是 build %s，但本工具只支持 %s；需要对应版本的安装包"
-                      % (file_build or "?", SUPPORTED_BUILD),
+                      % (file_build or "?", supported_builds_text()),
         }
     return {"ok": False, "kind": "", "path": "", "detail": "没有可用的微信安装源"}
 
@@ -586,12 +652,12 @@ def make_patched_app(source="", name="WeChat-Bot", bundle_id=""):
     if source == DEFAULT_PATCHED or source.startswith(os.path.expanduser("~/Applications")):
         return {"ok": False, "message": "源必须是原版微信，不能拿补丁版再打一次"}
     build = _plist(source, "CFBundleVersion") or ""
-    if build != SUPPORTED_BUILD:
+    if build not in SUPPORTED_BUILDS:
         return {
             "ok": False,
             "message": "源微信是 build %s，但 hook 偏移只支持 %s。"
                        "用不匹配的版本打补丁会「能收不能发」，而且不报错。"
-                       % (build or "?", SUPPORTED_BUILD),
+                       % (build or "?", supported_builds_text()),
             "build": build,
         }
     for key, path in (
@@ -607,7 +673,12 @@ def make_patched_app(source="", name="WeChat-Bot", bundle_id=""):
         env["WXBOT_BUNDLE_ID"] = str(bundle_id).strip()
     started = time.time()
     try:
-        code, out = _run(["/bin/bash", PATCH_SCRIPT, source, name], timeout=1800, cwd=ROOT)
+        code, out = _run(
+            ["/bin/bash", PATCH_SCRIPT, source, name],
+            timeout=1800,
+            cwd=ROOT,
+            env=env,
+        )
     finally:
         if unmount:
             unmount()
@@ -686,8 +757,9 @@ def _iter_files(include_installer=False):
         parts = [] if rel_dir == "." else rel_dir.split(os.sep)
         excluded_dirs = set(EXCLUDE_DIRS)
         if include_installer:
-            # 完整包要带上 4.1.15 build 270135 的安装包：官网现在只发 270115，
-            # 而 270115 打出来的补丁版「能收不能发」。没有这个 dmg，别人装了也用不了。
+            # 完整包要带上 version_bin/ 里的离线安装包（4.1.15 / 270135 或
+            # 4.2.1 / 270627）：官网现在给的构建不一定是对得上的那一个，
+            # 用错构建打出来的补丁版会「能收不能发」。没有 dmg，别人装了也用不了。
             excluded_dirs.discard("version_bin")
         if any(part in excluded_dirs for part in parts):
             dirnames[:] = []
@@ -711,7 +783,7 @@ def _iter_files(include_installer=False):
                 continue
             rel = os.path.relpath(path, ROOT)
             if rel.startswith("version_bin" + os.sep):
-                # 只带 4.1.15 的 dmg，逆向用的 dylib 不带（170MB，且没有独立用途）。
+                # 只带 dmg，逆向用的 dylib 不带（170MB，且没有独立用途）。
                 if not (include_installer and name.endswith(".dmg")):
                     continue
             if (os.path.getsize(path) > 40 * 1024 * 1024
@@ -778,12 +850,14 @@ def build_bundle(target="", include_installer=True):
 
 def _share_readme(include_installer=True):
     installer_line = (
-        "本包已附带 `version_bin/WeChatMac_4.1.15.dmg`（build 270135），"
+        "本包已附带 `version_bin/` 下的离线微信安装包（`WeChatMac_4.1.15.dmg` 为 "
+        "4.1.15 / build 270135，`WeChatMac_4.2.1.dmg` 为 4.2.1 / build 270627），"
         "不需要自己找安装包。\n"
         if include_installer else
-        "**本包不含微信安装包。** 你必须自备 4.1.15 / build 270135 的安装包，"
-        "放到 `version_bin/WeChatMac_4.1.15.dmg`。官网当前提供的是 build 270115，"
-        "用它打补丁会「能收不能发」。\n"
+        "**本包不含微信安装包。** 你必须自备受支持构建的安装包："
+        "4.1.15 / build 270135（放到 `version_bin/WeChatMac_4.1.15.dmg`），"
+        "或 4.2.1 / build 270627（本机 `/Applications/WeChat.app` 即是）。"
+        "4.1.15 的 build 270115 没有适配，用它打补丁会「能收不能发」。\n"
     )
     return """# 微信机器人（分享包）
 
@@ -795,7 +869,7 @@ def _share_readme(include_installer=True):
 ## 前置
 
 - macOS（Apple Silicon）
-- 微信 4.1.15 / build 270135（必须是这个构建，hook 偏移只对它有效）
+- 微信：4.1.15 / build 270135，或 4.2.1 / build 270627（hook 偏移按构建校验）
 - Xcode Command Line Tools（`xcode-select --install`）
 - Python 3.9+
 
