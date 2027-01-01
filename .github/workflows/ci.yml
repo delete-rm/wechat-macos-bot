@@ -29,6 +29,9 @@ jobs:
           python3 -m pip install Pillow python-docx openpyxl
 
       - name: Unit tests
+        env:
+          WXBOT_CONFIG: ${{ github.workspace }}/bot_config.example.json
+          WXBOT_STATE_DIR: /tmp/wxbot-ci-state
         run: python3 -m unittest discover -s tests -v
 
       - name: JavaScript tests
