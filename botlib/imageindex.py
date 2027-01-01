@@ -276,8 +276,9 @@ def backfill(cfg, log=None):
 
     plain_dir = str((cfg or {}).get("onebot_image_dir") or "").strip()
     if not plain_dir:
-        from .media import DEFAULT_ONEBOT_IMAGE_DIR
-        plain_dir = DEFAULT_ONEBOT_IMAGE_DIR
+        from .media import onebot_image_dirs
+        dirs = onebot_image_dirs()
+        plain_dir = dirs[0] if dirs else ""
     known = _load(cfg)
     added = 0
     try:

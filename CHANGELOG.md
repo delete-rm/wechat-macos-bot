@@ -1,5 +1,12 @@
 # 更新日志
 
+## 0.11.1 · 修复 macOS 卡片图倒置与图片索引回填导入错误
+
+### 修复
+
+- **macOS 原生 AppKit 卡片图镜像倒置（`botlib/cardrender.py`）**：修复无 Pillow 走系统 `swift` 兜底渲染时仅翻转 `cgContext` 未设 `NSGraphicsContext(cgContext: cg, flipped: true)` 导致的文字上下镜像倒置问题；经像素坐标（顶部绿条 `y=38`）与 macOS Vision OCR 正向文字识别双重实证，并补入防倒置回归测试。
+- **启动日志图片索引回填报错（`botlib/imageindex.py`）**：替换已移除的旧常量 `DEFAULT_ONEBOT_IMAGE_DIR` 为 `onebot_image_dirs()`，消除 `bot.py` 启动时的 `[image] 回填图片索引失败` 异常。
+
 ## 0.11.0 · 智能体全闭环、历史语义回填与可视化配置
 
 在 `0.10.0` 基础上打通工具调用的真实定时提醒与语音副作用、历史记录自动语义化、

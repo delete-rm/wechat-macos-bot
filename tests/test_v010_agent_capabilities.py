@@ -350,6 +350,50 @@ class V011UpgradesTests(unittest.TestCase):
             self.assertIn(k, all_keys)
         self.assertIn("embedding_api_key", gui_schema.SECRET_KEYS)
 
+    def test_macos_swift_card_uses_flipped_context_and_upright_top_accent(self):
+        self.assertIn("NSGraphicsContext(cgContext: cg, flipped: true)", cardrender._SWIFT_CARD_SRC)
+        import sys
+        if sys.platform == "darwin" and os.path.isfile("/usr/bin/swift"):
+            png = cardrender.render_card_png(
+                title="正向测试标题",
+                items=["第一行内容"],
+                theme="dark",
+            )
+            self.assertIsNotNone(png)
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                tf.write(png)
+                png_path = tf.name
+            try:
+                import subprocess
+                probe = (
+                    "import AppKit\n"
+                    "let rep = NSBitmapImageRep(data: NSImage(contentsOfFile: CommandLine.arguments[1])!.tiffRepresentation!)!\n"
+                    "let t = rep.colorAt(x: 80, y: 38)!\n"
+                    "let b = rep.colorAt(x: 80, y: rep.pixelsHigh - 38)!\n"
+                    "print(Int(t.greenComponent*255), Int(b.greenComponent*255))\n"
+                )
+                out = subprocess.check_output(["/usr/bin/swift", "-e", probe, png_path], text=True).strip()
+                top_g, bot_g = [int(x) for x in out.split()]
+                self.assertGreater(top_g, 140, f"顶部绿色点缀条应位于上方: {out}")
+                self.assertLess(bot_g, 60, f"底部不应出现倒置的绿色点缀条: {out}")
+            finally:
+                os.unlink(png_path)
+
+    def test_imageindex_backfill_uses_onebot_image_dirs(self):
+        from botlib import imageindex
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_log = os.path.join(tmp, "macos.log")
+            with open(fake_log, "w", encoding="utf-8") as f:
+                f.write("")
+            prev = imageindex._LAST_BACKFILL
+            imageindex._LAST_BACKFILL = 0
+            try:
+                # 确认真实走到 onebot_image_dirs() 分支且不再抛 ImportError
+                res = imageindex.backfill({"state_dir": tmp, "onebot_log": fake_log})
+                self.assertEqual(res, 0)
+            finally:
+                imageindex._LAST_BACKFILL = prev
+
 
 if __name__ == "__main__":
     unittest.main()

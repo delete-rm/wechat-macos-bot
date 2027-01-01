@@ -168,13 +168,13 @@ guard let rep = NSBitmapImageRep(
     bitsPerPixel: 0
 ) else { exit(3) }
 
-NSGraphicsContext.saveGraphicsState()
-let ctx = NSGraphicsContext(bitmapImageRep: rep)!
-NSGraphicsContext.current = ctx
-let cg = ctx.cgContext
-// Flip coordinate system to top-down for clean layout
+guard let baseCtx = NSGraphicsContext(bitmapImageRep: rep) else { exit(3) }
+let cg = baseCtx.cgContext
 cg.translateBy(x: 0, y: height)
 cg.scaleBy(x: 1, y: -1)
+let ctx = NSGraphicsContext(cgContext: cg, flipped: true)
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = ctx
 
 bgCol.setFill()
 NSBezierPath(rect: NSRect(x: 0, y: 0, width: width, height: height)).fill()
