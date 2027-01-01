@@ -1,6 +1,11 @@
-// 主窗口内容：侧边栏 + 顶部栏 + 页面容器。全部原生。
+// 主窗口内容：侧边栏 + 顶部栏 + 页面容器。全部原生，工作区视图常驻缓存实现 0ms 瞬切。
 
 import AppKit
+
+/// 支持原地刷新的常驻工作区协议：切换或点击刷新时不拆视图树，只刷新内部数据。
+protocol RefreshableWorkspace: AnyObject {
+    func refreshWorkspace(silent: Bool)
+}
 
 final class ConsoleView: NSView {
     private let backdrop = BackdropView()
@@ -10,9 +15,9 @@ final class ConsoleView: NSView {
     private let eyebrowLabel = NSTextField(labelWithString: "")
     private let descriptionLabel = NSTextField(labelWithString: "")
     private let statusPill = Pill(text: "连接中", tint: Theme.color("warn"))
-    private let search = NSSearchField()
     private let spacer = NSView()
-    private let toastLabel = NSTextField(labelWithString: "")
+    private let toastBanner = ToastBanner()
+    private let headerDivider = NSView()
     private var currentPage = "home"
     private var store: Store?
     private var toastWork: DispatchWorkItem?
@@ -21,6 +26,14 @@ final class ConsoleView: NSView {
     private var scrollMemory: [String: NSPoint] = [:]
     private var currentScroll: ScrollColumn?
     private var previousPage = "home"
+
+    /// 常驻缓存的工作区（切页仅切 isHidden，0ms 瞬切且完整保留输入内容与滚动位置）
+    private static let cachedWorkspaceIds: Set<String> = [
+        "chats_hub", "brain_hub", "groups_hub", "system_hub", "settings_hub", "tour",
+    ]
+    private var cachedViews: [String: NSView] = [:]
+    private var transientView: NSView?
+    private var activeView: NSView?
 
     override var isFlipped: Bool { false }
 
@@ -36,25 +49,18 @@ final class ConsoleView: NSView {
 
         eyebrowLabel.font = Theme.font(10, .semibold)
         eyebrowLabel.textColor = Theme.color("faint")
-        titleLabel.font = Theme.roundedFont(22, .bold)
+        titleLabel.font = Theme.roundedFont(23, .bold)
         titleLabel.textColor = Theme.color("ink")
-        descriptionLabel.font = Theme.font(11.5)
+        descriptionLabel.font = Theme.font(12)
         descriptionLabel.textColor = Theme.color("muted")
         descriptionLabel.lineBreakMode = .byTruncatingTail
 
         let titles = NSStackView(views: [eyebrowLabel, titleLabel, descriptionLabel])
         titles.orientation = .vertical
         titles.alignment = .leading
-        titles.spacing = 1
+        titles.spacing = 2
 
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        search.placeholderString = "搜索面板"
-        search.font = Theme.font(11.5)
-        search.controlSize = .small
-        search.target = self
-        search.action = #selector(searchSubmitted)
-        search.widthAnchor.constraint(equalToConstant: 150).isActive = true
-        search.delegate = self
 
         let paletteBtn = ActionButton("⌘K 搜索", target: self, action: #selector(paletteTapped))
         paletteBtn.controlSize = .small
@@ -65,28 +71,26 @@ final class ConsoleView: NSView {
         let headerRow = NSStackView(views: [titles, spacer, paletteBtn, statusPill, refresh])
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
-        headerRow.spacing = 12
-        headerRow.edgeInsets = NSEdgeInsets(top: 16, left: 4, bottom: 10, right: 4)
+        headerRow.spacing = 10
+        headerRow.edgeInsets = NSEdgeInsets(top: 16, left: 4, bottom: 12, right: 4)
+
+        headerDivider.wantsLayer = true
+        headerDivider.layer?.backgroundColor = Theme.resolved(Theme.color("line")).cgColor
+        headerDivider.translatesAutoresizingMaskIntoConstraints = false
 
         contentHost.translatesAutoresizingMaskIntoConstraints = false
 
-        toastLabel.font = Theme.font(11.5, .medium)
-        toastLabel.textColor = Theme.color("ink")
-        toastLabel.alignment = .center
-        toastLabel.wantsLayer = true
-        toastLabel.layer?.cornerRadius = 9
-        toastLabel.layer?.backgroundColor = Theme.color("panelSolid").cgColor
-        toastLabel.isHidden = true
-        toastLabel.translatesAutoresizingMaskIntoConstraints = false
-        toastLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        addSubview(toastLabel)
+        toastBanner.translatesAutoresizingMaskIntoConstraints = false
 
         let main = NSView()
         main.translatesAutoresizingMaskIntoConstraints = false
         main.addSubview(headerRow)
+        main.addSubview(headerDivider)
         main.addSubview(contentHost)
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         addSubview(main)
+        // Toast 必须加在 main 之后，确保永远浮在最顶层不被页面遮挡！
+        addSubview(toastBanner)
 
         NSLayoutConstraint.activate([
             backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -100,26 +104,27 @@ final class ConsoleView: NSView {
             sidebar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
             sidebar.widthAnchor.constraint(equalToConstant: 224),
 
-            main.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 20),
-            // 正文滚动区一直延伸到窗口右缘，滚动条才贴边；
-            // 内容留白交给 ScrollColumn 的右侧 inset。
-            main.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            main.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 22),
+            main.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             main.topAnchor.constraint(equalTo: topAnchor, constant: 34),
             main.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             headerRow.leadingAnchor.constraint(equalTo: main.leadingAnchor),
-            headerRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -26),
+            headerRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
             headerRow.topAnchor.constraint(equalTo: main.topAnchor),
+
+            headerDivider.leadingAnchor.constraint(equalTo: main.leadingAnchor),
+            headerDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
+            headerDivider.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 2),
+            headerDivider.heightAnchor.constraint(equalToConstant: 1),
 
             contentHost.leadingAnchor.constraint(equalTo: main.leadingAnchor),
             contentHost.trailingAnchor.constraint(equalTo: main.trailingAnchor),
-            contentHost.topAnchor.constraint(equalTo: headerRow.bottomAnchor),
+            contentHost.topAnchor.constraint(equalTo: headerDivider.bottomAnchor, constant: 10),
             contentHost.bottomAnchor.constraint(equalTo: main.bottomAnchor),
 
-            toastLabel.centerXAnchor.constraint(equalTo: main.centerXAnchor),
-            toastLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -22),
-            toastLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
-            toastLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
+            toastBanner.centerXAnchor.constraint(equalTo: main.centerXAnchor),
+            toastBanner.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
         ])
 
         sidebar.onSelect = { [weak self] id in self?.show(id) }
@@ -149,6 +154,10 @@ final class ConsoleView: NSView {
 
     func openSettings(filter: String) {
         Pages.pendingSettingsFilter = filter
+        // 带过滤条件打开设置页时丢弃旧缓存，确保搜索框立刻聚焦并应用筛选
+        if let old = cachedViews.removeValue(forKey: "settings_hub") {
+            old.removeFromSuperview()
+        }
         show("settings_hub")
     }
 
@@ -156,8 +165,14 @@ final class ConsoleView: NSView {
         openCommandPalette()
     }
 
+    private func cacheKey(for id: String) -> String {
+        if id == "takeover" || id == "chats" { return "chats_hub" }
+        return id
+    }
+
     func show(_ id: String) {
         guard let store else { return }
+        pendingRefresh?.cancel()
         currentPage = id
         sidebar.select(id, notify: false)
         let item = Navigation.item(id)
@@ -168,36 +183,83 @@ final class ConsoleView: NSView {
         }?.title ?? "工作区").uppercased()
         descriptionLabel.stringValue = PageCopy.describe(id)
 
-        // store.open 完成后会回调 onChange，由 refreshChrome 统一渲染，
-        // 避免「显示 → 请求 → 再显示」的递归。
+        // 先同步 0ms 切到目标视图（已有缓存直接显示，零等待），再后台按需静默拉数
         store.open(id)
+        renderCurrent(rebuildCached: false)
     }
 
-    private func renderCurrent() {
+    private func mountInContentHost(_ view: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
+            view.topAnchor.constraint(equalTo: contentHost.topAnchor),
+            view.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -12),
+        ])
+    }
+
+    private func renderCurrent(rebuildCached: Bool = false) {
         guard let store, !rendering else { return }
         rendering = true
         defer { rendering = false }
         let id = currentPage
+        let key = cacheKey(for: id)
+
         if let previous = currentScroll {
             scrollMemory[previousPage] = previous.scroll.contentView.bounds.origin
         }
+
         let context = PageContext(
             store: store,
             reload: { [weak self] in self?.reloadCurrent() },
             navigate: { [weak self] next in self?.show(next) },
             toast: { [weak self] text, ok in self?.toast(text, ok) }
         )
+
+        if ConsoleView.cachedWorkspaceIds.contains(key) {
+            // 隐藏临时非缓存页
+            if let tv = transientView {
+                tv.removeFromSuperview()
+                transientView = nil
+            }
+            let target: NSView
+            if !rebuildCached, let existing = cachedViews[key] {
+                target = existing
+            } else {
+                if let old = cachedViews.removeValue(forKey: key) {
+                    old.removeFromSuperview()
+                }
+                let built = Pages.build(id, context)
+                mountInContentHost(built)
+                cachedViews[key] = built
+                target = built
+            }
+            for (k, v) in cachedViews {
+                v.isHidden = (k != key)
+            }
+            // 若切往 chats_hub / takeover，0ms 切到对应子 Tab
+            if let hub = target as? ChatsHubView {
+                if id == "takeover" {
+                    hub.selectTab(1)
+                } else if id == "chats" || (id == "chats_hub" && previousPage != "chats_hub" && previousPage != "takeover") {
+                    // 保留用户停在人工接管台时的 Tab 状态；仅显式切入 takeover 时跳到 Tab 1
+                }
+            }
+            activeView = target
+            currentScroll = target as? ScrollColumn
+            previousPage = id
+            return
+        }
+
+        // 非缓存页（如 home、子视图）：隐藏所有常驻工作区，仅替换临时视图
+        for v in cachedViews.values { v.isHidden = true }
+        transientView?.removeFromSuperview()
         let page = Pages.build(id, context)
+        mountInContentHost(page)
+        transientView = page
+        activeView = page
         currentScroll = page as? ScrollColumn
-        contentHost.subviews.forEach { $0.removeFromSuperview() }
-        page.translatesAutoresizingMaskIntoConstraints = false
-        contentHost.addSubview(page)
-        NSLayoutConstraint.activate([
-            page.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
-            page.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
-            page.topAnchor.constraint(equalTo: contentHost.topAnchor),
-            page.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor, constant: -12),
-        ])
         if let remembered = scrollMemory[id], let column = currentScroll {
             column.scroll.contentView.scroll(to: remembered)
             column.scroll.reflectScrolledClipView(column.scroll.contentView)
@@ -213,41 +275,52 @@ final class ConsoleView: NSView {
         let running = flag(bot["running"])
         statusPill.update(running ? "bot 运行中" : "bot 已停止", tint: running ? Theme.color("ok") : Theme.color("warn"))
         sidebar.setStatus(running ? "服务已连接" : "服务已连接 · bot 停止", ok: true)
-        // 合并短时间内的多次回调：一次状态加载可能触发多条 onChange，
-        // 每一条都重建整页会浪费 CPU。
+
+        // 常驻工作区不因后台状态轮询被拆毁重建，彻底消除切页/输入时卡顿与焦点丢失
+        let key = cacheKey(for: currentPage)
+        if ConsoleView.cachedWorkspaceIds.contains(key), cachedViews[key] != nil {
+            return
+        }
+
+        // 合并短时间内的多次回调：一次状态加载可能触发多条 onChange
         pendingRefresh?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.renderCurrent() }
+        let work = DispatchWorkItem { [weak self] in self?.renderCurrent(rebuildCached: false) }
         pendingRefresh = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
     }
 
-    /// 刷新状态与当前页数据；日志页不自动跟着滚动。
+    /// 刷新状态与当前页数据；常驻工作区原地刷新数据不拆视图树。
     private func reloadCurrent() {
         guard let store else { return }
         store.load()
+        let key = cacheKey(for: currentPage)
+        if ConsoleView.cachedWorkspaceIds.contains(key), let existing = cachedViews[key] {
+            if let refreshable = existing as? RefreshableWorkspace {
+                refreshable.refreshWorkspace(silent: false)
+                return
+            }
+            renderCurrent(rebuildCached: true)
+            return
+        }
         if currentPage != "logs" { store.reloadPage() }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        headerDivider.layer?.backgroundColor = Theme.resolved(Theme.color("line")).cgColor
     }
 
     func toast(_ text: String, _ ok: Bool) {
         toastWork?.cancel()
-        toastLabel.stringValue = "  \(text)  "
-        toastLabel.textColor = ok ? Theme.color("ink") : Theme.color("bad")
-        toastLabel.isHidden = false
-        let work = DispatchWorkItem { [weak self] in self?.toastLabel.isHidden = true }
+        toastBanner.show(text, ok: ok)
+        let work = DispatchWorkItem { [weak self] in self?.toastBanner.isHidden = true }
         toastWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8, execute: work)
     }
 
     @objc private func refreshTapped() {
         reloadCurrent()
-        toast("已刷新", true)
-    }
-
-    @objc private func searchSubmitted() {
-        sidebar.filter(search.stringValue)
-        if let hit = sidebar.bestMatch(search.stringValue) {
-            show(hit)
-        }
+        toast("已刷新当前工作区", true)
     }
 
     func reload() {
@@ -260,18 +333,13 @@ final class ConsoleView: NSView {
     }
 }
 
-extension ConsoleView: NSSearchFieldDelegate {
-    func controlTextDidChange(_ notification: Notification) {
-        sidebar.filter(search.stringValue)
-    }
-}
-
 enum PageCopy {
     static func describe(_ id: String) -> String {
         switch id {
         case "home": return "5 步新手上手引导、三灯状态、一键场景预设与待审副驾草稿"
         case "tour": return "从零上手的交互式教程、6 大常用操作与快捷键速查"
-        case "chats_hub": return "双栏实时会话、撤回原话抢救、上下文透视与时间轴"
+        case "chats_hub": return "双栏实时会话、人工介入快捷回复、撤回原话抢救与时间轴"
+        case "takeover": return "选定会话一键暂停 AI、自定义快捷回复并直接人工发进微信"
         case "brain_hub": return "记忆大脑、私人人物图谱、可视化表情包纠错馆与知识库"
         case "groups_hub": return "21 项群聊能力收纳台：简报日报、洞察待办、群务投票与规则"
         case "system_hub": return "一键部署、可过滤实时日志、偏移与 MCP、用量与配置体检"

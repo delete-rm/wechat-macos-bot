@@ -102,6 +102,7 @@ RUNTIME_DATA_FILES = (
     "notice.json",
     "copilot_drafts.json",
     "remote_approvals.json",
+    "quick_replies.json",
 )
 
 MARKET_INDEX_URL = (

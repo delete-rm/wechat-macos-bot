@@ -3,8 +3,8 @@
 import AppKit
 
 enum Workspaces {
-    static func chatsHub(_ context: PageContext) -> NSView {
-        ChatsHubView(context: context)
+    static func chatsHub(_ context: PageContext, initialTab: Int = 0) -> NSView {
+        ChatsHubView(context: context, initialTab: initialTab)
     }
 
     static func brainHub(_ context: PageContext, initialTab: Int = 0) -> NSView {
@@ -79,16 +79,37 @@ private final class WorkspacePillButton: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
         ])
-        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped)))
         applyStyle()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        var inside = true
+        let hit = bounds.insetBy(dx: -6, dy: -6)
+        if let win = window {
+            while let next = win.nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                until: .distantFuture,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                inside = hit.contains(convert(next.locationInWindow, from: nil))
+                if next.type == .leftMouseUp { break }
+            }
+        }
+        if inside { onClick?() }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -349,27 +370,34 @@ private enum WorkspaceUtil {
 
 // MARK: - 1. 会话工作台（ChatsHub + 双栏实时会话）
 
-private final class ChatsHubView: NSView {
+final class ChatsHubView: NSView, RefreshableWorkspace {
     private let context: PageContext
-    private let segmented: NSSegmentedControl
+    private let segmented: SegmentedTabBar
     private let bodyHost = NSView()
     private var splitView: ChatsSplitWorkspaceView?
+    private var takeoverView: HumanTakeoverView?
     private var tabRequestToken = 0
 
-    init(context: PageContext) {
+    func selectTab(_ index: Int) {
+        segmented.select(index, notify: true)
+    }
+
+    func refreshWorkspace(silent: Bool) {
+        reloadActiveTab()
+    }
+
+    init(context: PageContext, initialTab: Int = 0) {
         self.context = context
-        self.segmented = NSSegmentedControl(
-            labels: ["实时会话（双栏）", "撤回拦截", "上下文透视", "时间轴"],
-            trackingMode: .selectOne,
-            target: nil,
-            action: nil
+        let clamped = max(0, min(4, initialTab))
+        self.segmented = SegmentedTabBar(
+            labels: ["实时会话（双栏）", "人工介入 · 快捷回复", "撤回拦截", "上下文透视", "时间轴"],
+            selected: clamped
         )
         super.init(frame: .zero)
 
-        segmented.selectedSegment = 0
-        segmented.controlSize = .regular
-        segmented.target = self
-        segmented.action = #selector(tabChanged)
+        segmented.onSelect = { [weak self] idx in
+            self?.renderTab(idx)
+        }
 
         let refreshBtn = makeButton("刷新当前页", small: true) { [weak self] in
             self?.reloadActiveTab()
@@ -396,7 +424,7 @@ private final class ChatsHubView: NSView {
             bodyHost.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
-        renderTab(0)
+        renderTab(clamped)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -409,21 +437,34 @@ private final class ChatsHubView: NSView {
         let idx = segmented.selectedSegment
         if idx == 0 {
             splitView?.reloadChats()
+        } else if idx == 1 {
+            takeoverView?.loadTakeoverState(preserveSelection: true)
         } else {
             renderTab(idx)
         }
     }
 
     private func host(_ child: NSView) {
-        bodyHost.subviews.forEach { $0.removeFromSuperview() }
-        child.translatesAutoresizingMaskIntoConstraints = false
-        bodyHost.addSubview(child)
-        NSLayoutConstraint.activate([
-            child.leadingAnchor.constraint(equalTo: bodyHost.leadingAnchor),
-            child.trailingAnchor.constraint(equalTo: bodyHost.trailingAnchor),
-            child.topAnchor.constraint(equalTo: bodyHost.topAnchor),
-            child.bottomAnchor.constraint(equalTo: bodyHost.bottomAnchor),
-        ])
+        if child.superview !== bodyHost {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            bodyHost.addSubview(child)
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: bodyHost.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: bodyHost.trailingAnchor),
+                child.topAnchor.constraint(equalTo: bodyHost.topAnchor),
+                child.bottomAnchor.constraint(equalTo: bodyHost.bottomAnchor),
+            ])
+        }
+        for sub in bodyHost.subviews {
+            if sub === child {
+                sub.isHidden = false
+            } else if sub === splitView || sub === takeoverView {
+                // 保留实时会话与人工接管台常驻，0ms 瞬切不丢草稿和滚动位置
+                sub.isHidden = true
+            } else {
+                sub.removeFromSuperview()
+            }
+        }
     }
 
     private func renderTab(_ index: Int) {
@@ -437,14 +478,25 @@ private final class ChatsHubView: NSView {
             return
         }
 
+        if index == 1 {
+            let isNew = (takeoverView == nil)
+            let tv = takeoverView ?? HumanTakeoverView(context: context)
+            takeoverView = tv
+            host(tv)
+            if !isNew {
+                tv.loadTakeoverState(preserveSelection: true)
+            }
+            return
+        }
+
         let column = ScrollColumn()
-        let titles = ["实时会话", "撤回拦截", "上下文透视", "时间轴"]
+        let titles = ["实时会话", "人工介入 · 快捷回复", "撤回拦截", "上下文透视", "时间轴"]
         let title = titles[max(0, min(index, titles.count - 1))]
         column.set([WorkspaceUtil.loadingCard(title: title)])
         host(column)
 
         switch index {
-        case 1:
+        case 2:
             context.store.api.get("/api/replay") { [weak self, weak column] result in
                 guard let self, let column, self.tabRequestToken == token else { return }
                 switch result {
@@ -457,7 +509,7 @@ private final class ChatsHubView: NSView {
                 }
                 WorkspaceUtil.refreshScroll(column)
             }
-        case 2:
+        case 3:
             context.store.api.get("/api/trace") { [weak self, weak column] result in
                 guard let self, let column, self.tabRequestToken == token else { return }
                 switch result {
@@ -1008,25 +1060,22 @@ private final class ChatMessageRowView: NSView {
 
 private final class BrainHubView: NSView {
     private let context: PageContext
-    private let segmented: NSSegmentedControl
+    private let segmented: SegmentedTabBar
     private let bodyHost = NSView()
     private var tabRequestToken = 0
 
     init(context: PageContext, initialTab: Int) {
         self.context = context
-        self.segmented = NSSegmentedControl(
+        let clamped = max(0, min(4, initialTab))
+        self.segmented = SegmentedTabBar(
             labels: ["记忆大脑", "人物图谱", "表情包纠错馆", "知识库与链接", "文档与语音"],
-            trackingMode: .selectOne,
-            target: nil,
-            action: nil
+            selected: clamped
         )
         super.init(frame: .zero)
 
-        let clamped = max(0, min(4, initialTab))
-        segmented.selectedSegment = clamped
-        segmented.controlSize = .regular
-        segmented.target = self
-        segmented.action = #selector(tabChanged)
+        segmented.onSelect = { [weak self] idx in
+            self?.renderTab(idx)
+        }
 
         let refreshBtn = makeButton("刷新", small: true) { [weak self] in
             guard let self else { return }
@@ -1650,7 +1699,7 @@ private final class GroupsHubView: NSView {
     ]
 
     private let context: PageContext
-    private let categorySegment: NSSegmentedControl
+    private let categorySegment: SegmentedTabBar
     private let toolPillBar = NSStackView()
     private let contentColumn = ScrollColumn()
     private var pillButtons: [String: WorkspacePillButton] = [:]
@@ -1660,11 +1709,9 @@ private final class GroupsHubView: NSView {
 
     init(context: PageContext, initialSubpage: String?) {
         self.context = context
-        self.categorySegment = NSSegmentedControl(
+        self.categorySegment = SegmentedTabBar(
             labels: GroupsHubView.categories.map(\.title),
-            trackingMode: .selectOne,
-            target: nil,
-            action: nil
+            selected: 0
         )
         super.init(frame: .zero)
 
@@ -1677,10 +1724,10 @@ private final class GroupsHubView: NSView {
             activeToolId = GroupsHubView.categories[0].tools[0].id
         }
 
-        categorySegment.selectedSegment = activeCategoryIndex
-        categorySegment.controlSize = .regular
-        categorySegment.target = self
-        categorySegment.action = #selector(categoryChanged)
+        categorySegment.select(activeCategoryIndex, notify: false)
+        categorySegment.onSelect = { [weak self] _ in
+            self?.categoryChanged()
+        }
 
         let refreshBtn = makeButton("刷新", small: true) { [weak self] in
             guard let self else { return }
@@ -1839,25 +1886,22 @@ private final class GroupsHubView: NSView {
 
 private final class SystemHubView: NSView {
     private let context: PageContext
-    private let segmented: NSSegmentedControl
+    private let segmented: SegmentedTabBar
     private let bodyHost = NSView()
     private var tabRequestToken = 0
 
     init(context: PageContext, initialTab: Int) {
         self.context = context
-        self.segmented = NSSegmentedControl(
+        let clamped = max(0, min(4, initialTab))
+        self.segmented = SegmentedTabBar(
             labels: ["运行与部署", "实时日志", "偏移与 MCP", "用量与花费", "体检与备份"],
-            trackingMode: .selectOne,
-            target: nil,
-            action: nil
+            selected: clamped
         )
         super.init(frame: .zero)
 
-        let clamped = max(0, min(4, initialTab))
-        segmented.selectedSegment = clamped
-        segmented.controlSize = .regular
-        segmented.target = self
-        segmented.action = #selector(tabChanged)
+        segmented.onSelect = { [weak self] idx in
+            self?.renderTab(idx)
+        }
 
         let refreshBtn = makeButton("刷新", small: true) { [weak self] in
             guard let self else { return }

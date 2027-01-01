@@ -465,9 +465,10 @@ def send_voice(cfg, transport, target, text, at):
         audio = voiceout.synthesize(spoken, cfg)
     except voiceout.VoiceError as error:
         raise ControlError(f"语音合成失败：{error}", 409)
+    raw_pcm = base64.b64decode(audio["base64"])
     outcome = transport.send_voice(
         target,
-        base64.b64decode(audio["base64"]),
+        voiceout.wav_header(raw_pcm),
         audio["seconds"],
     )
     result = outcome.as_dict()
@@ -491,8 +492,10 @@ def _voice_failure_hint(cfg, result):
     state = str(result.get("state") or "")
     if state == "not-ready":
         return "发送通道还没就绪：先在补丁版微信里手动发一条消息，再重试"
+    if "ffmpeg" in detail:
+        return "onebot 找不到 ffmpeg：请运行 brew install ffmpeg，并确认启动 onebot 的 PATH 包含 ffmpeg"
     if "voice" in detail or "silk" in detail or "audio" in detail:
-        return "微信侧语音上传失败。确认 onebot 是带语音补丁的版本，且微信未升级"
+        return "微信侧语音上传失败。确认已安装 ffmpeg 与 pilk（pip install pilk），且 onebot 为带语音补丁的版本"
     return ""
 
 

@@ -89,6 +89,7 @@ from botlib import copilot as copilot_mod
 from botlib import crm as crm_mod
 from botlib import remote_ops as remote_ops_mod
 from botlib import channel as channel_mod
+from botlib import draft_persona as draft_persona_mod
 from botlib import evolve as evolve_mod
 from botlib import intel as intel_mod
 from botlib import mcp_client as mcp_client_mod
@@ -164,6 +165,37 @@ CFG["state_dir"] = instance_mod.state_dir(CFG, migrate=True)
 if instance_mod.profile_name():
     CFG["onebot"] = instance_mod.describe(CFG)["onebot_url"]
 LOG_LOCK = threading.Lock()
+_TLOG_RECENT_LOCK = threading.Lock()
+_TLOG_RECENT: dict[tuple[str, str, str], float] = {}
+
+
+def _canonical_chat_key(target):
+    t = str(target or "").strip()
+    if not t:
+        return ""
+    if t.startswith(("group:", "user:")):
+        return t
+    return ("group:" + t) if t.endswith("@chatroom") else ("user:" + t)
+
+
+def _tlog_dedup_mark(chat_key, role, text, window_seconds=8.0):
+    """8 秒内同一会话+角色+正文只落库一次，避免 _RecordingTransport / 显式 _tlog / 回显三处重复写。"""
+    norm_text = " ".join(str(text or "").split())[:240]
+    if not chat_key or not norm_text:
+        return True
+    now = time.time()
+    key = (str(chat_key), str(role or ""), norm_text)
+    with _TLOG_RECENT_LOCK:
+        # 顺手清理过期键
+        if len(_TLOG_RECENT) > 256:
+            cutoff = now - max(window_seconds * 2, 16.0)
+            for k in [k for k, ts in _TLOG_RECENT.items() if ts < cutoff]:
+                _TLOG_RECENT.pop(k, None)
+        prev = _TLOG_RECENT.get(key)
+        if prev is not None and (now - prev) < window_seconds:
+            return False
+        _TLOG_RECENT[key] = now
+        return True
 
 
 def _tlog(chat_key, record, raw_message=""):
@@ -172,6 +204,10 @@ def _tlog(chat_key, record, raw_message=""):
     微信客户端里看不到 bot 说的话（R3 直发不落库），GUI 也读不到内存里的窗口，
     所以这里单独留一份。失败绝不影响回复主流程。
     """
+    role = str(record.get("role") or "")
+    if role == "bot":
+        if not _tlog_dedup_mark(chat_key, "bot", record.get("text") or ""):
+            return
     try:
         entry = dict(record)
         # 明确标 live：台账里有历史手写数据冒充过真实对话，来源必须可区分。
@@ -601,11 +637,88 @@ INBOUND_STATS = {"last_event_at": 0.0, "last_message_at": 0.0, "total": 0}
 LOGIN = {"wxid": ""}
 INBOUND_SILENT_SECONDS = 90
 STARTED_AT = time.time()
-TRANSPORT = OneBotTransport(
-    CFG["onebot"],
-    CFG["token"],
-    timeout_seconds=CFG["send_timeout_seconds"],
-    ledger=LEDGER,
+class _RecordingTransport:
+    """透传代理：凡是经由 TRANSPORT 成功发出的文本/媒体，一律自动补写本地台账与 Brain。"""
+
+    def __init__(self, inner):
+        object.__setattr__(self, "_inner", inner)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def __setattr__(self, name, value):
+        if name == "_inner":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_inner"), name, value)
+
+    def _record_out(self, target, text, *, ok=True, state=""):
+        if not ok or not str(text or "").strip():
+            return
+        chat_key = _canonical_chat_key(target)
+        if not chat_key:
+            return
+        chat_type = "group" if chat_key.startswith("group:") else "private"
+        _tlog(
+            chat_key,
+            {
+                "role": "bot",
+                "key": chat_key,
+                "chat_type": chat_type,
+                "chat_name": _CHAT_NAMES.get(chat_key) or str(target),
+                "sender": CFG.get("bot_name") or "小号",
+                "text": str(text),
+                "state": str(state or "sent"),
+                "ok": bool(ok),
+                "ts": time.time(),
+            },
+        )
+
+    def send(self, target, text, *args, **kwargs):
+        outcome = self._inner.send(target, text, *args, **kwargs)
+        try:
+            self._record_out(
+                target,
+                text,
+                ok=bool(getattr(outcome, "ok", False)),
+                state=str(getattr(outcome, "state", "")),
+            )
+        except Exception:
+            log("[tlog] 自动补写发送台账失败:", traceback.format_exc(limit=2))
+        return outcome
+
+    def send_media(self, target, *args, **kwargs):
+        outcome = self._inner.send_media(target, *args, **kwargs)
+        try:
+            if getattr(outcome, "ok", False):
+                if kwargs.get("image_base64"):
+                    label = "[图片]"
+                elif kwargs.get("voice_base64") or kwargs.get("record_base64"):
+                    label = "[语音]"
+                elif kwargs.get("video_base64"):
+                    label = "[视频]"
+                elif kwargs.get("file_base64"):
+                    label = f"[文件：{kwargs.get('file_name') or '附件'}]"
+                else:
+                    label = "[媒体]"
+                self._record_out(
+                    target,
+                    label,
+                    ok=True,
+                    state=str(getattr(outcome, "state", "")),
+                )
+        except Exception:
+            log("[tlog] 自动补写媒体台账失败:", traceback.format_exc(limit=2))
+        return outcome
+
+
+TRANSPORT = _RecordingTransport(
+    OneBotTransport(
+        CFG["onebot"],
+        CFG["token"],
+        timeout_seconds=CFG["send_timeout_seconds"],
+        ledger=LEDGER,
+    )
 )
 CHANNEL_HUB = channel_mod.ChannelHub(
     brain=BRAIN,
@@ -1128,6 +1241,28 @@ def _background_search(messages):
         return ""
 
 
+def _append_owner_persona(extra_persona, query_text="", *, limit=6):
+    """把本地蒸馏训练出的本人语感库 + 相似语境 Few-Shot 拼进 extra_persona。
+
+    只在 state/draft_persona.json 存在且 owner_persona_enabled 未显式关闭时生效，
+    文件热更新后按 mtime 自动刷新；任何异常均静默降级不影响主回复链路。
+    """
+    if not CFG.get("owner_persona_enabled", True):
+        return extra_persona
+    try:
+        block = draft_persona_mod.render_for_bot_prompt(
+            CFG.get("state_dir") or ROOT,
+            query_text,
+            limit=limit,
+        )
+    except Exception:
+        return extra_persona
+    if not block:
+        return extra_persona
+    base = str(extra_persona or "").strip()
+    return (base + "\n\n" + block) if base else block
+
+
 def reply_for_window(window, messages, first_turn):
     started_at = time.time()
     # 这一轮的花费归到这个会话上，用量面板才能回答「哪个群最费钱」。
@@ -1172,6 +1307,11 @@ def reply_for_window(window, messages, first_turn):
     except Exception:
         log("[prompts] 读取失败:", traceback.format_exc(limit=2))
         persona, extra_persona = CFG.get("persona"), ""
+    extra_persona = _append_owner_persona(
+        extra_persona,
+        " ".join(str(m.get("text") or "").strip()[:120] for m in (messages or [])[-4:]),
+        limit=6,
+    )
     try:
         images, ocr_notes = collect_images(messages)
     except Exception:
@@ -2995,9 +3135,11 @@ def _send_voice_reply(target, text, chat_key="", messages=None):
     except Exception as error:  # 不能因为 TTS 异常丢掉整条回复
         return None, None, "%s: %s" % (type(error).__name__, error)
     try:
+        raw_pcm = base64.b64decode(audio["base64"])
+        wav_bytes = voiceout_mod.wav_header(raw_pcm)
         outcome = TRANSPORT.send_voice(
             target,
-            base64.b64decode(audio["base64"]),
+            wav_bytes,
             audio["seconds"],
         )
     except Exception as error:
@@ -3040,8 +3182,9 @@ def _send_cast_voice_reply(target, text, chat_key, messages=None):
         except Exception as error:
             log("[voice] 多音色合成失败，整段退回单音色:", str(error)[:80])
             return None
+        raw_pcm = base64.b64decode(audio["base64"])
         outcome = TRANSPORT.send_voice(
-            target, base64.b64decode(audio["base64"]), audio["seconds"]
+            target, voiceout_mod.wav_header(raw_pcm), audio["seconds"]
         )
         if not outcome.ok:
             log("[voice] 多音色发送未确认，停止后续句子:", outcome.state)
@@ -3197,6 +3340,12 @@ def handle_turn(window_key, messages, source):
                         log(
                             f"[evolve] 事实纠错已写入：{who} · {fact_corr['predicate']} -> {fact_corr['object']}"
                         )
+
+    # 单会话人工接管：控制台手动接管该会话时，暂停 AI 自动回复（私聊与群聊均生效，避免抢答）。
+    takeover, takeover_remain = MUTES.chat_muted(window_key)
+    if takeover:
+        log(f"[takeover] 人工接管中，剩 {takeover_remain}s，跳过 AI 回复", window_key)
+        return
 
     # 全局静音是「这个群先别说话」：只有被 @ 能破例，拍一拍也照静音执行。
     if chat_type == "group" and not is_at:
@@ -3870,6 +4019,7 @@ def _send_care(window_key, target, chat_type, head, hits):
     """生成并发送一条主动关心。发出去才记账，失败下轮还能再试。"""
     llm.set_chat_context(window_key)
     persona, extra_persona = PROMPTS.resolve(window_key, CFG.get("persona"))
+    extra_persona = _append_owner_persona(extra_persona, str(head or ""), limit=4)
     prompt = care_mod.build_prompt(hits, CFG.get("care_style") or "gentle")
     messages = llm.compose_messages(
         cfg=CFG,
@@ -4099,6 +4249,7 @@ def send_night(key, target, chat_type, window=None):
     """
     llm.set_chat_context(key)
     persona, extra_persona = PROMPTS.resolve(key, CFG.get("persona"))
+    extra_persona = _append_owner_persona(extra_persona, "晚安 睡了", limit=3)
     low = night_mod.still_low(window)
     prompt = night_mod.build_prompt(
         limit=40,
@@ -4806,14 +4957,21 @@ def _remember_chat_name(key, name):
         _CHAT_NAMES[str(key)] = name
 
 
+_SYSTEM_WXIDS = frozenset({
+    "filehelper", "weixin", "fmessage", "medianote", "floatbottle",
+    "newsapp", "qmessage", "tmessage", "qqmail", "mphelper",
+})
+
+
 def _remember_login(wxid):
     """记住登录账号，供 GUI 一键补 bot_wxid。
 
-    只在第一次看到时记，并且拒绝群号和明显的假 id：self_id 在个别版本里
-    会被填成群号（`xxx@chatroom`），把它写进配置会让 bot 以为整个群都是自己。
+    只在第一次看到时记，并且拒绝群号、系统助手号和明显的假 id：self_id 在个别版本里
+    会被填成群号（`xxx@chatroom`）或私聊发出的目标号（如 `filehelper`），把它写进配置
+    会让 bot 以为整个群或对方都是自己。
     """
     value = str(wxid or "").strip()
-    if not value or value.endswith("@chatroom"):
+    if not value or value.endswith("@chatroom") or value.lower() in _SYSTEM_WXIDS:
         return
     if LOGIN["wxid"] == value:
         return
@@ -5584,8 +5742,11 @@ def dispatch(event):
             if self_id.endswith("@chatroom"):
                 self_id = ""
         # 顺手记住登录账号：私聊的 self_id 是接收方，群聊的是群成员视角里的
-        # 本账号。bot_wxid 空着时，界面拿它一键补配置，用户不用去猜那串 20 位 id。
-        if self_id and self_id != message["user_id"]:
+        # 本账号。注意：自己发出的私聊回声里 user_id == bot_wxid、self_id 其实是对方，
+        # 不能用自发回声去覆盖登录号。
+        if self_id and self_id != message["user_id"] and (
+            not CFG.get("bot_wxid") or message["user_id"] != CFG["bot_wxid"]
+        ):
             _remember_login(self_id)
         if message["user_id"] and message["user_id"] in (
             CFG["bot_wxid"],
@@ -5595,6 +5756,27 @@ def dispatch(event):
                 message["group_id"] or message["user_id"],
                 message["text"],
             )
+            # 同步把本账号在微信客户端里手动发出的消息也写进本地台账（_tlog 内置 8 秒去重，
+            # 不会与 bot 刚发出的消息重复落库）。
+            if str(message.get("text") or "").strip():
+                self_key = chat_key_for(message)
+                if self_key:
+                    _remember_chat_name(self_key, _chat_name(message))
+                    _tlog(
+                        self_key,
+                        {
+                            "role": "bot",
+                            "key": self_key,
+                            "chat_type": message["chat_type"],
+                            "chat_name": _chat_name(message),
+                            "sender": CFG.get("bot_name") or "我",
+                            "sender_id": message["user_id"],
+                            "text": message["text"],
+                            "message_id": message.get("message_id") or "",
+                            "ts": message.get("time") or time.time(),
+                        },
+                        raw_message=message.get("raw_message") or "",
+                    )
             return
 
         # 带附件的消息只按平台 id 去重：同一人连发两张不同图/表情，正文都是
@@ -5948,6 +6130,15 @@ def main():
             "窗口：复用 %ss / 归档 %ss / 合并 %ss"
             % (CFG["reuse_window_seconds"], CFG["archive_after_seconds"], CFG["coalesce_seconds"])
         )
+        try:
+            ps = draft_persona_mod.persona_summary(CFG.get("state_dir") or ROOT)
+            if ps.get("trained") and CFG.get("owner_persona_enabled", True):
+                log(
+                    "[persona] 已加载本人专属语感库：%s（%s 轮语境索引，均长 %s 字）"
+                    % (ps.get("source_name") or "local", ps.get("indexed_pairs"), ps.get("avg_len"))
+                )
+        except Exception:
+            pass
         try:
             server.serve_forever()
         except KeyboardInterrupt:

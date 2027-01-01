@@ -90,14 +90,27 @@ def human(seconds):
 
 
 class MuteBook:
-    """全局静音 + 单群静音，落盘到 state_dir。"""
+    """全局静音 + 单群静音（单会话人工接管），落盘到 state_dir 且跨进程实时同步。"""
 
     def __init__(self, path):
         self.path = str(path)
         self.lock = threading.RLock()
+        self._mtime = -1.0
         self.data = self._load()
 
+    def _file_mtime(self):
+        try:
+            return os.path.getmtime(self.path)
+        except OSError:
+            return -1.0
+
+    def _refresh_locked(self):
+        mt = self._file_mtime()
+        if mt != self._mtime:
+            self.data = self._load()
+
     def _load(self):
+        self._mtime = self._file_mtime()
         try:
             with open(self.path, encoding="utf-8") as handle:
                 data = json.load(handle)
@@ -120,6 +133,7 @@ class MuteBook:
             with open(temp, "w", encoding="utf-8") as handle:
                 json.dump(self.data, handle, ensure_ascii=False, indent=2)
             os.replace(temp, self.path)
+            self._mtime = self._file_mtime()
         except OSError:
             pass
 
@@ -127,6 +141,7 @@ class MuteBook:
         now = time.time() if now is None else float(now)
         until = now + max(60, int(seconds or 0))
         with self.lock:
+            self._refresh_locked()
             if chat_key:
                 self.data["chats"][str(chat_key)] = until
             else:
@@ -141,6 +156,7 @@ class MuteBook:
 
     def unmute(self, chat_key=""):
         with self.lock:
+            self._refresh_locked()
             if chat_key:
                 self.data["chats"].pop(str(chat_key), None)
             else:
@@ -149,10 +165,32 @@ class MuteBook:
             self._save()
         return True
 
+    def chat_muted(self, chat_key, now=None):
+        """只检查该会话是否处于单会话人工接管/静音状态（不含全局静音）。"""
+        if not chat_key:
+            return (False, 0)
+        now = time.time() if now is None else float(now)
+        with self.lock:
+            self._refresh_locked()
+            until = float(self.data["chats"].get(str(chat_key)) or 0)
+            return (until > now, max(0, int(until - now)))
+
+    def active_takeovers(self, now=None):
+        """返回所有未过期的单会话接管 {chat_key: remain_seconds}。"""
+        now = time.time() if now is None else float(now)
+        with self.lock:
+            self._refresh_locked()
+            return {
+                key: max(1, int(until - now))
+                for key, until in self.data["chats"].items()
+                if until > now
+            }
+
     def muted(self, chat_key="", now=None):
         """返回 (是否静音, 剩余秒数)。"""
         now = time.time() if now is None else float(now)
         with self.lock:
+            self._refresh_locked()
             until = max(
                 float(self.data.get("global_until") or 0),
                 float(self.data["chats"].get(str(chat_key)) or 0),

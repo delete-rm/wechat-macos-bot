@@ -25,30 +25,25 @@ final class GlassCard: NSView {
     private let captionLabel = NSTextField(labelWithString: "")
     let content = FillStack()
     private let headerRow = NSStackView()
-    private let divider = NSBox()
+    private let divider = NSView()
 
     init(title: String, caption: String = "") {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 16
+        layer?.cornerRadius = 14
         layer?.borderWidth = 1
 
         titleLabel.stringValue = title
-        titleLabel.font = Theme.font(13, .semibold)
+        titleLabel.font = Theme.font(13.5, .semibold)
         titleLabel.textColor = Theme.color("ink")
         captionLabel.stringValue = caption
-        captionLabel.font = Theme.font(11)
+        captionLabel.font = Theme.font(11, .medium)
         captionLabel.textColor = Theme.color("faint")
         captionLabel.alignment = .right
 
-        let dot = Dot(color: Theme.green, size: 7)
-        let head = NSStackView(views: [dot, titleLabel])
-        head.orientation = .horizontal
-        head.alignment = .centerY
-        head.spacing = 8
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        headerRow.addArrangedSubview(head)
+        headerRow.addArrangedSubview(titleLabel)
         headerRow.addArrangedSubview(spacer)
         headerRow.addArrangedSubview(captionLabel)
         headerRow.orientation = .horizontal
@@ -58,31 +53,29 @@ final class GlassCard: NSView {
 
         content.orientation = .vertical
         content.alignment = .width
-        content.spacing = 10
+        content.spacing = 12
         content.translatesAutoresizingMaskIntoConstraints = false
 
-        divider.boxType = .separator
+        divider.wantsLayer = true
         divider.translatesAutoresizingMaskIntoConstraints = false
 
-        // 卡片内部不用嵌套 NSStackView：嵌套的宽度分配在
-        // arrangedSubviews 里不可靠，会把内容挤到右侧。直接约束。
         addSubview(headerRow)
         addSubview(divider)
         addSubview(content)
         NSLayoutConstraint.activate([
-            headerRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
-            headerRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -15),
-            headerRow.topAnchor.constraint(equalTo: topAnchor, constant: 11),
+            headerRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            headerRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            headerRow.topAnchor.constraint(equalTo: topAnchor, constant: 13),
 
-            divider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
+            divider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            divider.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 11),
             divider.heightAnchor.constraint(equalToConstant: 1),
 
-            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -15),
-            content.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 13),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -15),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            content.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 14),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
         ])
         applyColors()
     }
@@ -97,10 +90,16 @@ final class GlassCard: NSView {
     }
 
     private func applyColors() {
-        layer?.backgroundColor = Theme.color("panel").cgColor
-        layer?.borderColor = Theme.color("lineStrong").cgColor
-        titleLabel.textColor = Theme.color("ink")
-        captionLabel.textColor = Theme.color("faint")
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.backgroundColor = Theme.resolved(Theme.color("panel")).cgColor
+        layer?.borderColor = Theme.resolved(Theme.color("lineStrong")).cgColor
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = dark ? 0.22 : 0.055
+        layer?.shadowRadius = dark ? 14 : 10
+        layer?.shadowOffset = NSSize(width: 0, height: -3)
+        divider.layer?.backgroundColor = Theme.resolved(Theme.color("line")).cgColor
+        titleLabel.textColor = Theme.resolved(Theme.color("ink"))
+        captionLabel.textColor = Theme.resolved(Theme.color("faint"))
     }
 
     /// 纵向排列若干行，自动撑满卡片宽度。
@@ -295,30 +294,571 @@ func heading(_ text: String, size: CGFloat = 15, weight: NSFont.Weight = .semibo
     return label
 }
 
-final class ActionButton: NSButton {
+class ActionButton: NSButton {
     enum Kind { case primary, normal, danger }
-    private let kind: Kind
+    private var kind: Kind
+    private var hovered = false
 
-    init(_ title: String, kind: Kind = .normal, target: AnyObject? = nil, action: Selector? = nil) {
-        self.kind = kind
-        super.init(frame: .zero)
-        self.title = title
-        self.target = target
-        self.action = action
-        bezelStyle = .rounded
-        font = Theme.font(12, .medium)
-        controlSize = .regular
-        if #available(macOS 14.0, *) {
-            bezelColor = kind == .primary ? Theme.green : nil
-        }
-        if kind == .primary {
-            contentTintColor = .white
-        } else if kind == .danger {
-            contentTintColor = Theme.color("bad")
+    func setKind(_ next: Kind) {
+        kind = next
+        invalidateIntrinsicContentSize()
+        applyStyle(animated: true)
+    }
+    private var pressed = false
+    private var hoverArea: NSTrackingArea?
+    /// 直接绑定在按钮实例上的点击回调，绝不依赖全局 tag 池，彻底消灭死按钮。
+    var onTap: (() -> Void)?
+
+    override var title: String {
+        didSet {
+            invalidateIntrinsicContentSize()
+            applyStyle()
         }
     }
 
+    override var controlSize: NSControl.ControlSize {
+        didSet {
+            invalidateIntrinsicContentSize()
+            applyStyle()
+        }
+    }
+
+    override var isEnabled: Bool {
+        didSet { applyStyle() }
+    }
+
+    init(
+        _ title: String,
+        kind: Kind = .normal,
+        target: AnyObject? = nil,
+        action: Selector? = nil,
+        onTap: (() -> Void)? = nil
+    ) {
+        self.kind = kind
+        self.onTap = onTap
+        super.init(frame: .zero)
+        isBordered = false
+        focusRingType = .none
+        wantsLayer = true
+        setButtonType(.momentaryPushIn)
+        self.title = title
+        self.target = target
+        self.action = action
+        controlSize = .regular
+        layer?.masksToBounds = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        applyStyle()
+    }
+
     required init?(coder: NSCoder) { fatalError() }
+
+    private var metrics: (height: CGFloat, padX: CGFloat, fontSize: CGFloat, radius: CGFloat) {
+        switch controlSize {
+        case .mini:
+            return (24, 10, 11, 7)
+        case .small:
+            return (28, 12, 11.5, 8)
+        default:
+            return (32, 15, 12.5, 9)
+        }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let m = metrics
+        let f = Theme.font(m.fontSize, kind == .primary ? .semibold : .medium)
+        let textWidth = (title as NSString).size(withAttributes: [.font: f]).width
+        return NSSize(width: ceil(textWidth + m.padX * 2), height: m.height)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if isEnabled {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        applyStyle(animated: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        if !pressed {
+            applyStyle(animated: true)
+        }
+    }
+
+    /// 自主追踪按压与松手：不走 NSCell 的旧式 bezel 追踪循环，避免 attributedTitle
+    /// 刷新导致吞点击；在 NSScrollView 内触控板轻点也 100% 触发。
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        pressed = true
+        applyStyle(animated: false)
+
+        var inside = true
+        let hitBounds = bounds.insetBy(dx: -8, dy: -8)
+        if let win = window {
+            while let next = win.nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                until: .distantFuture,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                let loc = convert(next.locationInWindow, from: nil)
+                inside = hitBounds.contains(loc)
+                if next.type == .leftMouseUp {
+                    break
+                }
+                if pressed != inside {
+                    pressed = inside
+                    applyStyle(animated: false)
+                }
+            }
+        }
+
+        pressed = false
+        applyStyle(animated: true)
+        if inside {
+            fireAction()
+        }
+    }
+
+    override func performClick(_ sender: Any?) {
+        guard isEnabled else { return }
+        fireAction()
+    }
+
+    private func fireAction() {
+        if let onTap {
+            onTap()
+            return
+        }
+        if let action {
+            sendAction(action, to: target)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyStyle()
+    }
+
+    private func isDarkAppearance() -> Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    private func applyStyle(animated: Bool = false) {
+        let m = metrics
+        let dark = isDarkAppearance()
+        let textFont = Theme.font(m.fontSize, kind == .primary ? .semibold : .medium)
+        font = textFont
+
+        let bg: NSColor
+        let border: NSColor
+        let fg: NSColor
+        var shadowOpacity: Float = 0
+        var shadowColor: CGColor = NSColor.clear.cgColor
+
+        switch kind {
+        case .primary:
+            if pressed {
+                bg = dark
+                    ? NSColor(srgbRed: 0.05, green: 0.56, blue: 0.30, alpha: 1)
+                    : NSColor(srgbRed: 0.04, green: 0.50, blue: 0.26, alpha: 1)
+            } else if hovered {
+                bg = dark
+                    ? NSColor(srgbRed: 0.11, green: 0.76, blue: 0.42, alpha: 1)
+                    : NSColor(srgbRed: 0.07, green: 0.68, blue: 0.36, alpha: 1)
+                shadowOpacity = dark ? 0.32 : 0.18
+                shadowColor = Theme.greenDeep.cgColor
+            } else {
+                bg = dark
+                    ? NSColor(srgbRed: 0.08, green: 0.68, blue: 0.37, alpha: 1)
+                    : NSColor(srgbRed: 0.05, green: 0.60, blue: 0.32, alpha: 1)
+                shadowOpacity = dark ? 0.18 : 0.10
+                shadowColor = Theme.greenDeep.cgColor
+            }
+            border = NSColor(white: 1, alpha: hovered ? 0.26 : 0.16)
+            fg = .white
+
+        case .danger:
+            let bad = Theme.resolved(Theme.color("bad"))
+            if pressed {
+                bg = bad.withAlphaComponent(0.28)
+            } else if hovered {
+                bg = bad.withAlphaComponent(0.18)
+            } else {
+                bg = bad.withAlphaComponent(0.10)
+            }
+            border = bad.withAlphaComponent(hovered ? 0.44 : 0.24)
+            fg = bad
+
+        case .normal:
+            if dark {
+                if pressed {
+                    bg = NSColor(white: 1, alpha: 0.04)
+                } else if hovered {
+                    bg = NSColor(white: 1, alpha: 0.115)
+                } else {
+                    bg = NSColor(white: 1, alpha: 0.06)
+                }
+                border = NSColor(white: 1, alpha: hovered ? 0.22 : 0.11)
+            } else {
+                if pressed {
+                    bg = NSColor(white: 0.91, alpha: 1)
+                } else if hovered {
+                    bg = NSColor(white: 1, alpha: 1)
+                } else {
+                    bg = NSColor(white: 0.99, alpha: 0.95)
+                }
+                border = NSColor(white: 0, alpha: hovered ? 0.18 : 0.11)
+                shadowOpacity = 0.04
+                shadowColor = NSColor.black.cgColor
+            }
+            fg = Theme.resolved(Theme.color("ink"))
+        }
+
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineBreakMode = .byTruncatingTail
+        attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: textFont,
+                .foregroundColor: isEnabled ? fg : fg.withAlphaComponent(0.45),
+                .paragraphStyle: para,
+            ]
+        )
+
+        let applyLayer = {
+            self.layer?.cornerRadius = m.radius
+            self.layer?.borderWidth = 1
+            self.layer?.backgroundColor = bg.cgColor
+            self.layer?.borderColor = border.cgColor
+            self.layer?.shadowColor = shadowColor
+            self.layer?.shadowOpacity = self.isEnabled ? shadowOpacity : 0
+            self.layer?.shadowRadius = 6
+            self.layer?.shadowOffset = NSSize(width: 0, height: -2)
+            self.alphaValue = self.isEnabled ? 1.0 : 0.55
+        }
+        if animated {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.11)
+            applyLayer()
+            CATransaction.commit()
+        } else {
+            applyLayer()
+        }
+    }
+}
+
+/// 顶部/底部悬浮提示条（永远在最顶层 Z-order，不会被页面遮挡）。
+final class ToastBanner: NSView {
+    private let dot = Dot(color: Theme.color("ok"), size: 7)
+    private let label = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.borderWidth = 1
+        isHidden = true
+
+        label.font = Theme.font(12, .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 2
+        label.preferredMaxLayoutWidth = 420
+
+        let row = NSStackView(views: [dot, label])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ text: String, ok: Bool) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let accent = Theme.resolved(ok ? Theme.color("ok") : Theme.color("bad"))
+        dot.setColor(accent)
+        label.stringValue = text
+        label.textColor = Theme.resolved(Theme.color("ink"))
+        layer?.backgroundColor = (dark
+            ? NSColor(srgbRed: 0.12, green: 0.14, blue: 0.17, alpha: 0.96)
+            : NSColor(white: 1, alpha: 0.98)
+        ).cgColor
+        layer?.borderColor = accent.withAlphaComponent(0.45).cgColor
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = dark ? 0.45 : 0.16
+        layer?.shadowRadius = 16
+        layer?.shadowOffset = NSSize(width: 0, height: -4)
+        alphaValue = 1
+        isHidden = false
+    }
+}
+
+/// 极简线性进度条（用于新手引导步骤进度）。
+final class LinearProgressBar: NSView {
+    private let fillView = NSView()
+    private var widthConstraint: NSLayoutConstraint?
+    private let ratio: CGFloat
+
+    init(progress: Double) {
+        self.ratio = CGFloat(max(0, min(1, progress)))
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 3
+        layer?.masksToBounds = true
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 6).isActive = true
+
+        fillView.wantsLayer = true
+        fillView.layer?.cornerRadius = 3
+        fillView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(fillView)
+        let w = fillView.widthAnchor.constraint(equalTo: widthAnchor, multiplier: max(0.02, ratio))
+        widthConstraint = w
+        NSLayoutConstraint.activate([
+            fillView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            fillView.topAnchor.constraint(equalTo: topAnchor),
+            fillView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            w,
+        ])
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.backgroundColor = (dark ? NSColor(white: 1, alpha: 0.08) : NSColor(white: 0, alpha: 0.08)).cgColor
+        fillView.layer?.backgroundColor = Theme.resolved(Theme.green).cgColor
+    }
+}
+
+/// 现代毛玻璃分段标签条（替代生硬的系统灰底 NSSegmentedControl）。
+final class SegmentedTabBar: NSView {
+    private let labels: [String]
+    private var buttons: [SegmentedTabButton] = []
+    private let row = NSStackView()
+    var onSelect: ((Int) -> Void)?
+    private(set) var selectedSegment: Int = 0
+
+    init(labels: [String], selected: Int = 0) {
+        self.labels = labels
+        self.selectedSegment = max(0, min(labels.count - 1, selected))
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 1
+
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 3
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+        ])
+
+        for (idx, text) in labels.enumerated() {
+            let btn = SegmentedTabButton(title: text, index: idx) { [weak self] picked in
+                self?.select(picked, notify: true)
+            }
+            buttons.append(btn)
+            row.addArrangedSubview(btn)
+        }
+        setContentHuggingPriority(.required, for: .horizontal)
+        applyChrome()
+        select(self.selectedSegment, notify: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func select(_ index: Int, notify: Bool = false) {
+        guard !buttons.isEmpty else { return }
+        let clamped = max(0, min(buttons.count - 1, index))
+        selectedSegment = clamped
+        for (i, btn) in buttons.enumerated() {
+            btn.setActive(i == clamped)
+        }
+        if notify {
+            onSelect?(clamped)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyChrome()
+        for (i, btn) in buttons.enumerated() {
+            btn.setActive(i == selectedSegment)
+        }
+    }
+
+    private func applyChrome() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.backgroundColor = (dark ? NSColor(white: 1, alpha: 0.045) : NSColor(white: 0, alpha: 0.05)).cgColor
+        layer?.borderColor = Theme.resolved(Theme.color("line")).cgColor
+    }
+}
+
+private final class SegmentedTabButton: NSButton {
+    private let index: Int
+    private let onTap: (Int) -> Void
+    private var active = false
+    private var hovered = false
+    private var hoverArea: NSTrackingArea?
+
+    init(title: String, index: Int, onTap: @escaping (Int) -> Void) {
+        self.index = index
+        self.onTap = onTap
+        super.init(frame: .zero)
+        isBordered = false
+        focusRingType = .none
+        wantsLayer = true
+        self.title = title
+        target = self
+        action = #selector(tapped)
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        layer?.cornerRadius = 7.5
+        applyStyle()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        let f = Theme.font(11.5, active ? .semibold : .medium)
+        let w = (title as NSString).size(withAttributes: [.font: f]).width
+        return NSSize(width: ceil(w + 22), height: 26)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        applyStyle()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        applyStyle()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        var inside = true
+        let hit = bounds.insetBy(dx: -6, dy: -6)
+        if let win = window {
+            while let next = win.nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                until: .distantFuture,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                inside = hit.contains(convert(next.locationInWindow, from: nil))
+                if next.type == .leftMouseUp { break }
+            }
+        }
+        if inside {
+            onTap(index)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyStyle()
+    }
+
+    func setActive(_ flag: Bool) {
+        active = flag
+        invalidateIntrinsicContentSize()
+        applyStyle()
+    }
+
+    @objc private func tapped() {
+        onTap(index)
+    }
+
+    private func applyStyle() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let f = Theme.font(11.5, active ? .semibold : .medium)
+        let fg: NSColor
+        let bg: NSColor
+        let border: NSColor
+
+        if active {
+            fg = dark ? Theme.resolved(Theme.green) : Theme.resolved(Theme.greenDeep)
+            bg = dark
+                ? Theme.greenDeep.withAlphaComponent(0.20)
+                : NSColor(white: 1, alpha: 0.96)
+            border = dark
+                ? Theme.green.withAlphaComponent(0.34)
+                : Theme.greenDeep.withAlphaComponent(0.28)
+        } else {
+            fg = Theme.resolved(hovered ? Theme.color("ink") : Theme.color("muted"))
+            bg = hovered
+                ? (dark ? NSColor(white: 1, alpha: 0.06) : NSColor(white: 0, alpha: 0.05))
+                : .clear
+            border = .clear
+        }
+
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [.font: f, .foregroundColor: fg, .paragraphStyle: para]
+        )
+        layer?.backgroundColor = bg.cgColor
+        layer?.borderWidth = active ? 1 : 0
+        layer?.borderColor = border.cgColor
+    }
 }
 
 /// 竖向滚动容器。

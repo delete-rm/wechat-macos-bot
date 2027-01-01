@@ -1709,6 +1709,41 @@ def read_lifeos():
         },
     ]
 
+    modes = [
+        {
+            "id": "memory_recorder",
+            "title": "记忆记录仪 & 撤回抢救",
+            "badge": "后台静默",
+            "subtitle": "自动归档文字/原图、抢救撤回原话，并持续沉淀人物事实图谱（可与其他模块并行）。",
+            "enabled": bool(cfg.get("brain_enabled", True) and cfg.get("facts_enabled", True)),
+        },
+        {
+            "id": "shadow_copilot",
+            "title": "影子副驾 · 群聊先审后发",
+            "badge": "防社死",
+            "subtitle": "群聊回复先起草多语气草稿送进审批箱，你点一下再发出（与群聊助手并行即走审发）。",
+            "enabled": str(cfg.get("copilot_mode") or "off") != "off",
+        },
+        {
+            "id": "group_assistant",
+            "title": "群聊全能助手",
+            "badge": "多模态",
+            "subtitle": "被 @ 响应 + 动图表情纠错学习 + 群知识库 + 情商守卫 + 高清卡片图直发。",
+            "enabled": bool(cfg.get("reply_group_when_at", False) and cfg.get("evolve_corrections_enabled", True)),
+        },
+        {
+            "id": "privacy_fortress",
+            "title": "铁壁隐私防线",
+            "badge": "强安全",
+            "subtitle": "五层防套话/防注入 + 发模型前脱敏 + 关闭远程运维与高危外部工具（推荐常开）。",
+            "enabled": bool(
+                cfg.get("guard_enabled", True)
+                and cfg.get("privacy_mask", True)
+                and not cfg.get("remote_ops_enabled", False)
+            ),
+        },
+    ]
+
     presets = [
         {
             "id": "quiet",
@@ -1758,6 +1793,7 @@ def read_lifeos():
             "total": len(tutorial_steps),
             "all_ready": done_count == len(tutorial_steps),
         },
+        "modes": modes,
         "presets": presets,
         "firewall": {
             "guard_enabled": bool(cfg.get("guard_enabled", True)),
@@ -1920,6 +1956,84 @@ def lifeos_action(payload):
             "message": f"已切换为「{title}」模式（已自动保存配置）",
         }
 
+    if action == "toggle_mode":
+        mode_id = str(payload.get("mode") or "").strip().lower()
+        cfg = read_config()
+        current_map = {
+            "memory_recorder": bool(cfg.get("brain_enabled", True) and cfg.get("facts_enabled", True)),
+            "shadow_copilot": str(cfg.get("copilot_mode") or "off") != "off",
+            "group_assistant": bool(cfg.get("reply_group_when_at", False) and cfg.get("evolve_corrections_enabled", True)),
+            "privacy_fortress": bool(
+                cfg.get("guard_enabled", True)
+                and cfg.get("privacy_mask", True)
+                and not cfg.get("remote_ops_enabled", False)
+            ),
+        }
+        if mode_id not in current_map:
+            return {"ok": False, "error": f"未知能力模块：{mode_id}"}
+        if "enabled" in payload and payload.get("enabled") is not None:
+            want = bool(payload.get("enabled"))
+        else:
+            want = not current_map[mode_id]
+
+        mode_patches = {
+            "memory_recorder": (
+                "记忆记录仪 & 撤回抢救",
+                {
+                    "brain_enabled": True,
+                    "brain_archive_media": True,
+                    "facts_enabled": True,
+                    "recall_alert": True,
+                } if want else {
+                    "recall_alert": False,
+                    "facts_enabled": False,
+                },
+            ),
+            "shadow_copilot": (
+                "影子副驾 · 群聊先审后发",
+                {
+                    "copilot_mode": "groups",
+                    "copilot_notify_admin": True,
+                    "crm_whisper_enabled": True,
+                } if want else {
+                    "copilot_mode": "off",
+                },
+            ),
+            "group_assistant": (
+                "群聊全能助手",
+                {
+                    "reply_group_when_at": True,
+                    "evolve_corrections_enabled": True,
+                    "card_reply_enabled": True,
+                    "social_eq_enabled": True,
+                    "kb_enabled": True,
+                } if want else {
+                    "reply_group_when_at": False,
+                },
+            ),
+            "privacy_fortress": (
+                "铁壁隐私防线",
+                {
+                    "guard_enabled": True,
+                    "privacy_mask": True,
+                    "remote_ops_enabled": False,
+                    "agent_tools_enabled": False,
+                } if want else {
+                    "privacy_mask": False,
+                },
+            ),
+        }
+        title, patch = mode_patches[mode_id]
+        updated = apply_config(patch)
+        verb = "开启" if want else "关闭"
+        return {
+            "ok": True,
+            "mode": mode_id,
+            "enabled": want,
+            "config": updated,
+            "message": f"已{verb}「{title}」（可与其他模块自由并行）",
+        }
+
     if action == "toggle_mute":
         from botlib import commands as commands_mod
 
@@ -1938,6 +2052,247 @@ def lifeos_action(payload):
         }
 
     return {"ok": False, "error": f"未知动作：{action}"}
+
+
+DEFAULT_QUICK_REPLIES = [
+    {"id": "qr_1", "title": "马上看", "text": "收到，我马上看下。"},
+    {"id": "qr_2", "title": "稍等回复", "text": "好的没问题，稍等我一会儿回复你。"},
+    {"id": "qr_3", "title": "在开会", "text": "我现在在开会，散会后第一时间联系你。"},
+    {"id": "qr_4", "title": "已安排", "text": "收到，这边已经安排处理了，有进展同步你。"},
+    {"id": "qr_5", "title": "抱歉久等", "text": "抱歉久等了，刚看到消息。"},
+    {"id": "qr_6", "title": "先确认", "text": "这个我先核对一下细节，确认完立刻回你。"},
+]
+
+
+def _quick_replies_path():
+    return os.path.join(state_dir(), "quick_replies.json")
+
+
+def _load_quick_replies():
+    path = _quick_replies_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, list) and data:
+            return [
+                {
+                    "id": str(item.get("id") or f"qr_{i}"),
+                    "title": str(item.get("title") or item.get("text") or "")[:16],
+                    "text": str(item.get("text") or "")[:500],
+                }
+                for i, item in enumerate(data)
+                if isinstance(item, dict) and str(item.get("text") or "").strip()
+            ]
+    except (OSError, ValueError):
+        pass
+    return [dict(item) for item in DEFAULT_QUICK_REPLIES]
+
+
+def _save_quick_replies(items):
+    path = _quick_replies_path()
+    os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(items, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+def read_takeover():
+    """读取人工介入与快捷回复工作台状态：会话清单、各会话接管倒计时、快捷回复与专属语感库状态。"""
+    from botlib import commands as commands_mod
+    from botlib import draft_persona as persona_mod
+
+    book = commands_mod.MuteBook(os.path.join(state_dir(), "mute.json"))
+    active = book.active_takeovers()
+    chats = []
+    for item in _chat_index():
+        row = dict(item)
+        key = str(row.get("key") or "")
+        remain = int(active.get(key) or 0)
+        row["takeover"] = remain > 0
+        row["takeover_remain"] = remain
+        chats.append(row)
+    # 人工接管中的会话置顶，方便一眼找到
+    chats.sort(key=lambda r: (0 if r["takeover"] else 1, -(r.get("last_ts") or 0)))
+    return {
+        "ok": True,
+        "chats": chats,
+        "active_count": len(active),
+        "quick_replies": _load_quick_replies(),
+        "persona": persona_mod.persona_summary(state_dir()),
+    }
+
+
+def takeover_action(payload):
+    """处理人工介入与快捷回复动作：send / takeover / release / add_quick / delete_quick。"""
+    from botlib import commands as commands_mod
+
+    action = str((payload or {}).get("action") or "").strip().lower()
+    mute_book = commands_mod.MuteBook(os.path.join(state_dir(), "mute.json"))
+
+    if action == "takeover":
+        chat_key = str(payload.get("chat_key") or "").strip()
+        if not chat_key:
+            return {"ok": False, "error": "请先选择一个会话"}
+        secs = max(60, min(86400, int(payload.get("seconds") or 1800)))
+        mute_book.mute(secs, chat_key=chat_key)
+        return {
+            "ok": True,
+            "chat_key": chat_key,
+            "takeover": True,
+            "remain": secs,
+            "message": f"已人工接管该会话 {secs // 60} 分钟（AI 暂不自动回复）",
+        }
+
+    if action == "release":
+        chat_key = str(payload.get("chat_key") or "").strip()
+        if not chat_key:
+            return {"ok": False, "error": "请先选择一个会话"}
+        mute_book.unmute(chat_key=chat_key)
+        return {
+            "ok": True,
+            "chat_key": chat_key,
+            "takeover": False,
+            "remain": 0,
+            "message": "已交还给 AI 自动托管",
+        }
+
+    if action == "send":
+        chat_key = str(payload.get("chat_key") or "").strip()
+        text = str(payload.get("text") or "").strip()
+        if not chat_key:
+            return {"ok": False, "error": "请先在左侧选择一个会话"}
+        if not text:
+            return {"ok": False, "error": "回复内容不能为空"}
+        target = chat_key.split(":", 1)[1].strip() if chat_key.startswith(("group:", "user:")) else chat_key
+        res = _post_bot_control("/control/send", {"target": target, "text": text}, timeout=20)
+        if not res.get("ok"):
+            return res
+        auto_takeover = bool(payload.get("auto_takeover", True))
+        remain = 0
+        if auto_takeover:
+            secs = max(60, min(86400, int(payload.get("seconds") or 1800)))
+            mute_book.mute(secs, chat_key=chat_key)
+            remain = secs
+        res["chat_key"] = chat_key
+        res["takeover"] = auto_takeover
+        res["remain"] = remain
+        res["message"] = (
+            f"已人工发出并暂停 AI {remain // 60} 分钟"
+            if auto_takeover
+            else "已人工直接发出"
+        )
+        return res
+
+    if action == "add_quick":
+        text = str(payload.get("text") or "").strip()
+        title = str(payload.get("title") or "").strip() or text[:8]
+        if not text:
+            return {"ok": False, "error": "快捷回复内容不能为空"}
+        with _write_lock:
+            items = _load_quick_replies()
+            new_item = {
+                "id": "qr_" + uuid.uuid4().hex[:8],
+                "title": title[:16],
+                "text": text[:500],
+            }
+            items.append(new_item)
+            _save_quick_replies(items)
+        return {"ok": True, "item": new_item, "quick_replies": items, "message": f"已添加快捷回复「{new_item['title']}」"}
+
+    if action == "delete_quick":
+        qid = str(payload.get("id") or "").strip()
+        if not qid:
+            return {"ok": False, "error": "缺少快捷回复 id"}
+        with _write_lock:
+            items = [x for x in _load_quick_replies() if x.get("id") != qid]
+            _save_quick_replies(items)
+        return {"ok": True, "quick_replies": items, "message": "已删除快捷回复"}
+
+    if action == "release_all":
+        active = mute_book.active_takeovers()
+        for ck in list(active.keys()):
+            mute_book.unmute(chat_key=ck)
+        return {
+            "ok": True,
+            "released": len(active),
+            "message": f"已将全部 {len(active)} 个接管会话交还给 AI" if active else "当前没有接管中的会话",
+        }
+
+    if action == "draft":
+        from botlib import draft as draft_mod
+
+        chat_key = str(payload.get("chat_key") or "").strip()
+        if not chat_key:
+            return {"ok": False, "error": "请先在左侧选择一个会话"}
+        tone = str(payload.get("tone") or "self").strip().lower()
+        hint = str(payload.get("hint") or "").strip()
+        avoid = payload.get("avoid") if isinstance(payload.get("avoid"), list) else []
+
+        # 读取最近对话（优先 transcript，空时回落 brain）
+        sdir = state_dir()
+        rows = [
+            r for r in transcript_mod.read(sdir, chat_key, 60)
+            if str(r.get("role") or "") != "skip"
+        ]
+        if not rows:
+            try:
+                brows = brain().recent(chat_key, limit=30)
+                rows = [
+                    {
+                        "ts": r.get("ts"),
+                        "role": r.get("role") or "user",
+                        "sender": r.get("sender") or "",
+                        "text": r.get("text") or "",
+                    }
+                    for r in brows
+                    if str(r.get("role") or "") != "skip"
+                ]
+            except Exception:
+                rows = []
+
+        # 查找会话显示名
+        chat_name = str(payload.get("chat_name") or "").strip()
+        if not chat_name:
+            for item in _chat_index():
+                if str(item.get("key") or "") == chat_key:
+                    chat_name = str(item.get("name") or "")
+                    break
+
+        cfg_obj = config_mod.normalize(read_config(), base_dir=ROOT)
+        return draft_mod.generate_drafts(
+            cfg=cfg_obj,
+            state_dir=sdir,
+            chat_key=chat_key,
+            chat_name=chat_name,
+            recent_rows=rows,
+            tone=tone,
+            hint=hint,
+            avoid=avoid,
+        )
+
+    if action == "train_persona":
+        from botlib import draft_persona as persona_mod
+
+        src_path = str(payload.get("path") or "").strip()
+        if not src_path:
+            return {"ok": False, "error": "请指定蒸馏数据目录或 .jsonl 文件路径"}
+        cfg_obj = config_mod.normalize(read_config(), base_dir=ROOT)
+        res = persona_mod.train_from_dataset(
+            source_path=src_path,
+            state_dir=state_dir(),
+            cfg=cfg_obj,
+            use_llm_distill=bool(payload.get("use_llm_distill", True)),
+        )
+        res["persona"] = persona_mod.persona_summary(state_dir())
+        res["message"] = (
+            f"语感训练完成：索引 {res['indexed_pairs']} 轮对话"
+            f"（均长 {res['avg_len']} 字，耗时 {res['elapsed_ms']}ms）"
+        )
+        return res
+
+    return {"ok": False, "error": f"不支持的 takeover action：{action}"}
 
 
 def _windows_restart_stack():
@@ -3499,6 +3854,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(updates_mod.upgrade_plan(ROOT))
         elif path == "/api/lifeos":
             self._json(read_lifeos())
+        elif path == "/api/takeover":
+            self._json(read_takeover())
         elif path == "/api/stickers":
             self._json(read_stickers())
         elif path == "/api/chats":
@@ -3524,13 +3881,32 @@ class Handler(BaseHTTPRequestHandler):
             if not key:
                 self._json({"ok": False, "error": "缺少 key"}, 400)
             else:
+                cap = max(20, min(1000, limit))
+                rows = [
+                    r for r in transcript_mod.read(state_dir(), key, cap * 2)
+                    if str(r.get("role") or "") != "skip"
+                ][-cap:]
+                if not rows:
+                    try:
+                        brows = brain().recent(key, limit=cap)
+                        rows = [
+                            {
+                                "ts": r.get("ts"),
+                                "role": r.get("role") or "user",
+                                "sender": r.get("sender") or "",
+                                "text": r.get("text") or "",
+                                "source": "brain",
+                            }
+                            for r in brows
+                            if str(r.get("role") or "") != "skip"
+                        ]
+                    except Exception:
+                        rows = []
                 self._json(
                     {
                         "ok": True,
                         "key": key,
-                        "items": transcript_mod.read(
-                            state_dir(), key, max(20, min(1000, limit))
-                        ),
+                        "items": rows,
                     }
                 )
         else:
@@ -3886,6 +4262,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(voiceprint_action(payload))
             elif path == "/api/lifeos/action":
                 result = lifeos_action(payload)
+                self._json(result, 200 if result.get("ok") else 400)
+            elif path == "/api/takeover":
+                result = takeover_action(payload)
                 self._json(result, 200 if result.get("ok") else 400)
             else:
                 self._json({"ok": False, "error": "not found"}, 404)

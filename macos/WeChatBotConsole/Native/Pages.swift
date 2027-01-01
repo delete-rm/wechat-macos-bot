@@ -16,7 +16,8 @@ enum Pages {
         switch id {
         case "home": return HomeWorkspace.home(context)
         case "tour": return HomeWorkspace.tour(context)
-        case "chats_hub": return Workspaces.chatsHub(context)
+        case "chats_hub": return Workspaces.chatsHub(context, initialTab: 0)
+        case "takeover": return Workspaces.chatsHub(context, initialTab: 1)
         case "brain_hub": return Workspaces.brainHub(context)
         case "groups_hub": return Workspaces.groupsHub(context)
         case "system_hub": return Workspaces.systemHub(context)
@@ -1296,12 +1297,7 @@ final class ActionProxy: NSObject {
     }
 
     func bind(_ button: ActionButton, _ action: @escaping () -> Void) -> ActionButton {
-        let tag = nextTag
-        nextTag += 1
-        dynamicHandlers[tag] = action
-        button.tag = tag
-        button.target = self
-        button.action = #selector(runDynamic(_:))
+        button.onTap = action
         return button
     }
 

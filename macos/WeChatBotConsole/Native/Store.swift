@@ -8,6 +8,8 @@ final class Store {
     private(set) var page: JSON?
     private(set) var pageId = ""
     private var pageCache: [String: JSON] = [:]
+    private var pageFetchedAt: [String: Date] = [:]
+    private let pageCacheTTL: TimeInterval = 12.0
     var onChange: (() -> Void)?
 
     init(api: APIClient) {
@@ -42,16 +44,21 @@ final class Store {
         let paths = Store.paths(for: id)
         guard !paths.isEmpty else {
             page = nil
-            onChange?()
             return
         }
-        if !force, pageCache[id] == nil { onChange?() }
+        // 12 秒内已有新鲜缓存且非强制刷新：直接复用，不再重复打后端导致界面卡顿。
+        if !force, let cachedAt = pageFetchedAt[id],
+           pageCache[id] != nil,
+           Date().timeIntervalSince(cachedAt) < pageCacheTTL {
+            return
+        }
         if paths.count == 1 {
             api.get(paths[0]) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .success(let payload):
                     self.pageCache[id] = payload
+                    self.pageFetchedAt[id] = Date()
                     // 只接受当前页的结果，避免快速切换导航时旧响应覆盖新页。
                     if self.pageId == id { self.page = payload }
                 case .failure(let error):
@@ -60,7 +67,7 @@ final class Store {
                     self.pageCache[id] = failure
                     if self.pageId == id { self.page = failure }
                 }
-                self.onChange?()
+                if self.pageId == id { self.onChange?() }
             }
             return
         }
@@ -100,19 +107,20 @@ final class Store {
                 merged["partial_error"] = firstError
             }
             self.pageCache[id] = merged
-            if self.pageId == id { self.page = merged }
-            self.onChange?()
+            self.pageFetchedAt[id] = Date()
+            if self.pageId == id {
+                self.page = merged
+                self.onChange?()
+            }
         }
     }
 
     static func paths(for id: String) -> [String] {
         switch id {
-        case "home", "tour": return ["/api/lifeos"]
-        case "chats_hub": return ["/api/chats"]
-        case "brain_hub": return ["/api/brain", "/api/lifeos", "/api/stickers"]
-        case "groups_hub": return ["/api/digest"]
-        case "system_hub": return ["/api/deploy", "/api/lifeos", "/api/log"]
-        case "settings_hub": return []
+        case "home": return ["/api/lifeos"]
+        // 以下 7 个中心页均自行异步按需加载当前激活 Tab，不在这里做冗余预拉取
+        case "tour", "chats_hub", "takeover", "brain_hub", "groups_hub", "system_hub", "settings_hub":
+            return []
         case "overview": return ["/api/usage", "/api/chats"]
         case "lifeos": return ["/api/lifeos"]
         case "ops": return ["/api/health", "/api/send-status"]

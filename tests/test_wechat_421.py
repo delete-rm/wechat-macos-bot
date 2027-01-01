@@ -142,10 +142,9 @@ class WeChat421ConfigTests(unittest.TestCase):
         script_path = os.path.join(ROOT, "onebot_release", "onebot", "script.js")
         with open(script_path, encoding="utf-8") as fh:
             tmpl = fh.read()
+        _fallback_node = os.path.expanduser("~/tools/nodejs/bin/node")
         node = shutil.which("node") or (
-            "/Users/mac/tools/nodejs/bin/node"
-            if os.path.isfile("/Users/mac/tools/nodejs/bin/node")
-            else ""
+            _fallback_node if os.path.isfile(_fallback_node) else ""
         )
         for name in ("4_2_1_mac.json", "4_1_15_55_r3.json", "4_2_0_12_mac.json", "4_1_10_53_mac.json"):
             with self.subTest(config=name):

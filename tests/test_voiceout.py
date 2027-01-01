@@ -273,7 +273,12 @@ class _FakeTransport:
         self.outcome = outcome or SendOutcome(True, "ok")
 
     def send_voice(self, target, wav_bytes, seconds, confirm_seconds=0.0):
-        self.sent.append({"target": target, "bytes": len(wav_bytes), "seconds": seconds})
+        self.sent.append({
+            "target": target,
+            "bytes": len(wav_bytes),
+            "head": wav_bytes[:12],
+            "seconds": seconds,
+        })
         return self.outcome
 
 
@@ -304,6 +309,10 @@ class ControlVoiceSendTests(unittest.TestCase):
         self.assertEqual(result["kind"], "voice")
         self.assertEqual(result["seconds"], 2.0)
         self.assertEqual(transport.sent[0]["seconds"], 2.0)
+        # 必须带合法 RIFF/WAVE 头，不能把裸 PCM 直接喂给 onebot 的 ffmpeg
+        self.assertTrue(transport.sent[0]["head"].startswith(b"RIFF"))
+        self.assertEqual(transport.sent[0]["head"][8:12], b"WAVE")
+        self.assertEqual(transport.sent[0]["bytes"], 44 + 3200)
 
     def test_voice_rejects_at(self):
         transport = _FakeTransport()

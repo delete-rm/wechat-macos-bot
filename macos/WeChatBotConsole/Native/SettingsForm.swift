@@ -348,16 +348,37 @@ private final class SettingsFilterPill: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
         ])
-        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped)))
         applyStyle()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        var inside = true
+        let hit = bounds.insetBy(dx: -6, dy: -6)
+        if let win = window {
+            while let next = win.nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                until: .distantFuture,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                inside = hit.contains(convert(next.locationInWindow, from: nil))
+                if next.type == .leftMouseUp { break }
+            }
+        }
+        if inside { onClick?() }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

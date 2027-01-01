@@ -4,6 +4,8 @@
 # 所以用环境标记限定平台。macOS 之外的平台会自动跳过这一行。
 frida>=16.0; sys_platform == "darwin"
 Pillow>=10.0
+# 出站语音条 SILK v3 编码（macOS 必需：缺失时 onebot 回退 go-silk 会导致微信里语音气泡显示但无法播放）
+pilk>=0.2.4; sys_platform == "darwin"
 
 # 语音转文字（可选）。不装时 voice_understanding 自动降级为「听不了」。
 # 注意：本项目默认从 vendor/python 加载 sherpa-onnx，而不是从 pip。

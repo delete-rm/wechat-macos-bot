@@ -1,5 +1,26 @@
 # 更新日志
 
+## 0.15.0 · 微信 4.2.1 原生上层发送写库、人工介入与个人语料蒸馏 AI 帮拟、0ms 切页与语音可播修复
+
+全面打通「发消息进微信客户端本地库 + 真人级个人语感 AI 帮拟/自动回复 + 0ms 瞬切桌面端 + 4.2.1 语音条正常播放」四大核心闭环：
+
+### 核心升级
+
+- **微信 4.2.1 Route A 原生上层发送（`4_2_1_mac.json` + `onebot_release/onebot/script.js`）**：
+  - 逆向定位微信 4.2.1 官方非协程异步发送入口 `SendMessagesAsync`（`0x3713328`）与 `std::make_shared<TextMessageData>`（`0x67e298`），通过 ARM64 `x8` 跳板与安全取消标志 `cbBox` 构造并提交原生消息；
+  - 机器人发出的文本直接写入微信本地加密库 `message_0.db`，在补丁版微信里即时渲染绿色气泡；遇 `@提及` 或异常时自动回退 R3 发送；
+  - 同步加固 `bot.py` 的 `_remember_login()`，忽略系统账号与出站回声，避免覆盖机器人真实登录 `wxid`。
+- **人工介入 & 快捷回复工作台 + 真人级 AI 帮拟与个人语料蒸馏引擎（`HumanTakeoverWorkspace.swift` + `botlib/draft.py` + `botlib/draft_persona.py` + `gui/server.py` + `bot.py`）**：
+  - 新增「会话现场 → 人工介入」标签页，支持接管/交还/全部交还、自定义快捷回复增删、4 秒静默聊天流刷新，并在 `bot.py` 引入 `_RecordingTransport` 实现所有出站消息 100% 本地对话落盘；
+  - 新增真人级 AI 帮拟回复：支持 5 种语气预设（像我本人 / 极简一句 / 高情商 / 轻松自然 / 工作得体）、3 候选草稿卡片、去 AI 腔后处理、换一批去重与一键填入微调/直发；
+  - 新增本地私有个人语料蒸馏训练器：支持导入微信发言蒸馏数据集（`*_distill.jsonl` / `*_纯文本.txt`），在 `state/` 内构建字符 2-gram SQLite 倒排索引（2–3ms 实时召回相似历史回合）并提炼《本人语感操作手册》，同时赋能 **AI 帮拟回复** 与 **`bot.py` 实时自动回复**（`owner_persona_enabled`）；私有语料库与手册文件默认全部 `.gitignore`，绝不入库。
+- **Console 2.0 视觉重做与 0ms 页面切换性能重构（`Controls.swift` + `ConsoleView.swift` + `Backdrop.swift` + `Store.swift` + `HomeWorkspace.swift` + `Workspaces.swift`）**：
+  - 重做按钮、胶囊、开关与语义卡片视觉体系，修复死按钮；场景模式升级为 4 张可自由并行组合的独立开关磁贴；
+  - 彻底消除切页卡顿：`ConsoleView` 持久缓存 5 大工作区视图（`isHidden` 瞬切，后台定时刷新不再重建视图树），`BackdropView` 迁至 GPU `CAGradientLayer`，`Store` 清理冗余预拉并增加 12 秒 TTL 缓存。
+- **微信 4.2.1 出站语音播放彻底修复（`bot.py` + `botlib/control.py` + `requirements.txt` + `tests/test_voiceout.py`）**：
+  - 补齐 macOS `pilk>=0.2.4` 官方 SILK v3 编码依赖声明，修复缺失 `pilk` 时 `onebot` 静默回退 `go-silk` 导致语音条只显示气泡却无法播放的问题；
+  - 修复 `bot.py`（单音色 + 多音色）与 `botlib/control.py` 直接发送裸 PCM 缺少 `RIFF/WAVE` 头的缺陷，并补充 `ffmpeg` / `pilk` 故障提示与单测断言。
+
 ## 0.14.0 · WeChatBot Console 2.0：原生 App 体验彻底重构
 
 告别「54 个侧边栏平铺页面、打开不知如何下手」的旧版运维后台，全面重构原生 macOS AppKit 桌面控制台为 **5 大工作区 + 首屏交互式新手教程 + `⌘K` 全局命令面板 + 菜单栏悬浮微工作台**：

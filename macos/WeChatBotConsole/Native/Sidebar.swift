@@ -118,7 +118,7 @@ enum Navigation {
             return "home"
         case "tour":
             return "tour"
-        case "chats_hub", "chats", "recall", "trace", "timeline":
+        case "chats_hub", "takeover", "chats", "recall", "trace", "timeline":
             return "chats_hub"
         case "brain_hub", "memory", "stickers", "knowledge", "facts", "docs", "voice":
             return "brain_hub"
@@ -148,7 +148,7 @@ final class SidebarView: NSView {
     private var groupHeaders: [(view: NSView, ids: [String])] = []
     private let commandButton = CommandPalettePill()
     private let versionLabel = NSTextField(labelWithString: "v—")
-    private let themeControl = NSSegmentedControl(labels: ["浅", "深", "自动"], trackingMode: .selectOne, target: nil, action: nil)
+    private let themeControl = SegmentedTabBar(labels: ["浅", "深", "自动"], selected: 2)
     private var selected = "home"
     private let statusDot = Dot(color: Theme.color("faint"), size: 7)
     private let statusText = NSTextField(labelWithString: "连接中")
@@ -238,12 +238,10 @@ final class SidebarView: NSView {
 
         let restart = ActionButton("重启本地服务", target: self, action: #selector(restartTapped))
         restart.controlSize = .small
-        restart.font = Theme.font(11)
 
-        themeControl.controlSize = .small
-        themeControl.selectedSegment = 2
-        themeControl.target = self
-        themeControl.action = #selector(themeChanged)
+        themeControl.onSelect = { [weak self] idx in
+            self?.applySelectedTheme(idx)
+        }
 
         versionLabel.font = Theme.font(10)
         versionLabel.textColor = Theme.color("faint")
@@ -415,8 +413,8 @@ final class SidebarView: NSView {
     }
 
     func applyTheme() {
-        layer?.backgroundColor = Theme.color("panel").cgColor
-        layer?.borderColor = Theme.color("lineStrong").cgColor
+        layer?.backgroundColor = Theme.resolved(Theme.color("sidebar")).cgColor
+        layer?.borderColor = Theme.resolved(Theme.color("lineStrong")).cgColor
         commandButton.applyTheme()
         for button in buttons.values { button.applyTheme() }
         fade.needsDisplay = true
@@ -476,12 +474,12 @@ final class SidebarView: NSView {
 
     @objc private func restartTapped() { onRestart?() }
 
-    @objc private func themeChanged() {
+    private func applySelectedTheme(_ idx: Int) {
         let map: [NSAppearance.Name] = [.aqua, .darkAqua, .aqua]
-        if themeControl.selectedSegment == 2 {
+        if idx == 2 {
             NSApp.appearance = nil
         } else {
-            NSApp.appearance = NSAppearance(named: map[themeControl.selectedSegment])
+            NSApp.appearance = NSAppearance(named: map[idx])
         }
     }
 }
@@ -535,11 +533,32 @@ private final class CommandPalettePill: NSView {
             row.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
-        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped)))
         applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        var inside = true
+        let hit = bounds.insetBy(dx: -6, dy: -6)
+        if let win = window {
+            while let next = win.nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                until: .distantFuture,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                inside = hit.contains(convert(next.locationInWindow, from: nil))
+                if next.type == .leftMouseUp { break }
+            }
+        }
+        if inside { onClick?() }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -648,11 +667,32 @@ final class SidebarButton: NSView {
             bar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
             bar.widthAnchor.constraint(equalToConstant: 2),
         ])
-        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped)))
         refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        var inside = true
+        let hit = bounds.insetBy(dx: -6, dy: -6)
+        if let win = window {
+            while let next = win.nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                until: .distantFuture,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                inside = hit.contains(convert(next.locationInWindow, from: nil))
+                if next.type == .leftMouseUp { break }
+            }
+        }
+        if inside { onClick?() }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

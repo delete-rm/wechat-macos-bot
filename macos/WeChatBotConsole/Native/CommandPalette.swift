@@ -334,6 +334,15 @@ final class CommandPaletteController: NSObject, NSTextFieldDelegate {
                 run: { postControl("start", fallback: "正在启动核心服务") }
             ),
             CommandEntry(
+                id: "act:takeover",
+                title: "人工介入 · 快捷回复台",
+                subtitle: "暂停指定会话的 AI 自动回复，使用快捷语或手动直发消息进微信",
+                category: "快捷操作",
+                symbol: "hand.raised.fill",
+                keywords: "takeover manual human reply quick 人工 介入 接管 快捷回复 代发",
+                run: { onNavigate("takeover") }
+            ),
+            CommandEntry(
                 id: "act:restart",
                 title: "重启 Bot",
                 subtitle: "重新启动机器人进程并刷新链路状态",

@@ -105,6 +105,7 @@ enum HomeWorkspace {
         bar.alignment = .centerY
         bar.spacing = 8
         card.content.addArrangedSubview(bar)
+        card.content.addArrangedSubview(LinearProgressBar(progress: total > 0 ? Double(completed) / Double(total) : 0))
 
         if !isCollapsed {
             appendChecklistSteps(steps, into: card, context: context)
@@ -198,35 +199,36 @@ enum HomeWorkspace {
         return card
     }
 
-    // MARK: - Card 3: 4 套一键场景预设
+    // MARK: - Card 3: 4 大可并行叠加的核心能力模块
 
     private static func buildPresetsCard(payload: JSON, context: PageContext) -> GlassCard {
-        let serverPresets = list(payload["presets"])
-        let presets = serverPresets.isEmpty ? defaultPresets : serverPresets
+        let serverModes = list(payload["modes"])
+        let modes = serverModes.isEmpty ? defaultModes : serverModes
+        let activeCount = modes.filter { flag($0["enabled"]) }.count
 
         let card = GlassCard(
-            title: "不知道怎么配？点选一套场景模式",
-            caption: "\(presets.count) 套一键预设"
+            title: "核心能力模块 · 支持并行叠加",
+            caption: "已开启 \(activeCount) / \(modes.count) 个"
         )
         card.content.addArrangedSubview(paragraph(
-            "每一套都会一次性自动调好触发规则、影子副驾、记忆沉淀与防套话参数，可随时无损切换。",
+            "每一项都是独立开关，互不冲突——例如可以同时开启「记忆记录仪 + 影子副驾 + 群聊全能助手 + 铁壁隐私防线」。",
             size: 11.5,
             color: Theme.color("muted")
         ))
 
         var index = 0
-        while index < presets.count {
+        while index < modes.count {
             let row = NSStackView()
             row.orientation = .horizontal
             row.alignment = .top
             row.distribution = .fillEqually
-            row.spacing = 10
+            row.spacing = 12
 
-            let left = buildPresetTile(presets[index], context: context)
+            let left = buildModeTile(modes[index], context: context)
             row.addArrangedSubview(left)
 
-            if index + 1 < presets.count {
-                let right = buildPresetTile(presets[index + 1], context: context)
+            if index + 1 < modes.count {
+                let right = buildModeTile(modes[index + 1], context: context)
                 row.addArrangedSubview(right)
                 left.heightAnchor.constraint(equalTo: right.heightAnchor).isActive = true
             } else {
@@ -240,39 +242,43 @@ enum HomeWorkspace {
         return card
     }
 
-    private static func buildPresetTile(_ item: JSON, context: PageContext) -> NSView {
+    private static func buildModeTile(_ item: JSON, context: PageContext) -> NSView {
         let id = str(item["id"])
         let title = str(item["title"])
         let badge = str(item["badge"])
         let subtitle = str(item["subtitle"])
+        let enabled = flag(item["enabled"])
 
-        let badgeTint: NSColor
-        switch badge {
-        case "推荐": badgeTint = Theme.green
-        case "活跃": badgeTint = Theme.color("ok")
-        case "最高安全": badgeTint = Theme.color("warn")
-        default: badgeTint = Theme.color("muted")
-        }
-
-        let buttonKind: ActionButton.Kind = (id == "lifeos" || badge == "推荐") ? .primary : .normal
-        let applyBtn = ActionProxy.shared.bind(ActionButton("一键启用", kind: buttonKind)) {
-            postLifeOSAction(
-                ["action": "apply_preset", "preset": id],
-                fallback: "已切换为「\(title.isEmpty ? id : title)」模式",
-                reloadStore: true,
-                context: context
-            )
-        }
-        applyBtn.controlSize = .small
-        applyBtn.setContentHuggingPriority(.required, for: .horizontal)
-
-        return PresetTile(
+        return ModeToggleTile(
+            id: id,
             title: title.isEmpty ? id : title,
             badge: badge,
-            badgeTint: badgeTint,
             subtitle: subtitle,
-            button: applyBtn
-        )
+            enabled: enabled
+        ) { nextState, tile in
+            tile.setBusy(true)
+            context.store.api.post(
+                "/api/lifeos/action",
+                ["action": "toggle_mode", "mode": id, "enabled": nextState]
+            ) { result in
+                tile.setBusy(false)
+                switch result {
+                case .success(let res):
+                    let finalEnabled = res["enabled"] != nil ? flag(res["enabled"]) : nextState
+                    tile.setEnabledState(finalEnabled)
+                    let msg = str(res["message"])
+                    context.toast(
+                        msg.isEmpty ? "已\(finalEnabled ? "开启" : "关闭")「\(title)」" : msg,
+                        true
+                    )
+                    context.store.load()
+                    context.reload()
+                case .failure(let error):
+                    tile.setEnabledState(!nextState)
+                    context.toast(error.localizedDescription, false)
+                }
+            }
+        }
     }
 
     // MARK: - Card 4: 待你拍板（影子副驾草稿 + 远程审批工单）
@@ -673,20 +679,27 @@ enum HomeWorkspace {
     private static func handleTutorialAction(_ action: String, context: PageContext) {
         switch action {
         case "open_settings:identity":
+            Pages.pendingSettingsFilter = "模型"
+            context.toast("已定位到模型配置项", true)
             context.navigate("settings_hub")
         case "navigate:system:deploy":
+            context.toast("已切换到「系统与运维 · 部署」", true)
             context.navigate("system_hub")
         case "start_bot":
+            context.toast("正在启动本地服务…", true)
             Pages.control("start", context)
         case "refresh":
+            context.toast("正在重新检查发送通道与服务状态…", true)
             context.reload()
         case "send_intel":
+            context.toast("正在生成今日情报海报卡片…", true)
             postLifeOSAction(
                 ["action": "send_intel"],
                 fallback: "已推送今日情报海报卡片",
                 context: context
             )
         default:
+            context.toast("正在刷新状态…", true)
             context.reload()
         }
     }
@@ -788,44 +801,67 @@ enum HomeWorkspace {
         ],
     ]
 
-    private static let defaultPresets: [JSON] = [
+    private static let defaultModes: [JSON] = [
         [
-            "id": "quiet",
-            "title": "极静记录仪",
-            "badge": "零打扰",
-            "subtitle": "不主动插话，默默记大脑、抓撤回、沉淀联系人事实与图谱。",
+            "id": "memory_recorder",
+            "title": "记忆记录仪 & 撤回抢救",
+            "badge": "后台静默",
+            "subtitle": "自动归档文字/原图、抢救撤回原话，并持续沉淀人物事实图谱（可与其他模块并行）。",
+            "enabled": true,
         ],
         [
-            "id": "lifeos",
-            "title": "个人数字外脑",
-            "badge": "推荐",
-            "subtitle": "群聊走影子副驾草稿审批 + 人物小纸条 + 对话纠错学习 + 五层防线。",
+            "id": "shadow_copilot",
+            "title": "影子副驾 · 群聊先审后发",
+            "badge": "防社死",
+            "subtitle": "群聊回复先起草多语气草稿送进审批箱，你点一下再发出（与群聊助手并行即走审发）。",
+            "enabled": false,
         ],
         [
-            "id": "group",
-            "title": "全能群聊管家",
-            "badge": "活跃",
-            "subtitle": "@ 必回 + 动图表情/识图 + 群知识库 + 情商守卫 + 卡片图直发。",
+            "id": "group_assistant",
+            "title": "群聊全能助手",
+            "badge": "多模态",
+            "subtitle": "被 @ 响应 + 动图表情纠错学习 + 群知识库 + 情商守卫 + 高清卡片图直发。",
+            "enabled": false,
         ],
         [
-            "id": "fortress",
-            "title": "铁壁隐私模式",
-            "badge": "最高安全",
-            "subtitle": "五层防套话 + 全量隐私脱敏 + 关闭远程运维与外部工具调用。",
+            "id": "privacy_fortress",
+            "title": "铁壁隐私防线",
+            "badge": "强安全",
+            "subtitle": "五层防套话/防注入 + 发模型前脱敏 + 关闭远程运维与高危外部工具（推荐常开）。",
+            "enabled": true,
         ],
     ]
 }
 
-// MARK: - 场景预设子卡片
+// MARK: - 可并行叠加的能力模块开关卡
 
-private final class PresetTile: NSView {
+private final class ModeToggleTile: NSView {
+    private let id: String
     private let titleLabel: NSTextField
     private let subtitleLabel: NSTextField
+    private let statusPill: Pill
+    private let toggleSwitch = NSSwitch()
+    private let toggleButton: ActionButton
+    private var isEnabledState: Bool
+    private let onToggle: (Bool, ModeToggleTile) -> Void
 
-    init(title: String, badge: String, badgeTint: NSColor, subtitle: String, button: ActionButton) {
+    init(
+        id: String,
+        title: String,
+        badge: String,
+        subtitle: String,
+        enabled: Bool,
+        onToggle: @escaping (Bool, ModeToggleTile) -> Void
+    ) {
+        self.id = id
+        self.isEnabledState = enabled
+        self.onToggle = onToggle
         self.titleLabel = heading(title, size: 13, weight: .semibold)
         self.subtitleLabel = paragraph(subtitle, size: 11.5, color: Theme.color("muted"))
+        self.statusPill = Pill(text: enabled ? "● 已开启" : "未开启", tint: enabled ? Theme.color("ok") : Theme.color("faint"))
+        self.toggleButton = ActionButton(enabled ? "点击关闭" : "立即开启", kind: enabled ? .normal : .primary)
         super.init(frame: .zero)
+
         wantsLayer = true
         layer?.cornerRadius = 12
         layer?.borderWidth = 1
@@ -833,42 +869,87 @@ private final class PresetTile: NSView {
         subtitleLabel.preferredMaxLayoutWidth = 360
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        statusPill.setContentHuggingPriority(.required, for: .horizontal)
+        statusPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         var headerViews: [NSView] = [titleLabel]
         if !badge.isEmpty {
-            let pill = Pill(text: badge, tint: badgeTint)
-            pill.setContentHuggingPriority(.required, for: .horizontal)
-            pill.setContentCompressionResistancePriority(.required, for: .horizontal)
-            headerViews.append(pill)
+            let tag = Pill(text: badge, tint: Theme.color("muted"))
+            tag.setContentHuggingPriority(.required, for: .horizontal)
+            tag.setContentCompressionResistancePriority(.required, for: .horizontal)
+            headerViews.append(tag)
         }
         headerViews.append(Pages.flexSpacer())
+        headerViews.append(toggleSwitch)
+
         let header = NSStackView(views: headerViews)
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 6
 
+        toggleSwitch.controlSize = .small
+        toggleSwitch.state = enabled ? .on : .off
+        toggleSwitch.target = self
+        toggleSwitch.action = #selector(switchChanged)
+
+        toggleButton.controlSize = .small
+        toggleButton.onTap = { [weak self] in
+            guard let self else { return }
+            self.triggerToggle(!self.isEnabledState)
+        }
+
         let vSpacer = NSView()
         vSpacer.setContentHuggingPriority(.defaultLow, for: .vertical)
 
-        let foot = NSStackView(views: [button, Pages.flexSpacer()])
+        let foot = NSStackView(views: [statusPill, Pages.flexSpacer(), toggleButton])
         foot.orientation = .horizontal
         foot.alignment = .centerY
+        foot.spacing = 8
 
         let stack = NSStackView(views: [header, subtitleLabel, vSpacer, foot])
         stack.orientation = .vertical
         stack.alignment = .width
-        stack.spacing = 8
+        stack.spacing = 9
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 13),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -13),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 11),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -11),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
         applyColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func switchChanged() {
+        triggerToggle(toggleSwitch.state == .on)
+    }
+
+    private func triggerToggle(_ next: Bool) {
+        setEnabledState(next)
+        onToggle(next, self)
+    }
+
+    func setBusy(_ busy: Bool) {
+        toggleSwitch.isEnabled = !busy
+        toggleButton.isEnabled = !busy
+        if busy {
+            toggleButton.title = "保存中…"
+        } else {
+            toggleButton.title = isEnabledState ? "点击关闭" : "立即开启"
+        }
+    }
+
+    func setEnabledState(_ next: Bool) {
+        isEnabledState = next
+        toggleSwitch.state = next ? .on : .off
+        statusPill.update(next ? "● 已开启" : "未开启", tint: next ? Theme.color("ok") : Theme.color("faint"))
+        toggleButton.title = next ? "点击关闭" : "立即开启"
+        toggleButton.setKind(next ? .normal : .primary)
+        applyColors()
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -876,8 +957,17 @@ private final class PresetTile: NSView {
     }
 
     private func applyColors() {
-        layer?.backgroundColor = Theme.resolved(Theme.color("panelSolid")).cgColor
-        layer?.borderColor = Theme.resolved(Theme.color("lineStrong")).cgColor
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if isEnabledState {
+            layer?.backgroundColor = (dark
+                ? Theme.greenDeep.withAlphaComponent(0.11)
+                : Theme.greenDeep.withAlphaComponent(0.06)
+            ).cgColor
+            layer?.borderColor = Theme.resolved(Theme.green).withAlphaComponent(dark ? 0.45 : 0.38).cgColor
+        } else {
+            layer?.backgroundColor = Theme.resolved(Theme.color("panelSolid")).cgColor
+            layer?.borderColor = Theme.resolved(Theme.color("lineStrong")).cgColor
+        }
         titleLabel.textColor = Theme.resolved(Theme.color("ink"))
         subtitleLabel.textColor = Theme.resolved(Theme.color("muted"))
     }

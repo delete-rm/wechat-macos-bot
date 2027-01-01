@@ -635,28 +635,17 @@ private final class MenuBarPopoverViewController: NSViewController {
 
 // MARK: - 轻量闭包按钮
 
-private final class PopoverClosureButton: NSButton {
+private final class PopoverClosureButton: ActionButton {
     private let handler: () -> Void
 
     init(title: String, kind: ActionButton.Kind, handler: @escaping () -> Void) {
         self.handler = handler
-        super.init(frame: .zero)
-        self.title = title
-        self.bezelStyle = .rounded
-        self.controlSize = .mini
-        self.font = Theme.font(10.5, .medium)
+        super.init(title, kind: kind, target: nil, action: nil)
+        self.controlSize = .small
         self.target = self
         self.action = #selector(clicked)
         self.setContentHuggingPriority(.required, for: .horizontal)
         self.setContentCompressionResistancePriority(.required, for: .horizontal)
-        if #available(macOS 14.0, *) {
-            bezelColor = kind == .primary ? Theme.green : nil
-        }
-        if kind == .primary {
-            contentTintColor = .white
-        } else if kind == .danger {
-            contentTintColor = Theme.color("bad")
-        }
     }
 
     required init?(coder: NSCoder) { fatalError() }

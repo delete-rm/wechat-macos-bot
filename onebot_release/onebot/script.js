@@ -1445,7 +1445,7 @@ function autoDownloadInboundImage(serverId, fromWxid, content) {
 
 // ---------------- CDN 密文落盘 ----------------
 // ⚠️ 必须落在微信自己的沙盒容器里。Frida 脚本跑在微信进程内，App Sandbox
-// 只允许写容器目录；写 ~/Documents/File 1 dsh/... 会被拒（2026-11-26 实证：
+// 只允许写容器目录；写 ~/Documents/<repo>/... 会被拒（2026-11-26 实证：
 // .probe 从未生成，说明 cdnDumpEnsureDir 一直失败而日志没人看）。
 // Python 侧读同一个路径即可（宿主机对容器目录有读权限）。
 var CDN_DUMP_DIR = APP_DATA_DIR + "/cdn_dump";
@@ -2200,7 +2200,122 @@ function triggerSendTextMessage(taskId, receiver, content, atUser, protoHex, pay
     if (mEmoji) {
         return r3SendEmojiMessage(taskId, receiver, mEmoji[1].toLowerCase());
     }
+    if (nativeSendReady() && receiver && content && (!atUser || atUser.length === 0)) {
+        var nres = nativeSendText(receiver, content);
+        if (nres === "1") {
+            return "1";
+        }
+    }
     return triggerSendMediaMessage(taskId, "", receiver, protoHex, payloadHex, "text");
+}
+
+// ===================== 4.2.1 原生上层发送（同时写入微信本地库 + 刷新客户端 UI + 发网包） =====================
+var nativeSendState = {
+    tramp: null,
+    trampMem: null,
+    cancelledFlag: null,
+    cfg: null
+};
+
+function nativeSendReady() {
+    if (!nativeSendState.cfg) {
+        var en = "{{.nativeSendEnabled}}";
+        var mk = "{{.makeSharedMessageAddr}}";
+        var sa = "{{.sendMessagesAsyncAddr}}";
+        var sc = "{{.stringCtorAddr}}";
+        var ok = (en === "true" && mk.indexOf("0x") === 0 &&
+            sa.indexOf("0x") === 0 && sc.indexOf("0x") === 0);
+        nativeSendState.cfg = {
+            enabled: ok,
+            makeSharedMessage: ok ? parseInt(mk, 16) : 0,
+            sendMessagesAsync: ok ? parseInt(sa, 16) : 0,
+            stringCtor: ok ? parseInt(sc, 16) : 0
+        };
+    }
+    return !!(nativeSendState.cfg && nativeSendState.cfg.enabled && baseAddr);
+}
+
+function nativeEnsureX8Trampoline() {
+    if (nativeSendState.tramp) return nativeSendState.tramp;
+    var page = Memory.alloc(Process.pageSize);
+    Memory.patchCode(page, 64, function (code) {
+        var w = new Arm64Writer(code, { pc: page });
+        // x0=fnAddr, x1=x8Out, x2=arg0, x3=arg1, x4=arg2
+        w.putMovRegReg("x16", "x0");
+        w.putMovRegReg("x8", "x1");
+        w.putMovRegReg("x0", "x2");
+        w.putMovRegReg("x1", "x3");
+        w.putMovRegReg("x2", "x4");
+        w.putBrReg("x16");
+        w.flush();
+    });
+    nativeSendState.trampMem = page;
+    nativeSendState.tramp = new NativeFunction(
+        page,
+        "void",
+        ["pointer", "pointer", "pointer", "pointer", "pointer"]
+    );
+    return nativeSendState.tramp;
+}
+
+function nativeSendText(receiver, content) {
+    if (!nativeSendReady()) return "fail";
+    try {
+        var cfg = nativeSendState.cfg;
+        var callX8 = nativeEnsureX8Trampoline();
+        var Z = ptr(0);
+
+        // 1. 构造原生 shared_ptr<kernel::MessageData>
+        var msgSp = Memory.alloc(16);
+        msgSp.writeU64(0);
+        msgSp.add(8).writeU64(0);
+        callX8(baseAddr.add(cfg.makeSharedMessage), msgSp, Z, Z, Z);
+        var msg = msgSp.readPointer();
+        if (msg.isNull()) {
+            console.log("[!] NativeSend: make_shared<MessageData> 失败，退回 R3");
+            return "fail";
+        }
+
+        // 2. 写入 TextMessageData 字段：to_user (+0x90), msg_type=1 (+0xe4), sub_type=0 (+0xe8), text (+0x588)
+        var stringCtor = new NativeFunction(baseAddr.add(cfg.stringCtor), "pointer", ["pointer", "pointer"]);
+        var toCstr = Memory.allocUtf8String(String(receiver));
+        var bodyCstr = Memory.allocUtf8String(String(content));
+        stringCtor(msg.add(0x90), toCstr);
+        msg.add(0xe4).writeU32(1);
+        msg.add(0xe8).writeU32(0);
+        stringCtor(msg.add(0x588), bodyCstr);
+
+        // 3. 包装单元素 vector<shared_ptr<MessageData>> + cancelled=1 空回调，投递给微信官方异步发送协程入口
+        if (!nativeSendState.cancelledFlag) {
+            nativeSendState.cancelledFlag = Memory.alloc(16);
+            nativeSendState.cancelledFlag.writeByteArray(new Array(16).fill(0));
+            nativeSendState.cancelledFlag.writeU8(1);
+        }
+        var vecBox = Memory.alloc(32);
+        vecBox.writeU64(0);
+        vecBox.add(8).writePointer(msgSp);
+        vecBox.add(16).writePointer(msgSp.add(16));
+        vecBox.add(24).writePointer(msgSp.add(16));
+
+        var cbBox = Memory.alloc(0x100);
+        cbBox.writeByteArray(new Array(0x100).fill(0));
+        cbBox.writePointer(nativeSendState.cancelledFlag);
+
+        var sendAsync = new NativeFunction(baseAddr.add(cfg.sendMessagesAsync), "void", ["pointer", "pointer"]);
+        sendAsync(vecBox, cbBox);
+
+        console.log("[+] NativeSend -> WeChat Coroutine DB & UI OK: to=" + receiver +
+            " len=" + String(content).length + " msg=" + msg);
+
+        setImmediate(function () {
+            try { send({ type: "buf2resp", msg_type: "text", data: [10, 2, 8, 0] }); }
+            catch (e) { console.log("[!] NativeSend 合成回执失败: " + e.message); }
+        });
+        return "1";
+    } catch (e) {
+        console.error("[!] NativeSend 异常（自动回退 R3）: " + e.message + "\n" + (e.stack || ""));
+        return "fail";
+    }
 }
 
 var startTaskProbeSeen = {};

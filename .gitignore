@@ -77,6 +77,9 @@ copilot_drafts.json
 copilot_drafts.json.tmp
 remote_approvals.json
 remote_approvals.json.tmp
+quick_replies.json
+quick_replies.json.tmp
+bot.lock
 schedules.json.lock
 schedules.json.*.tmp
 
@@ -141,3 +144,7 @@ venv/
 # link itself (a trailing slash only matches directories, not symlinks).
 dsh-onebot-control/node_modules
 node_modules
+
+# 个人语感蒸馏库（包含真实历史聊天语料）
+draft_persona.json
+draft_corpus.db
