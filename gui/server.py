@@ -1594,6 +1594,150 @@ def read_lifeos():
     else:
         channels_list = [{"channel": "wechat", "kind": "onebot", "ok": bool(ch_res.get("ok"))}]
 
+    # 实时静音状态
+    muted = False
+    mute_remain = 0
+    try:
+        from botlib import commands as commands_mod
+
+        muted, mute_remain = commands_mod.MuteBook(
+            os.path.join(sdir, "mute.json")
+        ).muted()
+    except Exception:
+        muted, mute_remain = False, 0
+
+    # 实时健康三灯 + 5 步首屏交互式教程
+    comp_summary = {"wechat": False, "onebot": False, "bot": False}
+    seed_ready = False
+    patch_ready = False
+    try:
+        probed = probe.collect(cfg) or {}
+        comps = probed.get("components") or {}
+        comp_summary = {
+            "wechat": bool((comps.get("wechat") or {}).get("ok")),
+            "onebot": bool((comps.get("onebot") or {}).get("ok")),
+            "bot": bool((comps.get("bot") or {}).get("ok")),
+        }
+        platform = probed.get("platform") or ("windows" if IS_WINDOWS else "macos")
+        sg = probe.seed_guide(ROOT, platform) or {}
+        seed_ready = bool(sg.get("ready") or sg.get("seeded") or sg.get("ok"))
+    except Exception:
+        pass
+    try:
+        ps = deploy.patch_status() or {}
+        patch_ready = bool(ps.get("patched") or ps.get("ok"))
+    except Exception:
+        patch_ready = any(bool(x.get("valid")) for x in offsets_list)
+
+    api_base = str(cfg.get("api_base") or "").strip()
+    model_name = str(cfg.get("model") or "").strip()
+    api_key = str(cfg.get("api_key") or "").strip()
+    is_local_api = any(h in api_base for h in ("127.0.0.1", "localhost", "::1"))
+    model_ready = bool(api_base and model_name and (is_local_api or api_key))
+    services_ready = bool(comp_summary["onebot"] and comp_summary["bot"])
+    valid_offset_ready = any(bool(x.get("valid")) for x in offsets_list)
+    mode_ready = bool(
+        str(cfg.get("admin_target") or "").strip()
+        or str(cfg.get("copilot_mode") or "off") != "off"
+    )
+
+    tutorial_steps = [
+        {
+            "id": "model",
+            "step": 1,
+            "title": "连接你的 AI 模型",
+            "ok": model_ready,
+            "detail": (
+                f"已配置 {model_name}（{api_base}）"
+                if model_ready
+                else "先填好模型名称、接口地址（与 API Key），支持 DeepSeek / 智谱 / OpenAI / 本机 Ollama。"
+            ),
+            "action": "open_settings:identity",
+            "action_label": "去配模型",
+        },
+        {
+            "id": "patch",
+            "step": 2,
+            "title": "准备补丁微信与 4.2.1 偏移库",
+            "ok": bool(patch_ready and valid_offset_ready),
+            "detail": (
+                f"补丁副本已就绪，本地 {sum(1 for x in offsets_list if x.get('valid'))} 份有效偏移配置。"
+                if (patch_ready and valid_offset_ready)
+                else "制作独立补丁版微信副本（绝不改动原版微信），确认 wechat_version 偏移库有效。"
+            ),
+            "action": "navigate:system:deploy",
+            "action_label": "去部署补丁",
+        },
+        {
+            "id": "services",
+            "step": 3,
+            "title": "启动补丁微信、OneBot 与 Bot",
+            "ok": services_ready,
+            "detail": (
+                "核心链路全部在线（OneBot + Bot 运行中）。"
+                if services_ready
+                else "打开补丁微信扫码登录后，点右侧按钮一键拉起本地 OneBot 与机器人服务。"
+            ),
+            "action": "start_bot",
+            "action_label": "一键启动服务",
+        },
+        {
+            "id": "seed",
+            "step": 4,
+            "title": "在补丁微信发 1 条消息激活发送通道",
+            "ok": seed_ready,
+            "detail": (
+                "发送通道 seed 已捕获，可以直接代发消息、图片、语音与情报海报。"
+                if seed_ready
+                else "在补丁微信里给「文件传输助手」随便发 1 句文字，系统捕获发送闭包后这里会自动变绿。"
+            ),
+            "action": "refresh",
+            "action_label": "我发过了，刷新检查",
+        },
+        {
+            "id": "mode",
+            "step": 5,
+            "title": "选一套场景模式，开始用数字外脑",
+            "ok": mode_ready,
+            "detail": (
+                "已启用工作模式；点右侧按钮可立刻生成今日情报海报，或按 ⌘K 搜索任意功能。"
+                if mode_ready
+                else "在下方 4 套场景预设中点选一套（推荐「个人数字外脑」），10 秒内即可无痛开跑。"
+            ),
+            "action": "send_intel",
+            "action_label": "试推今日情报海报",
+        },
+    ]
+
+    presets = [
+        {
+            "id": "quiet",
+            "title": "极静记录仪",
+            "badge": "零打扰",
+            "subtitle": "不主动插话，默默记大脑、抓撤回、沉淀联系人事实与图谱。",
+        },
+        {
+            "id": "lifeos",
+            "title": "个人数字外脑",
+            "badge": "推荐",
+            "subtitle": "群聊走影子副驾草稿审批 + 人物小纸条 + 对话纠错学习 + 五层防线。",
+        },
+        {
+            "id": "group",
+            "title": "全能群聊管家",
+            "badge": "活跃",
+            "subtitle": "@ 必回 + 动图表情/识图 + 群知识库 + 情商守卫 + 卡片图直发。",
+        },
+        {
+            "id": "fortress",
+            "title": "铁壁隐私模式",
+            "badge": "最高安全",
+            "subtitle": "五层防套话 + 全量隐私脱敏 + 关闭远程运维与外部工具调用。",
+        },
+    ]
+
+    done_count = sum(1 for s in tutorial_steps if s["ok"])
+
     return {
         "ok": True,
         "copilot_mode": str(cfg.get("copilot_mode") or "off"),
@@ -1605,6 +1749,16 @@ def read_lifeos():
         "mcp": mcp_status,
         "offsets": offsets_list,
         "onboarding": onboarding,
+        "components": comp_summary,
+        "muted": bool(muted),
+        "mute_remain": int(mute_remain or 0),
+        "tutorial": {
+            "steps": tutorial_steps,
+            "completed": done_count,
+            "total": len(tutorial_steps),
+            "all_ready": done_count == len(tutorial_steps),
+        },
+        "presets": presets,
         "firewall": {
             "guard_enabled": bool(cfg.get("guard_enabled", True)),
             "privacy_mask": bool(cfg.get("privacy_mask", True)),
@@ -1698,6 +1852,90 @@ def lifeos_action(payload):
             else:
                 msg += f" · 远端检查失败：{remote.get('error')}"
         return {"ok": True, "offsets": local, "remote": remote, "message": msg}
+
+    if action == "apply_preset":
+        preset_id = str(payload.get("preset") or "").strip().lower()
+        presets_map = {
+            "quiet": (
+                "极静记录仪",
+                {
+                    "reply_private": False,
+                    "reply_group_when_at": False,
+                    "brain_enabled": True,
+                    "brain_archive_media": True,
+                    "facts_enabled": True,
+                    "recall_alert": True,
+                    "copilot_mode": "off",
+                },
+            ),
+            "lifeos": (
+                "个人数字外脑",
+                {
+                    "reply_private": True,
+                    "reply_group_when_at": True,
+                    "copilot_mode": "groups",
+                    "copilot_notify_admin": True,
+                    "crm_whisper_enabled": True,
+                    "evolve_corrections_enabled": True,
+                    "guard_enabled": True,
+                    "privacy_mask": True,
+                    "brain_enabled": True,
+                    "facts_enabled": True,
+                },
+            ),
+            "group": (
+                "全能群聊管家",
+                {
+                    "reply_private": True,
+                    "reply_group_when_at": True,
+                    "copilot_mode": "off",
+                    "card_reply_enabled": True,
+                    "social_eq_enabled": True,
+                    "evolve_corrections_enabled": True,
+                    "kb_enabled": True,
+                    "digest_enabled": True,
+                    "guard_enabled": True,
+                },
+            ),
+            "fortress": (
+                "铁壁隐私模式",
+                {
+                    "guard_enabled": True,
+                    "privacy_mask": True,
+                    "remote_ops_enabled": False,
+                    "copilot_mode": "groups",
+                    "reply_group_when_at": True,
+                    "agent_tools_enabled": False,
+                },
+            ),
+        }
+        if preset_id not in presets_map:
+            return {"ok": False, "error": f"未知场景预设：{preset_id}"}
+        title, patch = presets_map[preset_id]
+        updated = apply_config(patch)
+        return {
+            "ok": True,
+            "preset": preset_id,
+            "config": updated,
+            "message": f"已切换为「{title}」模式（已自动保存配置）",
+        }
+
+    if action == "toggle_mute":
+        from botlib import commands as commands_mod
+
+        book = commands_mod.MuteBook(os.path.join(sdir, "mute.json"))
+        currently_muted, _ = book.muted()
+        if currently_muted:
+            book.unmute()
+            return {"ok": True, "muted": False, "remain": 0, "message": "已取消全局静音，恢复正常响应"}
+        secs = max(60, min(86400, int(payload.get("seconds") or 3600)))
+        book.mute(secs)
+        return {
+            "ok": True,
+            "muted": True,
+            "remain": secs,
+            "message": f"已开启全局静音 {secs // 60} 分钟（@ 我与私聊不受影响）",
+        }
 
     return {"ok": False, "error": f"未知动作：{action}"}
 
@@ -2263,7 +2501,23 @@ def read_stickers():
     rows = book.entries()
     # 最新的在前更好看；book.entries 按写入顺序，这里反向。
     rows.reverse()
-    return {"path": path, "count": book.count(), "entries": rows}
+    return {"ok": True, "path": path, "count": book.count(), "entries": rows}
+
+
+def correct_sticker(payload):
+    from botlib.stickers import StickerBook
+
+    key = str((payload or {}).get("key") or "").strip()
+    description = str((payload or {}).get("description") or "").strip()
+    if not key or not description:
+        raise ValueError("key 与 description 不能为空")
+    with _write_lock:
+        book = StickerBook(sticker_book_path())
+        entry = book.correct(key, description)
+    out = read_stickers()
+    out["entry"] = entry
+    out["message"] = f"已更新并锁定表情包说明（{description[:24]}）"
+    return out
 
 
 # ---------------------------------------------------------------- 分群组提示词
@@ -3245,6 +3499,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(updates_mod.upgrade_plan(ROOT))
         elif path == "/api/lifeos":
             self._json(read_lifeos())
+        elif path == "/api/stickers":
+            self._json(read_stickers())
         elif path == "/api/chats":
             # 带上实际读取的目录：界面直接显示出来，省得"这数据是哪来的"靠猜。
             # 验界面请用 WXBOT_STATE_DIR 指到临时目录，别往正式目录写测试数据。
@@ -3577,6 +3833,8 @@ class Handler(BaseHTTPRequestHandler):
                         except FileNotFoundError:
                             pass
                     self._json(read_stickers())
+                elif action == "correct":
+                    self._json(correct_sticker(payload))
                 else:
                     self._json(read_stickers())
             elif path == "/api/prompts":

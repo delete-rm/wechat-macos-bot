@@ -13,14 +13,14 @@ final class ConsoleView: NSView {
     private let search = NSSearchField()
     private let spacer = NSView()
     private let toastLabel = NSTextField(labelWithString: "")
-    private var currentPage = "overview"
+    private var currentPage = "home"
     private var store: Store?
     private var toastWork: DispatchWorkItem?
     private var rendering = false
     private var pendingRefresh: DispatchWorkItem?
     private var scrollMemory: [String: NSPoint] = [:]
     private var currentScroll: ScrollColumn?
-    private var previousPage = "overview"
+    private var previousPage = "home"
 
     override var isFlipped: Bool { false }
 
@@ -56,10 +56,13 @@ final class ConsoleView: NSView {
         search.widthAnchor.constraint(equalToConstant: 150).isActive = true
         search.delegate = self
 
+        let paletteBtn = ActionButton("⌘K 搜索", target: self, action: #selector(paletteTapped))
+        paletteBtn.controlSize = .small
+
         let refresh = ActionButton("刷新", target: self, action: #selector(refreshTapped))
         refresh.controlSize = .small
 
-        let headerRow = NSStackView(views: [titles, spacer, search, statusPill, refresh])
+        let headerRow = NSStackView(views: [titles, spacer, paletteBtn, statusPill, refresh])
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
         headerRow.spacing = 12
@@ -121,6 +124,7 @@ final class ConsoleView: NSView {
 
         sidebar.onSelect = { [weak self] id in self?.show(id) }
         sidebar.onRestart = { [weak self] in self?.restartServer() }
+        sidebar.onCommandPalette = { [weak self] in self?.openCommandPalette() }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -128,7 +132,28 @@ final class ConsoleView: NSView {
     func attach(store: Store) {
         self.store = store
         store.onChange = { [weak self] in self?.refreshChrome() }
-        show("overview")
+        show("home")
+    }
+
+    func openCommandPalette() {
+        guard let store else { return }
+        CommandPaletteController.shared.toggle(
+            relativeTo: window,
+            store: store,
+            onNavigate: { [weak self] id in self?.show(id) },
+            onOpenSettingsFilter: { [weak self] query in self?.openSettings(filter: query) },
+            onToast: { [weak self] text, ok in self?.toast(text, ok) },
+            onReload: { [weak self] in self?.reloadCurrent() }
+        )
+    }
+
+    func openSettings(filter: String) {
+        Pages.pendingSettingsFilter = filter
+        show("settings_hub")
+    }
+
+    @objc private func paletteTapped() {
+        openCommandPalette()
     }
 
     func show(_ id: String) {
@@ -137,9 +162,10 @@ final class ConsoleView: NSView {
         sidebar.select(id, notify: false)
         let item = Navigation.item(id)
         titleLabel.stringValue = item?.label ?? "控制台"
+        let ws = Navigation.workspace(for: id)
         eyebrowLabel.stringValue = (Navigation.groups.first { group in
-            group.items.contains { $0.id == id }
-        }?.title ?? "控制台").uppercased()
+            group.items.contains { $0.id == ws }
+        }?.title ?? "工作区").uppercased()
         descriptionLabel.stringValue = PageCopy.describe(id)
 
         // store.open 完成后会回调 onChange，由 refreshChrome 统一渲染，
@@ -243,6 +269,13 @@ extension ConsoleView: NSSearchFieldDelegate {
 enum PageCopy {
     static func describe(_ id: String) -> String {
         switch id {
+        case "home": return "5 步新手上手引导、三灯状态、一键场景预设与待审副驾草稿"
+        case "tour": return "从零上手的交互式教程、6 大常用操作与快捷键速查"
+        case "chats_hub": return "双栏实时会话、撤回原话抢救、上下文透视与时间轴"
+        case "brain_hub": return "记忆大脑、私人人物图谱、可视化表情包纠错馆与知识库"
+        case "groups_hub": return "21 项群聊能力收纳台：简报日报、洞察待办、群务投票与规则"
+        case "system_hub": return "一键部署、可过滤实时日志、偏移与 MCP、用量与配置体检"
+        case "settings_hub": return "单页实时搜索全部配置项，告别 13 页配置迷宫"
         case "overview": return "链路、用量与最近会话"
         case "lifeos": return "影子副驾、私人记忆图谱、首装体检与五层防线"
         case "ops": return "微信 / Gadget / OneBot / bot / 模型"

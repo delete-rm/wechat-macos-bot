@@ -10,13 +10,22 @@ struct PageContext {
 }
 
 enum Pages {
+    static var pendingSettingsFilter = ""
+
     static func build(_ id: String, _ context: PageContext) -> NSView {
         switch id {
+        case "home": return HomeWorkspace.home(context)
+        case "tour": return HomeWorkspace.tour(context)
+        case "chats_hub": return Workspaces.chatsHub(context)
+        case "brain_hub": return Workspaces.brainHub(context)
+        case "groups_hub": return Workspaces.groupsHub(context)
+        case "system_hub": return Workspaces.systemHub(context)
+        case "settings_hub": return settingsPage(id, context)
         case "overview": return overview(context)
         case "lifeos": return lifeos(context)
         case "ops": return ops(context)
         case "health": return health(context)
-        case "chats": return chats(context)
+        case "chats": return Workspaces.chatsHub(context)
         case "memory": return memory(context)
         case "timeline": return timeline(context)
         case "digest": return digest(context)
@@ -24,11 +33,12 @@ enum Pages {
         case "insights": return insights(context)
         case "groups": return groups(context)
         case "knowledge": return knowledge(context)
-        case "voice", "stickers": return media(context, id)
+        case "voice": return media(context, id)
+        case "stickers": return Workspaces.stickerStudio(context)
         case "prompts": return prompts(context)
         case "misc": return misc(context)
         case "deploy": return deploy(context)
-        case "logs": return logs(context)
+        case "logs": return Workspaces.liveLogs(context)
         case "usage": return usage(context)
         case "doctor": return doctor(context)
         case "backups": return backups(context)
@@ -528,7 +538,9 @@ enum Pages {
     // MARK: - 设置页（schema 驱动）
 
     static func settingsPage(_ id: String, _ context: PageContext) -> NSView {
-        SettingsForm(pageId: id, context: context).view
+        let filter = pendingSettingsFilter
+        pendingSettingsFilter = ""
+        return SettingsForm(pageId: id, context: context, initialFilter: filter).view
     }
 
     // MARK: - 用量与花费
@@ -727,7 +739,7 @@ enum Pages {
 
     /// schema 驱动的配置页 id：这些必须走表单，不能落到通用渲染器。
     static let settingsPages: Set<String> = [
-        "settings", "identity", "trigger", "memorycfg", "lifeoscfg", "visioncfg",
+        "settings_hub", "settings", "identity", "trigger", "memorycfg", "lifeoscfg", "visioncfg",
         "searchcfg", "voicecfg", "sendcfg", "advancedcfg",
     ]
 

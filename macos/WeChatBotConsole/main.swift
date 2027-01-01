@@ -471,6 +471,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate {
         console.show(id)
     }
 
+    func openCommandPalette() {
+        bringToFront()
+        console.openCommandPalette()
+    }
+
     func sendDailyIntel() {
         let client = store?.api ?? APIClient(base: server.baseURL)
         client.post("/api/lifeos/action", ["action": "send_intel"]) { [weak self] result in
@@ -557,45 +562,43 @@ final class MenuBarCopilot: NSObject {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: ConsoleWindowController?
-    private var menuBar: MenuBarCopilot?
+    private var menuBar: MenuBarWorkbench?
     private let server = ConsoleServer()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         buildMenu()
-        setupMenuBar()
         start()
     }
 
     private func setupMenuBar() {
-        let copilot = MenuBarCopilot()
-        copilot.onOpenConsole = { [weak self] in
-            self?.controller?.bringToFront()
-        }
-        copilot.onOpenLifeOS = { [weak self] in
-            self?.controller?.navigate(to: "lifeos")
-        }
-        copilot.onSendIntel = { [weak self] in
-            guard let self else { return }
-            if let controller = self.controller {
-                controller.sendDailyIntel()
-            } else if self.server.port > 0 {
-                APIClient(base: self.server.baseURL).post("/api/lifeos/action", ["action": "send_intel"]) { _ in }
+        menuBar?.teardown()
+        guard server.port > 0 else { return }
+        let api = APIClient(base: server.baseURL)
+        let workbench = MenuBarWorkbench(
+            api: api,
+            onOpenMain: { [weak self] in
+                self?.controller?.bringToFront()
+            },
+            onNavigate: { [weak self] id in
+                self?.controller?.navigate(to: id)
+            },
+            onCommandPalette: { [weak self] in
+                self?.controller?.openCommandPalette()
+            },
+            onQuit: {
+                NSApp.terminate(nil)
             }
-        }
-        copilot.onReload = { [weak self] in
-            self?.controller?.reload()
-        }
-        copilot.onQuit = {
-            NSApp.terminate(nil)
-        }
-        menuBar = copilot
+        )
+        workbench.install()
+        menuBar = workbench
     }
 
     private func start() {
         do {
             try server.resolve()
+            setupMenuBar()
             controller = ConsoleWindowController(server: server)
             controller?.present()
         } catch {
@@ -645,6 +648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        menuBar?.teardown()
         server.shutdown()
     }
 
@@ -655,6 +659,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "关于 微信机器人", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        let prefs = NSMenuItem(title: "全部设置…", action: #selector(openSettingsMenu(_:)), keyEquivalent: ",")
+        prefs.target = self
+        appMenu.addItem(prefs)
         let choose = NSMenuItem(title: "选择仓库文件夹…", action: #selector(chooseRepo(_:)), keyEquivalent: "o")
         choose.target = self
         appMenu.addItem(choose)
@@ -681,7 +688,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let viewItem = NSMenuItem()
         main.addItem(viewItem)
-        let view = NSMenu(title: "显示")
+        let view = NSMenu(title: "前往")
+        let palette = NSMenuItem(title: "全局命令面板", action: #selector(openCommandPaletteMenu(_:)), keyEquivalent: "k")
+        palette.keyEquivalentModifierMask = [.command]
+        palette.target = self
+        view.addItem(palette)
+        view.addItem(.separator())
+        for (title, key, tag) in [
+            ("驾驶舱", "1", 1),
+            ("会话现场", "2", 2),
+            ("记忆与人物", "3", 3),
+            ("群聊工作台", "4", 4),
+            ("系统与运维", "5", 5),
+        ] {
+            let item = NSMenuItem(title: title, action: #selector(switchWorkspaceMenu(_:)), keyEquivalent: key)
+            item.keyEquivalentModifierMask = [.command]
+            item.tag = tag
+            item.target = self
+            view.addItem(item)
+        }
+        let tour = NSMenuItem(title: "新手引导教程", action: #selector(openTourMenu(_:)), keyEquivalent: "/")
+        tour.keyEquivalentModifierMask = [.command]
+        tour.target = self
+        view.addItem(tour)
+        view.addItem(.separator())
         let reload = NSMenuItem(title: "刷新数据", action: #selector(reloadPage(_:)), keyEquivalent: "r")
         reload.keyEquivalentModifierMask = [.command]
         reload.target = self
@@ -689,6 +719,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewItem.submenu = view
 
         NSApp.mainMenu = main
+    }
+
+    @objc private func openCommandPaletteMenu(_ sender: Any?) {
+        controller?.openCommandPalette()
+    }
+
+    @objc private func openSettingsMenu(_ sender: Any?) {
+        controller?.navigate(to: "settings_hub")
+    }
+
+    @objc private func openTourMenu(_ sender: Any?) {
+        controller?.navigate(to: "tour")
+    }
+
+    @objc private func switchWorkspaceMenu(_ sender: NSMenuItem) {
+        let map = [1: "home", 2: "chats_hub", 3: "brain_hub", 4: "groups_hub", 5: "system_hub"]
+        if let id = map[sender.tag] {
+            controller?.navigate(to: id)
+        }
     }
 
     @objc private func reloadPage(_ sender: Any?) {

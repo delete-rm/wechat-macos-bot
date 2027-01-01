@@ -5,12 +5,47 @@ import AppKit
 final class SettingsForm: NSObject {
     private(set) var view: NSView!
     private let context: PageContext
+    private let pageId: String
     private let pageIds: Set<String>
+    private let isHub: Bool
     private var editors: [String: FieldEditor] = [:]
     private let dirtyLabel = NSTextField(labelWithString: "")
 
-    init(pageId: String, context: PageContext) {
+    private struct GroupEntry {
+        let id: String
+        let title: String
+        let card: GlassCard
+        let fields: [(key: String, label: String, help: String, view: NSView)]
+    }
+
+    private struct CategoryDef {
+        let title: String
+        let groupIds: Set<String>? // nil 表示全部
+    }
+
+    private static let hubCategories: [CategoryDef] = [
+        CategoryDef(title: "全部", groupIds: nil),
+        CategoryDef(title: "身份与模型", groupIds: ["identity"]),
+        CategoryDef(title: "触发与限流", groupIds: ["trigger", "rate"]),
+        CategoryDef(title: "个人外脑", groupIds: ["lifeos"]),
+        CategoryDef(title: "记忆与主动", groupIds: ["session", "brain", "proactive"]),
+        CategoryDef(title: "视觉与语音", groupIds: ["vision", "voice"]),
+        CategoryDef(title: "发送与高级", groupIds: ["send", "search", "advanced"]),
+    ]
+
+    private var groups: [GroupEntry] = []
+    private var categoryButtons: [SettingsFilterPill] = []
+    private var selectedCategoryIndex = 0
+    private var searchField: NSSearchField?
+    private var filterEmptyCard: GlassCard?
+    private var filterEmptyLabel: NSTextField?
+    private var filterSummaryLabel: NSTextField?
+    private weak var scrollColumn: ScrollColumn?
+
+    init(pageId: String, context: PageContext, initialFilter: String = "") {
         self.context = context
+        self.pageId = pageId
+        self.isHub = (pageId == "settings_hub" || pageId == "settings")
         self.pageIds = SettingsForm.pages(for: pageId, schema: context.store.schema)
         super.init()
 
@@ -19,7 +54,13 @@ final class SettingsForm: NSObject {
         let values = store.configValues
 
         let column = ScrollColumn()
+        self.scrollColumn = column
         var pages: [NSView] = []
+
+        if isHub {
+            pages.append(buildHubToolbar(initialFilter: initialFilter))
+        }
+
         let selected = schema.filter { pageIds.contains(str($0["id"])) }
         if selected.isEmpty {
             let empty = GlassCard(title: Navigation.item(pageId)?.label ?? "设置")
@@ -28,25 +69,50 @@ final class SettingsForm: NSObject {
         }
 
         for page in selected {
-            let form = GlassCard(title: str(page["title"]))
-            let hint = paragraph(str(page["hint"]), color: Theme.color("faint"))
-            form.content.addArrangedSubview(hint)
-            for field in list(page["fields"]) {
-                let editor = FieldEditor(field: field, value: values[str(field["key"])])
-                editor.onChange = { [weak self] in self?.markDirty() }
-                editors[str(field["key"])] = editor
-                form.content.addArrangedSubview(editor.view)
+            let groupId = str(page["id"])
+            let groupTitle = str(page["title"])
+            let form = GlassCard(title: groupTitle)
+            let hintText = str(page["hint"])
+            if !hintText.isEmpty {
+                let hint = paragraph(hintText, color: Theme.color("faint"))
+                form.content.addArrangedSubview(hint)
             }
+            var fieldEntries: [(key: String, label: String, help: String, view: NSView)] = []
+            for field in list(page["fields"]) {
+                let key = str(field["key"])
+                let label = str(field["label"])
+                let help = str(field["help"])
+                let editor = FieldEditor(field: field, value: values[key])
+                editor.onChange = { [weak self] in self?.markDirty() }
+                editors[key] = editor
+                form.content.addArrangedSubview(editor.view)
+                fieldEntries.append((key: key, label: label, help: help, view: editor.view))
+            }
+            groups.append(GroupEntry(id: groupId, title: groupTitle, card: form, fields: fieldEntries))
             pages.append(form)
+        }
+
+        if isHub {
+            let emptyCard = GlassCard(title: "没有匹配的配置项")
+            let emptyLabel = NSTextField(wrappingLabelWithString: "尝试换一个关键词，或切回「全部」分类查看所有配置项。")
+            emptyLabel.font = Theme.font(12)
+            emptyLabel.textColor = Theme.color("faint")
+            emptyLabel.alignment = .center
+            emptyCard.content.addArrangedSubview(emptyLabel)
+            emptyCard.isHidden = true
+            self.filterEmptyCard = emptyCard
+            self.filterEmptyLabel = emptyLabel
+            pages.append(emptyCard)
         }
 
         dirtyLabel.font = Theme.font(11)
         dirtyLabel.textColor = Theme.color("faint")
+        dirtyLabel.stringValue = "没有未保存改动"
 
-        let save = ActionButton("保存", kind: .primary, target: self, action: #selector(saveTapped))
+        let save = ActionButton(isHub ? "保存改动" : "保存", kind: .primary, target: self, action: #selector(saveTapped))
         let saveAll = ActionButton("保存全部改动", target: self, action: #selector(saveTapped))
         let spacer = Pages.flexSpacer()
-        let buttons = NSStackView(views: [dirtyLabel, spacer, saveAll, save])
+        let buttons = NSStackView(views: isHub ? [dirtyLabel, spacer, save] : [dirtyLabel, spacer, saveAll, save])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
         buttons.spacing = 8
@@ -54,7 +120,139 @@ final class SettingsForm: NSObject {
         pages.append(buttons)
 
         column.set(pages)
+
+        // 防止调用方只保留 view（如 SettingsForm(...).view）时控制器被提前释放，
+        // 同时在视图离开窗口时自动断开引用，避免循环引用泄漏。
+        let anchor = SettingsRetentionAnchor(owner: self)
+        column.addSubview(anchor)
+
         view = column
+
+        if isHub {
+            applyFilter()
+        }
+    }
+
+    private func buildHubToolbar(initialFilter: String) -> GlassCard {
+        let card = GlassCard(title: "快速筛选配置", caption: "实时检索")
+
+        let search = NSSearchField()
+        search.placeholderString = "搜索任意配置项，例如：模型 / 静音 / mcp / 隐私 / 表情…"
+        search.font = Theme.font(12)
+        search.stringValue = initialFilter
+        search.target = self
+        search.action = #selector(searchChanged)
+        search.delegate = self
+        self.searchField = search
+
+        let summary = NSTextField(labelWithString: "")
+        summary.font = Theme.font(11)
+        summary.textColor = Theme.color("faint")
+        summary.setContentHuggingPriority(.required, for: .horizontal)
+        self.filterSummaryLabel = summary
+
+        let searchRow = NSStackView(views: [search, summary])
+        searchRow.orientation = .horizontal
+        searchRow.alignment = .centerY
+        searchRow.spacing = 10
+        card.content.addArrangedSubview(searchRow)
+
+        categoryButtons.removeAll()
+        var pillViews: [NSView] = []
+        for (index, category) in SettingsForm.hubCategories.enumerated() {
+            let pill = SettingsFilterPill(title: category.title, active: index == selectedCategoryIndex)
+            pill.onClick = { [weak self] in
+                self?.selectCategory(index)
+            }
+            categoryButtons.append(pill)
+            pillViews.append(pill)
+        }
+        pillViews.append(Pages.flexSpacer())
+
+        let pillsRow = NSStackView(views: pillViews)
+        pillsRow.orientation = .horizontal
+        pillsRow.alignment = .centerY
+        pillsRow.spacing = 6
+        card.content.addArrangedSubview(pillsRow)
+
+        return card
+    }
+
+    private func selectCategory(_ index: Int) {
+        guard index >= 0, index < SettingsForm.hubCategories.count else { return }
+        selectedCategoryIndex = index
+        for (idx, pill) in categoryButtons.enumerated() {
+            pill.isActive = (idx == index)
+        }
+        applyFilter()
+    }
+
+    @objc private func searchChanged() {
+        applyFilter()
+    }
+
+    private func applyFilter() {
+        guard isHub else { return }
+        let query = (searchField?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let allowedGroups = SettingsForm.hubCategories[selectedCategoryIndex].groupIds
+
+        var visibleGroups = 0
+        var visibleFields = 0
+        var totalFields = 0
+
+        for group in groups {
+            totalFields += group.fields.count
+            let inCategory = allowedGroups == nil || allowedGroups!.contains(group.id)
+            if !inCategory {
+                group.card.isHidden = true
+                continue
+            }
+            var groupMatches = 0
+            for field in group.fields {
+                let matched: Bool
+                if query.isEmpty {
+                    matched = true
+                } else {
+                    matched = field.label.lowercased().contains(query)
+                        || field.help.lowercased().contains(query)
+                        || field.key.lowercased().contains(query)
+                }
+                field.view.isHidden = !matched
+                if matched { groupMatches += 1 }
+            }
+            group.card.isHidden = (groupMatches == 0)
+            if groupMatches > 0 {
+                visibleGroups += 1
+                visibleFields += groupMatches
+                group.card.setCaption("\(groupMatches) 项")
+            }
+        }
+
+        if let emptyCard = filterEmptyCard {
+            let showEmpty = (visibleGroups == 0 && !groups.isEmpty)
+            emptyCard.isHidden = !showEmpty
+            if showEmpty {
+                let catTitle = SettingsForm.hubCategories[selectedCategoryIndex].title
+                if query.isEmpty {
+                    filterEmptyLabel?.stringValue = "「\(catTitle)」分类下当前没有可显示的配置项。"
+                } else {
+                    filterEmptyLabel?.stringValue = "没有找到匹配「\(query)」的配置项，试试更换关键词或切换到「全部」分类。"
+                }
+            }
+        }
+
+        if let summary = filterSummaryLabel {
+            if query.isEmpty && selectedCategoryIndex == 0 {
+                summary.stringValue = "共 \(totalFields) 项"
+            } else {
+                summary.stringValue = "显示 \(visibleFields) / \(totalFields) 项"
+            }
+        }
+
+        scrollColumn?.needsLayout = true
+        scrollColumn?.layoutSubtreeIfNeeded()
     }
 
     private static func pages(for pageId: String, schema: [JSON]) -> Set<String> {
@@ -98,6 +296,89 @@ final class SettingsForm: NSObject {
             case .failure(let error):
                 self.context.toast(error.localizedDescription, false)
             }
+        }
+    }
+}
+
+extension SettingsForm: NSSearchFieldDelegate {
+    func controlTextDidChange(_ notification: Notification) {
+        applyFilter()
+    }
+}
+
+// MARK: - 辅助组件
+
+private final class SettingsRetentionAnchor: NSView {
+    private var owner: AnyObject?
+    private var attachedToWindow = false
+
+    init(owner: AnyObject) {
+        self.owner = owner
+        super.init(frame: .zero)
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            attachedToWindow = true
+        } else if attachedToWindow {
+            owner = nil
+        }
+    }
+}
+
+private final class SettingsFilterPill: NSView {
+    var onClick: (() -> Void)?
+    var isActive: Bool { didSet { applyStyle() } }
+    private let label = NSTextField(labelWithString: "")
+
+    init(title: String, active: Bool) {
+        self.isActive = active
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.borderWidth = 1
+        setContentHuggingPriority(.required, for: .horizontal)
+
+        label.stringValue = title
+        label.font = Theme.font(11.5, .medium)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+        ])
+        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped)))
+        applyStyle()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyStyle()
+    }
+
+    @objc private func tapped() {
+        onClick?()
+    }
+
+    private func applyStyle() {
+        if isActive {
+            label.font = Theme.font(11.5, .semibold)
+            label.textColor = Theme.resolved(Theme.green)
+            layer?.backgroundColor = Theme.green.withAlphaComponent(0.16).cgColor
+            layer?.borderColor = Theme.green.withAlphaComponent(0.45).cgColor
+        } else {
+            label.font = Theme.font(11.5, .medium)
+            label.textColor = Theme.resolved(Theme.color("muted"))
+            layer?.backgroundColor = Theme.resolved(Theme.color("panelSolid")).withAlphaComponent(0.5).cgColor
+            layer?.borderColor = Theme.resolved(Theme.color("lineStrong")).cgColor
         }
     }
 }
