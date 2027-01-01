@@ -25,8 +25,8 @@ trap 'rm -rf "$STAGE"' EXIT
 
 swiftc -O -whole-module-optimization \
   -target "$(swiftc -print-target-info | python3 -c 'import json,sys; i=json.load(sys.stdin)["target"]; print(i["triple"])')" \
-  -framework Cocoa -framework WebKit \
-  "$SRC/main.swift" \
+  -framework Cocoa \
+  "$SRC"/*.swift "$SRC"/Native/*.swift \
   -o "$STAGE/WeChatBotConsole"
 
 APP="$STAGE/微信机器人.app"

@@ -674,11 +674,16 @@ onebot。它要求 `StickerBook` 里已有 `md5:` 键、原图仍在 `state_dir`
 | 方式 | 适合 | 命令 |
 | --- | --- | --- |
 | 浏览器 | 任何平台，习惯多标签 | `./wxbot-gui.sh start` |
-| macOS App | 双击就开，像原生应用 | `./macos/build-app.sh --install` |
+| macOS App | 双击就开，全原生界面 | `./macos/build-app.sh --install` |
 
-macOS App 是一个很薄的 `WKWebView` 外壳：它只在 `macos/` 下，不含任何业务
-逻辑。启动时先找已经在跑的 36061 / 36071 …，找到就直接复用；没有才自己拉起
+macOS App 从 0.9.9 起不再内嵌 `WKWebView`，整个控制台由 AppKit 原生绘制
+（`macos/WeChatBotConsole/Native/`），只通过本地 JSON API 读同一份后端数据，
+因此不会再派生 WebKit 的 WebContent / GPU 子进程。它仍然不含业务逻辑：
+启动时先找已经在跑的 36061 / 36071 …，找到就直接复用；没有才自己拉起
 `gui/server.py`。关闭窗口只会停掉**它自己启动的那个**进程，不会误杀你从终端开的界面。
+
+浏览器版和 App 版共用同一套配置 schema 和接口，所以两边看到的数据一致；
+App 更省内存，浏览器版适合多标签、远程排障。
 
 首次打开如果仓库在「文稿 / 桌面 / 下载」下，macOS 会要求授权：点「选择仓库文件夹」
 选中仓库根目录即可，之后用安全书签记住，不用再选。也可以随时从菜单

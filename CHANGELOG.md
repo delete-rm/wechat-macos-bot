@@ -1,5 +1,59 @@
 # 更新日志
 
+## 0.9.9 · 原生 App，不再内嵌浏览器
+
+旧 App 用 `WKWebView` 包住浏览器控制台，打开后系统会额外拉起 WebContent
+和 GPU 两个 XPC 进程，空闲时也有几百 MB 常驻内存；窗口的前台调度、动画和
+滚动都要经过 WebKit 的进程边界。
+
+### 变更
+
+- 新增 `macos/WeChatBotConsole/Native/`：主题令牌、JSON 客户端、玻璃卡片、
+  侧栏、底图、设置表单和 52 个页面全部由 AppKit 绘制；
+- `main.swift` 删除 `import WebKit` 与 WKWebView 窗口，改为原生
+  `NSWindow` + `ConsoleView`，保留原有的进程守护、端口复用和仓库发现；
+- App 仍然只读 `gui/server.py` 的 JSON 接口，浏览器版原样保留，两边数据一致；
+- 设置页按 `/api/state` 的 schema 动态生成控件（布尔、数字、下拉、多行、
+  密码、数组），保存走同一个 `POST /api/config`；
+- 侧栏按钮补齐无障碍角色与 `accessibilityPerformPress`，VoiceOver 和
+  UI 自动化都能识别、能点；
+- 页面数据加缓存：切回旧页先显示上一次内容再后台刷新；快速切换时旧响应
+  不会覆盖新页面；
+- 修复窗口固定深色导致「浅 / 深 / 自动」失效的问题。
+- 修复侧栏悬停灰底移开后不消失：tracking area 改为 `inVisibleRect` +
+  `activeAlways`，hover 判定改走 `hitTest` 并修正父视图坐标换算
+  （之前传的是自身坐标，整体偏移一行），滚动和窗口失焦时主动清空；
+- 侧栏底部新增 26pt 渐隐遮罩，暗示下面还有分组；滚到底部自动隐藏，
+  不拦截点击。
+
+### 验证与实测（1512×945，同一后端）
+
+| 指标 | 0.9.8（WebView） | 0.9.9（原生） |
+| --- | --- | --- |
+| 主进程 RSS | 98 MB | 132 MB |
+| WebKit WebContent | 301 MB | 无此进程 |
+| WebKit GPU | 117 MB | 无此进程 |
+| 子进程数 | 3（WebContent / GPU / Networking） | 0 |
+| 空闲 CPU | 0.0% | 0.0% |
+
+- `otool -L` 检查 App 二进制：不再链接 WebKit / JavaScriptCore；
+- 可访问性树逐页检查 52 个页面：52/52 通过，主内容左缘固定在 388pt、
+  右缘 1356pt，没有空白页或越界；设置页最多 170 个可访问元素；
+- 像素采样：卡片标题峰值 242、正文行 31% 亮像素，深色玻璃卡上可读；
+- 导航、主题切换、启动/重启按钮均可点击并触发对应接口。
+- 悬停回归实测：移入侧栏条目产生 286,570 像素差异，移出后差异归零；
+  渐隐遮罩在最底 26pt 处可见（亮度 186→132→82→48→28），滚到底后消失。
+
+### 本轮修掉的原生布局坑
+
+- `NSScrollView` 的 documentView 不会自动被 Auto Layout 撑高：改成手动
+  按内容 `fittingSize` 设高，否则整列文字被压成 2px；
+- `NSStackView` 的 `.width` 对齐在 macOS 15.8 上会退化成右对齐：新增
+  `FillStack`，给每个 arranged subview 补等宽约束；
+- 页面切换时先清空旧页数据，避免新请求返回前渲染成上一个页面；
+- 多接口合并改为每线程各写各的 bucket，消除并发写字典的竞争；
+- 深色主题的 `muted` / `faint` 对比度提高到 88% / 60%，正文不再发灰。
+
 ## 0.9.8 · 正文列居中
 
 侧栏是浮动定位，正文原来只让出侧栏宽度，宽窗口下整列贴着侧栏左对齐，

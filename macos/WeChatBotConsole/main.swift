@@ -1,16 +1,15 @@
-// WeChatBotConsole — native macOS shell for the local web console.
+// WeChatBotConsole — 原生 macOS 客户端。
 //
-// The web console already owns all the state and the API. This app only:
-//   1. finds a free port and starts `gui/server.py` if it is not running;
-//   2. shows it in a WKWebView with native window chrome;
-//   3. keeps the server alive while the window is open, and tears it down
-//      only when the app launched it itself.
+// 后端仍然是本地的 gui/server.py（它负责状态、文件和 bot 进程），
+// 但界面完全由 AppKit 绘制，不再加载 WKWebView：
+//   1. 找到仓库，必要时拉起 gui/server.py；
+//   2. 直接读 JSON API 渲染原生页面；
+//   3. 窗口关闭时只停掉自己拉起的那个进程。
 //
-// Deliberately no third-party dependencies: one Swift file + one Info.plist.
+// 无第三方依赖：Cocoa + Foundation。
 
 import Cocoa
 import CryptoKit
-import WebKit
 
 // MARK: - Repository discovery
 
@@ -160,6 +159,44 @@ enum Repo {
             }
         }
         return "/usr/bin/python3"
+    }
+
+    /// 重启本地控制台：先结束监听 36061 起的旧进程，再由 App 重新拉起。
+    /// 只动控制台，不碰微信和 bot。
+    static func restartConsole() {
+        for port in 36061...36200 {
+            guard let pid = listeningPID(port: port) else { continue }
+            kill(pid, SIGTERM)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            relaunchApp()
+        }
+    }
+
+    private static func listeningPID(port: Int) -> Int32? {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        task.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        try? task.run()
+        task.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        let first = text.split(separator: "\n").first.map(String.init) ?? ""
+        return Int32(first.trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func relaunchApp() {
+        let url = Bundle.main.bundleURL
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = [url.path]
+        try? task.run()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            NSApp.terminate(nil)
+        }
     }
 }
 
@@ -378,52 +415,17 @@ enum ConsoleError: LocalizedError {
     }
 }
 
-// MARK: - Window controller
+// MARK: - 原生窗口
 
-/// 透明的拖动条：吃掉标题栏上的按下/拖动事件并把窗口挪走。
-final class DragStripView: NSView {
-    override var mouseDownCanMoveWindow: Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        // 双击标题栏按系统习惯缩放/最大化。
-        if event.clickCount == 2 {
-            window?.zoom(nil)
-            return
-        }
-        window?.performDrag(with: event)
-    }
-}
-
-final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate {
-    private let webView: WKWebView
+final class ConsoleWindowController: NSWindowController, NSWindowDelegate {
+    private let console = ConsoleView()
     private let server: ConsoleServer
-    private let statusLabel = NSTextField(labelWithString: "正在启动本地服务…")
-    /// 网页铺满整窗后，标题栏那条的鼠标事件归网页所有，系统不再当它是拖动区。
-    /// 这里盖一层只吃拖动的透明视图，把拖动能力还回来。
-    private let dragStrip = DragStripView()
+    private var store: Store?
 
     init(server: ConsoleServer) {
         self.server = server
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
-        // env(titlebar-area-height) 在 WKWebView 里拿不到值（实测为 0），
-        // 所以由原生侧把红绿灯那条的高度告诉页面，页面据此让出空间。
-        config.userContentController.addUserScript(
-            WKUserScript(
-                source: "window.__wxbotTitlebar = function (h) {"
-                    + "document.documentElement.style.setProperty('--titlebar-h', h + 'px');};",
-                injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
-            )
-        )
-        webView = WKWebView(frame: .zero, configuration: config)
-
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
-            // 网页要铺到标题栏下面，否则标题栏那条只能是系统灰或直接透出桌面，
-            // 和页面的深色背景拼成一条很显眼的色带。页面用
-            // env(titlebar-area-*) 自己给红绿灯让位。
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 840),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -431,53 +433,12 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNav
         window.title = "微信机器人"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        // 网页铺满整窗后系统不再把顶部当标题栏，允许用背景拖动补回来。
         window.isMovableByWindowBackground = true
-        window.minSize = NSSize(width: 900, height: 620)
-        window.backgroundColor = .clear
-        window.isOpaque = false
-
+        window.minSize = NSSize(width: 980, height: 640)
+        window.backgroundColor = .black
         super.init(window: window)
         window.delegate = self
-        webView.navigationDelegate = self
-        webView.allowsMagnification = true
-        // 页面自己画背景并铺满整窗（含标题栏）；WebKit 的默认白底必须关掉，
-        // 否则加载瞬间和圆角边缘会闪出一条白边。
-        webView.setValue(false, forKey: "drawsBackground")
-        if #available(macOS 12.0, *) {
-            // 仅 macOS：让 env(titlebar-area-*) 反映真实红绿灯宽度。
-            webView.underPageBackgroundColor = .clear
-        }
-
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.alignment = .center
-
-        container.addSubview(webView)
-        container.addSubview(statusLabel)
-        dragStrip.translatesAutoresizingMaskIntoConstraints = false
-        dragStrip.wantsLayer = true
-        // 必须最后置顶，否则会压在铺满整窗的 webView 下面，一个事件都收不到。
-        container.addSubview(dragStrip, positioned: .above, relativeTo: webView)
-        container.addSubview(statusLabel, positioned: .above, relativeTo: dragStrip)
-        NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            statusLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            statusLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            // 只盖标题栏高度，左侧让出红绿灯，右侧留到窗口边缘。
-            dragStrip.topAnchor.constraint(equalTo: container.topAnchor),
-            dragStrip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            dragStrip.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 88),
-            dragStrip.heightAnchor.constraint(equalToConstant: 28),
-        ])
-        window.contentView = container
+        window.contentView = console
         window.center()
     }
 
@@ -486,59 +447,16 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKNav
     func present() {
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
-        load()
-    }
-
-    private func load() {
-        statusLabel.isHidden = false
-        if server.skippedStale > 0 {
-            statusLabel.stringValue = "已跳过 \(server.skippedStale) 个旧控制台进程，正在用最新代码启动…"
-        }
-        webView.load(URLRequest(url: server.baseURL))
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        statusLabel.isHidden = true
-        applyTitlebarInset()
-    }
-
-    /// 全屏时系统把标题栏收起来，inset 归零，页面内容才能重新顶到顶部。
-    func windowDidEnterFullScreen(_ notification: Notification) { applyTitlebarInset() }
-    func windowDidExitFullScreen(_ notification: Notification) { applyTitlebarInset() }
-    func windowDidResize(_ notification: Notification) { applyTitlebarInset() }
-
-    private func applyTitlebarInset() {
-        guard let window else { return }
-        // .fullSizeContentView 让 contentLayoutRect 等于整窗高，差值恒为 0，
-        // 所以要直接量标题栏视图本身：红绿灯按钮的父视图就是标题栏。
-        var inset: CGFloat = 0
-        if !window.styleMask.contains(.fullScreen),
-           let close = window.standardWindowButton(.closeButton),
-           let titlebar = close.superview {
-            inset = titlebar.frame.height
-        }
-        webView.evaluateJavaScript("window.__wxbotTitlebar && window.__wxbotTitlebar(\(inset));")
-        NSLog("titlebar inset = %@", String(describing: inset))
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        statusLabel.isHidden = false
-        statusLabel.stringValue = "加载失败：\(error.localizedDescription)"
+        let api = APIClient(base: server.baseURL)
+        let store = Store(api: api)
+        self.store = store
+        console.attach(store: store)
+        store.load()
     }
 
     func reload() {
-        webView.reload()
-    }
-
-    /// WKWebView page zoom is per-origin and persists, so this also doubles
-    /// as the accessibility preference for users on smaller screens.
-    func zoom(by delta: CGFloat) {
-        let next = min(2.2, max(0.6, webView.pageZoom + delta))
-        webView.pageZoom = next
-    }
-
-    func zoomReset() {
-        webView.pageZoom = 1
+        store?.load()
+        store?.reloadPage()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -555,6 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
         buildMenu()
         start()
     }
@@ -613,6 +532,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let choose = NSMenuItem(title: "选择仓库文件夹…", action: #selector(chooseRepo(_:)), keyEquivalent: "o")
         choose.target = self
         appMenu.addItem(choose)
+        let openWeb = NSMenuItem(title: "打开网页版控制台", action: #selector(openWebConsole(_:)), keyEquivalent: "l")
+        openWeb.target = self
+        appMenu.addItem(openWeb)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
@@ -634,20 +556,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewItem = NSMenuItem()
         main.addItem(viewItem)
         let view = NSMenu(title: "显示")
-        let reload = NSMenuItem(title: "重新载入", action: #selector(reloadPage(_:)), keyEquivalent: "r")
+        let reload = NSMenuItem(title: "刷新数据", action: #selector(reloadPage(_:)), keyEquivalent: "r")
         reload.keyEquivalentModifierMask = [.command]
         reload.target = self
         view.addItem(reload)
-        view.addItem(.separator())
-        let zoomIn = NSMenuItem(title: "放大", action: #selector(zoomIn(_:)), keyEquivalent: "+")
-        zoomIn.target = self
-        let zoomOut = NSMenuItem(title: "缩小", action: #selector(zoomOut(_:)), keyEquivalent: "-")
-        zoomOut.target = self
-        let zoomReset = NSMenuItem(title: "实际大小", action: #selector(zoomReset(_:)), keyEquivalent: "0")
-        zoomReset.target = self
-        view.addItem(zoomIn)
-        view.addItem(zoomOut)
-        view.addItem(zoomReset)
         viewItem.submenu = view
 
         NSApp.mainMenu = main
@@ -657,16 +569,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller?.reload()
     }
 
-    @objc private func zoomIn(_ sender: Any?) {
-        controller?.zoom(by: 0.1)
-    }
-
-    @objc private func zoomOut(_ sender: Any?) {
-        controller?.zoom(by: -0.1)
-    }
-
-    @objc private func zoomReset(_ sender: Any?) {
-        controller?.zoomReset()
+    @objc private func openWebConsole(_ sender: Any?) {
+        guard server.port > 0, let url = URL(string: "http://127.0.0.1:\(server.port)/") else { return }
+        NSWorkspace.shared.open(url)
     }
 }
 
@@ -674,3 +579,4 @@ let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
 app.run()
+
